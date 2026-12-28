@@ -1,0 +1,564 @@
+//! MIDI file reading, ported from midi_notes.py and extended with the
+//! engraving data the sheet music view needs (ticks, key and time signatures).
+//!
+//! The picture and the sound are both made from this one note list,
+//! so they cannot drift apart.
+
+use serde::{Deserialize, Serialize};
+
+pub const DRUM_CHANNEL: u8 = 9;
+pub const SUSTAIN_PEDAL: u8 = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Hand {
+    L,
+    R,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Note {
+    /// start time in seconds
+    pub t: f32,
+    /// how long the key is held, seconds
+    pub d: f32,
+    /// how long the note sounds, seconds (the pedal can stretch this past d)
+    pub s: f32,
+    /// pitch 0-127
+    pub p: u8,
+    /// loudness 0-1
+    pub v: f32,
+    pub hand: Hand,
+    pub track: usize,
+    /// tick positions, for the sheet music engraver
+    pub tick_on: u64,
+    pub tick_off: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Score {
+    pub notes: Vec<Note>,
+    /// ticks per quarter note
+    pub division: u16,
+    /// (tick, microseconds per quarter) in order
+    pub tempo_map: Vec<(u64, u32)>,
+    /// key signature: number of sharps (positive) or flats (negative), -7..=7
+    pub key_sig: i8,
+    /// time signature: beats per bar, and the beat unit as a power of two (2 = quarter)
+    pub time_sig: (u8, u8),
+    /// names of the tracks that hold notes
+    pub track_names: Vec<String>,
+    /// seconds until the last note stops sounding
+    pub duration: f32,
+}
+
+impl Score {
+    /// seconds for a tick position, following every tempo change
+    pub fn tick_seconds(&self, tick: u64) -> f32 {
+        tick_seconds(&self.tempo_map, self.division, tick)
+    }
+
+    /// ticks in one measure
+    pub fn measure_ticks(&self) -> u64 {
+        let (beats, unit_power) = self.time_sig;
+        // a whole note is 4 quarters; one beat is 4/2^unit_power quarters
+        let quarters_per_beat = 4.0 / 2f64.powi(unit_power as i32);
+        (beats as f64 * quarters_per_beat * self.division as f64).round() as u64
+    }
+}
+
+fn tick_seconds(tempo_map: &[(u64, u32)], division: u16, tick: u64) -> f32 {
+    // walk the tempo changes, integrating time as we go
+    let mut seconds = 0.0f64;
+    let mut last_tick = 0u64;
+    let mut rate = 500_000u32; // default 120 bpm until the file says otherwise
+    for &(t, micros) in tempo_map.iter() {
+        if t >= tick {
+            break;
+        }
+        seconds += (t - last_tick) as f64 * rate as f64 / division as f64 / 1e6;
+        last_tick = t;
+        rate = micros;
+    }
+    (seconds + (tick - last_tick) as f64 * rate as f64 / division as f64 / 1e6) as f32
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn varlen(&mut self) -> u64 {
+        let mut value = 0u64;
+        loop {
+            let byte = self.data[self.i];
+            self.i += 1;
+            value = value << 7 | (byte & 0x7F) as u64;
+            if byte < 0x80 {
+                return value;
+            }
+        }
+    }
+}
+
+enum Ev {
+    Note { tick: u64, ch: u8, on: bool, pitch: u8, vel: u8 },
+    Pedal { tick: u64, ch: u8, down: bool },
+    Tempo { tick: u64, micros: u32 },
+    KeySig { tick: u64, sharps: i8 },
+    TimeSig { tick: u64, beats: u8, unit: u8 },
+    Name(String),
+}
+
+/// Read one track's events. Tempo/key/time come back too; everything else is skipped.
+fn track_events(data: &[u8], start: usize, end: usize) -> (Vec<Ev>, Option<String>) {
+    let mut r = Reader { data, i: start };
+    let mut tick = 0u64;
+    let mut status = 0u8;
+    let mut out = Vec::new();
+    let mut name = None;
+    while r.i < end {
+        let delta = r.varlen();
+        tick += delta;
+        if data[r.i] >= 0x80 {
+            status = data[r.i];
+            r.i += 1;
+        }
+        if status == 0xFF {
+            let kind = data[r.i];
+            r.i += 1;
+            let size = r.varlen() as usize;
+            let payload = &data[r.i..(r.i + size).min(data.len())];
+            match kind {
+                0x51 if payload.len() >= 3 => {
+                    let micros = u32::from_be_bytes([0, payload[0], payload[1], payload[2]]);
+                    out.push(Ev::Tempo { tick, micros });
+                }
+                0x59 if !payload.is_empty() => {
+                    out.push(Ev::KeySig { tick, sharps: payload[0] as i8 });
+                }
+                0x58 if payload.len() >= 2 => {
+                    out.push(Ev::TimeSig { tick, beats: payload[0], unit: payload[1] });
+                }
+                0x03 => {
+                    if name.is_none() {
+                        name = Some(String::from_utf8_lossy(payload).trim().to_string());
+                    }
+                }
+                _ => {}
+            }
+            r.i += size;
+        } else if status == 0xF0 || status == 0xF7 {
+            let size = r.varlen() as usize;
+            r.i += size;
+        } else {
+            let kindm = status >> 4;
+            let channel = status & 0xF;
+            let size = if kindm == 0xC || kindm == 0xD { 1 } else { 2 };
+            let d = &data[r.i..(r.i + size).min(data.len())];
+            if d.len() == size {
+                match kindm {
+                    0x9 if d[1] > 0 => out.push(Ev::Note { tick, ch: channel, on: true, pitch: d[0], vel: d[1] }),
+                    0x8 | 0x9 => out.push(Ev::Note { tick, ch: channel, on: false, pitch: d[0], vel: 0 }),
+                    0xB if d[0] == SUSTAIN_PEDAL => out.push(Ev::Pedal { tick, ch: channel, down: d[1] >= 64 }),
+                    _ => {}
+                }
+            }
+            r.i += size;
+        }
+    }
+    (out, name)
+}
+
+pub struct MidiOptions {
+    /// a pitch that divides the hands, for files that hold both hands in one part
+    pub split: Option<u8>,
+}
+
+impl Default for MidiOptions {
+    fn default() -> Self {
+        MidiOptions { split: None }
+    }
+}
+
+/// Parse a MIDI file into a Score: notes sorted by start time, plus engraving data.
+pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
+    if data.len() < 14 || &data[0..4] != b"MThd" {
+        return Err("not a MIDI file".into());
+    }
+    let division = u16::from_be_bytes([data[12], data[13]]);
+    if division & 0x8000 != 0 {
+        return Err("uses film timecode timing, which is not supported".into());
+    }
+
+    let header_size = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
+    let mut i = 8 + header_size;
+    let mut tempos: Vec<(u64, u32)> = Vec::new();
+    let mut key_sig = 0i8;
+    let mut time_sig = (4u8, 2u8);
+    let mut tracks: Vec<(Vec<Ev>, String)> = Vec::new();
+
+    while i + 8 <= data.len() {
+        let size = u32::from_be_bytes([data[i + 4], data[i + 5], data[i + 6], data[i + 7]]) as usize;
+        if &data[i..i + 4] == b"MTrk" {
+            let end = (i + 8 + size).min(data.len());
+            let (events, name) = track_events(data, i + 8, end);
+            for ev in &events {
+                match ev {
+                    Ev::Tempo { tick, micros } => tempos.push((*tick, *micros)),
+                    Ev::KeySig { sharps, .. } => key_sig = *sharps,
+                    Ev::TimeSig { beats, unit, .. } => time_sig = (*beats, *unit),
+                    _ => {}
+                }
+            }
+            tracks.push((events, name.unwrap_or_default()));
+        }
+        i += 8 + size;
+    }
+    tempos.sort_by_key(|&(t, _)| t);
+    tempos.dedup_by_key(|&mut (t, _)| t);
+
+    // Turn each track's events into notes, remembering the pedal for each channel.
+    struct Raw {
+        on: u64,
+        off: u64,
+        ring: u64,
+        pitch: u8,
+        vel: f32,
+        ch: u8,
+        track: usize,
+    }
+    let mut raw: Vec<Raw> = Vec::new();
+    let mut track_names: Vec<String> = Vec::new();
+
+    for (number, (events, name)) in tracks.iter().enumerate() {
+        use std::collections::HashMap;
+        let mut held: HashMap<(u8, u8), (u64, f32)> = HashMap::new();
+        let mut pedal_down: HashMap<u8, u64> = HashMap::new();
+        let mut pedals: HashMap<u8, Vec<(u64, u64)>> = HashMap::new();
+        let last_tick = events.iter().map(|e| match *e {
+            Ev::Note { tick, .. } | Ev::Pedal { tick, .. } => tick,
+            Ev::Tempo { tick, .. } | Ev::KeySig { tick, .. } | Ev::TimeSig { tick, .. } => tick,
+            Ev::Name(_) => 0,
+        }).max().unwrap_or(0);
+        let mut track_notes: Vec<Raw> = Vec::new();
+
+        macro_rules! release {
+            ($key:expr, $tick:expr) => {
+                if let Some((start, velocity)) = held.remove(&$key) {
+                    if $tick > start {
+                        track_notes.push(Raw {
+                            on: start,
+                            off: $tick,
+                            ring: $tick,
+                            pitch: $key.1,
+                            vel: velocity,
+                            ch: $key.0,
+                            track: number,
+                        });
+                    }
+                }
+            };
+        }
+
+        for ev in events {
+            match *ev {
+                Ev::Note { tick, ch, on, pitch, vel } => {
+                    if ch == DRUM_CHANNEL {
+                        continue;
+                    }
+                    let key = (ch, pitch);
+                    if on {
+                        if held.contains_key(&key) {
+                            // same key struck again before it was let go
+                            release!(key, tick);
+                        }
+                        held.insert(key, (tick, vel as f32 / 127.0));
+                    } else if held.contains_key(&key) {
+                        release!(key, tick);
+                    }
+                }
+                Ev::Pedal { tick, ch, down } => {
+                    if down {
+                        pedal_down.entry(ch).or_insert(tick);
+                    } else if let Some(start) = pedal_down.remove(&ch) {
+                        pedals.entry(ch).or_default().push((start, tick));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for key in held.keys().copied().collect::<Vec<_>>() {
+            release!(key, last_tick);
+        }
+        for (channel, tick) in pedal_down {
+            pedals.entry(channel).or_default().push((tick, last_tick));
+        }
+        // the pedal stretches how long a note sounds, but not how long the key is held
+        for n in track_notes.iter_mut() {
+            let mut ring = n.off;
+            if let Some(spans) = pedals.get(&n.ch) {
+                for &(down, up) in spans {
+                    if down <= n.off && n.off < up {
+                        ring = ring.max(up);
+                    }
+                }
+            }
+            n.ring = ring;
+        }
+        if !track_notes.is_empty() {
+            track_names.push(name.clone());
+            raw.extend(track_notes);
+        }
+    }
+
+    if raw.is_empty() {
+        return Err("has no piano notes in it".into());
+    }
+
+    // Hands. The parts (tracks, or channels when there is only one track) are
+    // grouped by mean pitch: parts that sit clearly below the middle of the
+    // music are the left hand. With two parts this is just "the lower one is
+    // the left hand"; with more, a bass line shared across several tracks
+    // still lands in the left hand.
+    let multi_track = raw.iter().map(|n| n.track).collect::<std::collections::HashSet<_>>().len() > 1;
+    let part_of = move |n: &Raw| if multi_track { n.track } else { n.ch as usize };
+    let mut counts: std::collections::HashMap<usize, (f64, usize)> = std::collections::HashMap::new();
+    for n in &raw {
+        let e = counts.entry(part_of(n)).or_insert((0.0, 0));
+        e.0 += n.pitch as f64;
+        e.1 += 1;
+    }
+    let means: std::collections::HashMap<usize, f64> =
+        counts.iter().map(|(&k, &(s, c))| (k, s / c as f64)).collect();
+    let global_mean = raw.iter().map(|n| n.pitch as f64).sum::<f64>() / raw.len() as f64;
+
+    let hand_of = |n: &Raw| -> Hand {
+        if let Some(split) = options.split {
+            return if n.pitch >= split { Hand::R } else { Hand::L };
+        }
+        if means.len() <= 1 {
+            return Hand::R;
+        }
+        // a part belongs to the left hand when its centre of gravity is in the bass
+        if means[&part_of(n)] < global_mean - 4.0 {
+            Hand::L
+        } else {
+            Hand::R
+        }
+    };
+
+    // ticks to seconds
+    let to_seconds = |tick: u64| tick_seconds(&tempos, division, tick);
+
+    let mut out: Vec<Note> = raw
+        .iter()
+        .map(|n| {
+            let start = to_seconds(n.on);
+            let end = to_seconds(n.off);
+            Note {
+                t: (start * 10000.0).round() / 10000.0,
+                d: ((end - start) * 10000.0).round() / 10000.0,
+                s: ((to_seconds(n.ring) - start) * 10000.0).round() / 10000.0,
+                p: n.pitch,
+                v: (n.vel * 1000.0).round() / 1000.0,
+                hand: hand_of(n),
+                track: n.track,
+                tick_on: n.on,
+                tick_off: n.off,
+            }
+        })
+        .collect();
+
+    // One key can only do one thing at a time: a new strike ends whatever that
+    // key was still doing. Both hands on the same key at the same moment become
+    // one note, as long as the longer one.
+    out.sort_by(|a, b| (a.t, a.p).partial_cmp(&(b.t, b.p)).unwrap());
+    let mut kept: Vec<Note> = Vec::with_capacity(out.len());
+    let mut latest: std::collections::HashMap<u8, usize> = std::collections::HashMap::new();
+    for n in out {
+        if let Some(&bi) = latest.get(&n.p) {
+            if kept[bi].t == n.t {
+                if n.d > kept[bi].d {
+                    kept[bi].d = n.d;
+                }
+                if n.s > kept[bi].s {
+                    kept[bi].s = n.s;
+                }
+                if n.v > kept[bi].v {
+                    kept[bi].v = n.v;
+                }
+                continue;
+            }
+            let gap = (n.t - kept[bi].t * 1.0) as f32;
+            let gap = (gap * 10000.0).round() / 10000.0;
+            if kept[bi].d > gap {
+                kept[bi].d = gap;
+            }
+            if kept[bi].s > gap {
+                kept[bi].s = gap;
+            }
+        }
+        latest.insert(n.p, kept.len());
+        kept.push(n);
+    }
+
+    let duration = kept.iter().map(|n| n.t + n.s).fold(0f32, f32::max);
+    Ok(Score {
+        notes: kept,
+        division,
+        tempo_map: if tempos.is_empty() { vec![(0, 500_000)] } else { tempos },
+        key_sig,
+        time_sig,
+        track_names,
+        duration,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn varlen(mut n: u64) -> Vec<u8> {
+        let mut out = vec![(n & 0x7F) as u8];
+        while {
+            n >>= 7;
+            n != 0
+        } {
+            out.insert(0, ((n & 0x7F) as u8) | 0x80);
+        }
+        out
+    }
+
+    fn track(mut events: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+        events.sort_by_key(|e| e.0);
+        let mut body = Vec::new();
+        let mut last = 0u64;
+        for (tick, data) in events {
+            body.extend(varlen(tick - last));
+            body.extend(&data);
+            last = tick;
+        }
+        body.extend(b"\x00\xff\x2f\x00");
+        let mut out = b"MTrk".to_vec();
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+        out
+    }
+
+    fn tempo(bpm: f64) -> Vec<u8> {
+        let micros = (60e6 / bpm).round() as u32;
+        let mut v = vec![0xff, 0x51, 0x03];
+        v.extend_from_slice(&micros.to_be_bytes()[1..]);
+        v
+    }
+
+    fn midi(tracks: Vec<Vec<u8>>, division: u16) -> Vec<u8> {
+        let mut out = b"MThd\x00\x00\x00\x06".to_vec();
+        out.extend([0x00, 0x01]);
+        out.extend((tracks.len() as u16).to_be_bytes());
+        out.extend(division.to_be_bytes());
+        for t in tracks {
+            out.extend(t);
+        }
+        out
+    }
+
+    fn summary(notes: &[Note]) -> Vec<(f32, f32, u8, char)> {
+        notes
+            .iter()
+            .map(|n| (n.t, n.d, n.p, if n.hand == Hand::R { 'R' } else { 'L' }))
+            .collect()
+    }
+
+    #[test]
+    fn tempo_change_midway() {
+        // 120 bpm for one beat, then 60 bpm
+        let data = midi(
+            vec![
+                track(vec![(0, tempo(120.0)), (480, tempo(60.0))]),
+                track(vec![
+                    (0, vec![0x90, 72, 100]),
+                    (480, vec![0x80, 72, 0]),
+                    (960, vec![0x90, 74, 100]),
+                    (1440, vec![0x90, 74, 0]),
+                ]),
+                track(vec![(480, vec![0x91, 48, 80]), (960, vec![0x81, 48, 0])]),
+            ],
+            480,
+        );
+        let score = read_midi(&data, &MidiOptions::default()).unwrap();
+        let got = summary(&score.notes);
+        assert_eq!(
+            got,
+            vec![(0.0, 0.5, 72, 'R'), (0.5, 1.0, 48, 'L'), (1.5, 1.0, 74, 'R')],
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn pedal_rings_but_key_is_let_go() {
+        let data = midi(
+            vec![track(vec![
+                (0, vec![0xB0, 64, 127]),
+                (0, vec![0x90, 60, 90]),
+                (240, vec![0x90, 60, 90]),
+                (480, vec![0x80, 60, 0]),
+                (960, vec![0xB0, 64, 0]),
+            ])],
+            480,
+        );
+        let score = read_midi(&data, &MidiOptions::default()).unwrap();
+        let got: Vec<(f32, f32, f32)> = score.notes.iter().map(|n| (n.t, n.d, n.s)).collect();
+        assert_eq!(got, vec![(0.0, 0.25, 0.25), (0.25, 0.25, 0.75)], "{got:?}");
+    }
+
+    #[test]
+    fn drums_skipped_and_split_works() {
+        let data = midi(
+            vec![track(vec![
+                (0, vec![0x99, 36, 90]),
+                (0, vec![0x90, 50, 90]),
+                (0, vec![0x90, 70, 90]),
+                (480, vec![0x80, 50, 0]),
+                (480, vec![0x80, 70, 0]),
+            ])],
+            480,
+        );
+        let score = read_midi(&data, &MidiOptions { split: Some(60) }).unwrap();
+        let got: Vec<(u8, char)> = score
+            .notes
+            .iter()
+            .map(|n| (n.p, if n.hand == Hand::R { 'R' } else { 'L' }))
+            .collect();
+        assert_eq!(got, vec![(50, 'L'), (70, 'R')], "{got:?}");
+    }
+
+    #[test]
+    fn same_key_same_moment_merges() {
+        let data = midi(
+            vec![
+                track(vec![(0, vec![0x90, 60, 90]), (240, vec![0x80, 60, 0])]),
+                track(vec![(0, vec![0x91, 60, 50]), (480, vec![0x81, 60, 0])]),
+            ],
+            480,
+        );
+        let score = read_midi(&data, &MidiOptions::default()).unwrap();
+        let got: Vec<(f32, f32)> = score.notes.iter().map(|n| (n.t, n.d)).collect();
+        assert_eq!(got, vec![(0.0, 0.5)], "{got:?}");
+    }
+
+    #[test]
+    fn canon_reads_cleanly() {
+        let data = include_bytes!("../assets/canon-mids/canon_per_3_violini_e_basso.mid");
+        let score = read_midi(data, &MidiOptions::default()).unwrap();
+        assert!(score.notes.len() > 1500, "{} notes", score.notes.len());
+        assert!(score.duration > 230.0 && score.duration < 260.0, "{} seconds", score.duration);
+        assert_eq!(score.key_sig, 2, "D major");
+        assert_eq!(score.time_sig, (4, 2));
+        // the cello line is the left hand; it should sit in the bass
+        let left: Vec<u8> = score.notes.iter().filter(|n| n.hand == Hand::L).map(|n| n.p).collect();
+        let left_mean = left.iter().map(|&p| p as f64).sum::<f64>() / left.len() as f64;
+        assert!(left_mean < 52.0, "left hand mean pitch {left_mean}");
+    }
+}
