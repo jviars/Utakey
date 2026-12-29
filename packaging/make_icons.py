@@ -7,6 +7,7 @@ too: the same mark in ink and lime on a white tile with round corners.
 Writes, next to the logo:
   icon16.rgba / icon32.rgba / icon64.rgba: raw RGBA for the window icon
   icon.ico: Windows icon in several sizes
+  linux/*.png: the same for a Linux desktop
   icon.icns: macOS bundle icon (needs iconutil)
   iconset pngs: on the way to it, kept for inspection
   mark.png: the mark with nothing behind it, for drawing inside the app
@@ -85,6 +86,10 @@ def main() -> None:
             f.write(tile(mark, side, 0.0).tobytes())
     ico_sizes = [(n, n) for n in (16, 24, 32, 48, 64, 128, 256)]
     tile(mark, 256, 0.0).save(os.path.join(ROOT, "icon.ico"), format="ICO", sizes=ico_sizes)
+
+    os.makedirs(os.path.join(ROOT, "linux"), exist_ok=True)
+    for side in (48, 64, 128, 256, 512):
+        tile(mark, side, 0.03).save(os.path.join(ROOT, "linux", f"{side}.png"), optimize=True)
 
     # ---- macOS .icns: on Apple's grid, 824 of 1024 with a shadow ----
     setdir = os.path.join(ROOT, "icon.iconset")

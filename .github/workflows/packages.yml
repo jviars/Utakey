@@ -1,0 +1,98 @@
+# Tests the player on Windows and Debian, and builds what people download there.
+# The Mac app is built on a Mac, with packaging/make_macos_app.sh.
+#
+# It runs when the version or the packaging changes. The packages wait under
+# "Artifacts" on the page of the run; nothing is published by itself.
+name: Packages
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [Cargo.toml, "packaging/**", .github/workflows/packages.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --release --locked
+      - run: sh packaging/make_windows_zip.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: packaging/dist/*.zip
+          if-no-files-found: error
+      # there is no graphics card here, so a program draws in its place
+      - name: Open it and look
+        continue-on-error: true
+        run: |
+          /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-mesa
+          mkdir look && (cd look && /c/Windows/System32/tar.exe -x -f ../packaging/dist/*.zip)
+          cp /c/msys64/ucrt64/bin/opengl32.dll "look/Subarashi Player/"
+          export PATH="$PATH:/c/msys64/ucrt64/bin" GALLIUM_DRIVER=llvmpipe
+          bash packaging/look.sh "look/Subarashi Player/Subarashi Player.exe" pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-windows
+          path: pictures
+
+  debian:
+    runs-on: ubuntu-latest
+    container: debian:12
+    timeout-minutes: 40
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config dpkg-dev libasound2-dev libarchive-tools python3
+      - uses: actions/checkout@v7
+      - run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: cargo test --release --locked
+      - run: sh packaging/make_deb.sh
+      - run: dpkg-deb --info packaging/dist/*.deb && dpkg-deb --contents packaging/dist/*.deb
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian
+          path: packaging/dist/*.deb
+          if-no-files-found: error
+
+  # installed as anyone would install it, on a Debian with nothing else on it
+  installed:
+    needs: debian
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ["12", "13"]
+    runs-on: ubuntu-latest
+    container: debian:${{ matrix.debian }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: debian
+      - run: apt-get update && apt-get install -y ./*.deb
+      - run: apt-get install -y --no-install-recommends xvfb xauth desktop-file-utils git ca-certificates
+      - run: desktop-file-validate /usr/share/applications/subarashi-player.desktop
+      - uses: actions/checkout@v7
+        with:
+          path: source
+      - run: xvfb-run -a -s "-screen 0 1600x1000x24" bash source/packaging/look.sh subarashi-player pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-debian-${{ matrix.debian }}
+          path: pictures

@@ -1,6 +1,6 @@
 # Subarashi Player
 
-A calm, elegant falling-notes piano player for macOS and Windows, written in Rust.
+A calm, elegant falling-notes piano player for macOS, Windows and Debian, written in Rust.
 
 The app opens on Home: the piece you are in the middle of with the bar where
 you stopped, all the others and how far you have got in each, and the week in
@@ -17,6 +17,20 @@ beside the music while it plays, so what you change shows at once.
 It is made to be added to. [Extensions](#extensions) can follow what you play,
 show panels, write on the music, bring sounds, pieces and wallpapers, or hand the
 player over to an AI agent, and a new one starts with a click.
+
+## Getting it
+
+The [releases](https://github.com/jviars/SubarashiPlayer/releases) have it ready
+to run.
+
+- **Mac** (Apple silicon, macOS 11 or later): unzip it and drag the app into
+  Applications. It isn't signed with an Apple certificate, so the first time macOS
+  refuses to open it; allow it under System Settings → Privacy & Security → Open
+  Anyway.
+- **Windows** (64-bit, 10 or later): unzip it anywhere and open
+  `Subarashi Player.exe`. It isn't signed either: choose More info → Run anyway.
+- **Debian** (12 or later, 64-bit PC): `sudo apt install ./subarashi-player_*.deb`,
+  from the folder it is in.
 
 ## Features
 
@@ -77,18 +91,24 @@ player over to an AI agent, and a new one starts with a click.
 - Notes fall as fast as you like without the music changing speed, paler where it
   is quiet, with faint lines where bars begin
 - Note effects: ripples, petals, dust — and weather: mist, rain, snow
-- SoundFont synthesis (bundled TimGM6mb), sample-accurate sequencing. Load a
-  SoundFont of your own under Sound
+- SoundFont synthesis (bundled TimGM6mb), sample-accurate sequencing. Other
+  pianos can be downloaded under Sound, free ones from
+  [FreePats](https://freepats.zenvoid.org), from an upright to a concert grand; or
+  load a SoundFont of your own
+- Light, dark, or in colours of your own, and most of what is on Home and in the
+  player's top row can be put away
 - Full screen, where the top bar steps aside while you play; on a Mac a menu bar
   with everything in it, and a window whose controls sit beside its buttons
 
 ## Extensions
 
 An extension is a folder, passed on as one `.spext` file. **Packs** bring
-wallpapers, hand colours, piano sounds and pieces. **Integrations** are programs
-in any language that follow the music and your playing, and can show panels, write
-on the notes, light keys, play sounds, set up practice, and make films. Each has
-a page in the player with its settings, and says what it may do before it runs.
+themes, wallpapers, hand colours, piano sounds and pieces. **Integrations** are
+programs in any language that follow the music and your playing. They can show
+panels and pages of their own, put buttons in the player's top row, write and draw
+on the notes, light keys, play sounds, set up practice, change the colours, hide
+parts of the app and make films. Each has a page in the player with its settings,
+and says what it may do before it runs.
 
 To write one, open Extensions, press **Make one**, then **New extension**: you get
 one that works, in Python, that starts again whenever you save.
@@ -110,10 +130,12 @@ on. They need Python 3.8 or later on the computer.
   It needs [ffmpeg](https://ffmpeg.org). The film goes in Movies (Videos on
   Windows and Linux).
 - **AI agents** lets Claude Code, or any agent that speaks the Model Context
-  Protocol, use the player while it is open: play, jump, loop bars, set up
-  practice, read the score, your history and your recordings, leave remarks on the
-  music, change the look, add pieces and write new ones. Turn it on, then choose **Connect Claude Code** or **Connect
-  another agent** beneath it. It listens only on this computer, and
+  Protocol, do in the player what you can do while it is open: play, loop bars, set
+  up practice, read the score, your history and your recordings, write on the
+  music, change every setting, add pieces and write new ones, and look at the
+  window and click in it. What an extension may do is still only yours to allow.
+  Turn it on, then choose **Connect Claude Code** or **Connect another agent**
+  beneath it. It listens only on this computer, and
   only to who has the key it keeps in its own folder.
 
 ## Building
@@ -127,8 +149,10 @@ The logo in `assets/branding` is the app's face: on a white tile with round
 corners as the icon, and with nothing behind it inside the app. Windows
 builds embed the icon in the exe automatically, and
 `sh packaging/make_macos_app.sh` produces a real `Subarashi Player.app`
-with the icon in the Dock and the extensions inside. On Windows, put the
-`extensions` folder beside the exe. Regenerate every icon from a new master with
+with the icon in the Dock and the extensions inside. On Windows,
+`sh packaging/make_windows_zip.sh` in Git Bash makes the zip, and on Debian
+`sh packaging/make_deb.sh` makes the package; GitHub does both whenever the version
+or the packaging changes (`.github/workflows/packages.yml`). Regenerate every icon from a new master with
 `python3 packaging/make_icons.py` (needs Pillow).
 
 Movement (`src/motion.rs`) follows the Mac's "Reduce motion" setting: with
@@ -139,10 +163,12 @@ folder into one `.spext` file, in `packaging/dist/`, as **Pack it** does on the
 page of one you are writing.
 
 Everything needed is bundled: the Canon in D, the pieces to start with, the soundfont, the music and
-interface fonts. Rust 1.87+ on macOS or Windows; no other dependencies.
+interface fonts. It takes Rust 1.87+, and on Debian `libasound2-dev` and
+`pkg-config`.
 
 Settings live beside your other app settings (`~/Library/Application
-Support/SubarashiPlayer` on macOS, `%APPDATA%\SubarashiPlayer` on Windows),
+Support/SubarashiPlayer` on macOS, `%APPDATA%\SubarashiPlayer` on Windows,
+`~/.config/SubarashiPlayer` on Debian),
 extensions in an `extensions` folder there.
 
 `cargo test` runs the tests. `src/harness.rs` lists environment variables that
