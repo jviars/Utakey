@@ -19,7 +19,8 @@ MINGW* | MSYS*)
 	pack() { "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -c -f "$@"; }
 	;;
 *)
-	cargo build --release --locked --target x86_64-pc-windows-gnu
+	# whoever gets it needn't know what your home folder is called
+	RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=home" cargo build --release --locked --target x86_64-pc-windows-gnu
 	made=target/x86_64-pc-windows-gnu/release
 	pack() { zip -q -r -X "$@"; }
 	;;

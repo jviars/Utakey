@@ -9,7 +9,8 @@
 set -e
 cd "$(dirname "$0")/.."
 
-cargo build --release
+# whoever gets it needn't know what your home folder is called
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=home" cargo build --release
 
 APP="packaging/dist/Subarashi Player.app"
 VERSION="$(sh packaging/version.sh)"
