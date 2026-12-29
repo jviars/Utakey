@@ -179,6 +179,23 @@ pub fn icon_gear(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
     }
 }
 
+pub fn icon_folder(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
+    let _ = ui;
+    let s = r * 0.72;
+    // a simple folder outline: tabbed top, open body
+    let x0 = cx - s;
+    let x1 = cx + s;
+    let y0 = cy - s * 0.62;
+    let y1 = cy + s * 0.62;
+    let lw = r * 0.12;
+    draw_line(x0, y0, x0, y1, lw, color);
+    draw_line(x0, y1, x1, y1, lw, color);
+    draw_line(x1, y1, x1, y0 + s * 0.28, lw, color);
+    draw_line(x1, y0 + s * 0.28, x0 + s * 0.72, y0 + s * 0.28, lw, color);
+    draw_line(x0 + s * 0.72, y0 + s * 0.28, x0 + s * 0.52, y0, lw, color);
+    draw_line(x0 + s * 0.52, y0, x0, y0, lw, color);
+}
+
 pub fn icon_notes(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
     let _ = ui;
     // a tiny pair of beamed quavers

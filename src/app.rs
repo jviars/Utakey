@@ -18,6 +18,7 @@ pub struct Song {
 }
 
 pub struct App {
+    pub sheet_font: Option<macroquad::prelude::Font>,
     pub sheet: Option<SheetRenderer>,
     pub settings: Settings,
     pub registry: Registry,
@@ -50,8 +51,9 @@ impl App {
         audio.set_song(&song.score);
         audio.set_volume(settings.volume);
 
-        let sheet = SheetRenderer::new(sheet_font, engrave(&song.score));
+        let sheet = SheetRenderer::new(sheet_font.clone(), engrave(&song.score));
         App {
+            sheet_font: Some(sheet_font),
             sheet: Some(sheet),
             settings,
             registry,
@@ -125,6 +127,44 @@ impl App {
 
     pub fn invalidate_wallpaper(&mut self) {
         self.wp_key.clear();
+    }
+
+    /// load a new song from a midi file; returns false when the file won't parse
+    pub fn load_midi_file(&mut self, path: &std::path::Path) -> bool {
+        let data = match std::fs::read(path) {
+            Ok(d) => d,
+            Err(_) => return false,
+        };
+        let score = match read_midi(&data, &MidiOptions { split: self.settings.split }) {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        if score.notes.is_empty() {
+            return false;
+        }
+        let title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().replace(['_', '-'], " "))
+            .unwrap_or_else(|| "Untitled".into());
+        // capitalise the first letter of each word for the title
+        let title = title
+            .split_whitespace()
+            .map(|w| {
+                let mut c = w.chars();
+                match c.next() {
+                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.bus.emit_song_loaded(&title, &score);
+        self.song = Song { title, subtitle: "Your music".into(), score };
+        self.audio.set_song(&self.song.score);
+        if let Some(font) = self.sheet_font.clone() {
+            self.sheet = Some(SheetRenderer::new(font, engrave(&self.song.score)));
+        }
+        true
     }
 }
 

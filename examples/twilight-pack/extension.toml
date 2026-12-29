@@ -1,0 +1,19 @@
+[extension]
+id = "twilight-pack"
+name = "Twilight Pack"
+version = "1.0.0"
+kind = "theme-pack"
+
+[[wallpapers]]
+name = "Twilight Lake"
+file = "twilight.png"
+
+[[color_pairs]]
+name = "Dusk & ember"
+left = "#c97b8a"
+right = "#e8b04b"
+
+[[color_pairs]]
+name = "Moon & tide"
+left = "#7fa8c9"
+right = "#d9e6f2"

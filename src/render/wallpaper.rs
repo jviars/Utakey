@@ -135,18 +135,21 @@ fn dunes(u: f32, v: f32, aspect: f32) -> Rgb {
 /// Dark water at rest: horizontal ripples catching a dim light.
 fn still_water(u: f32, v: f32, aspect: f32) -> Rgb {
     let x = u * aspect;
-    let deep = hex(0x14212e);
-    let far = hex(0x2c4154);
-    let mut c = mix(far, deep, (v * 1.15).powf(1.2).min(1.0));
-    // stretched noise, compressed horizontally = long thin ripples
-    let band = fbm(x * 60.0, v * 260.0, 3, 21);
-    let ripple = (band - 0.5) * 0.16 * (0.35 + v);
-    c = mix(c, hex(0x3d5670), clamp01(ripple));
-    c = mix(c, hex(0x0c1620), clamp01(-ripple * 1.2));
-    // a soft lane of reflected light, middle-left of the frame
-    let lane = (-((u - 0.42) * 6.5).powi(2)).exp() * 0.30;
-    let shimmer = fbm(x * 90.0, v * 300.0, 2, 33) * lane;
-    c = mix(c, hex(0x6c89a5), clamp01(shimmer * (1.0 - v) * 0.8));
+    let deep = hex(0x101c28);
+    let far = hex(0x33506a);
+    let mut c = mix(far, deep, (v * 1.2).powf(1.3).min(1.0));
+    // long thin ripples: noise stretched hard along x
+    let band = fbm(x * 42.0, v * 300.0, 3, 21);
+    let ripple = (band - 0.5) * 0.30 * (0.3 + v * 1.1);
+    c = mix(c, hex(0x4a6a8a), clamp01(ripple));
+    c = mix(c, hex(0x0a141e), clamp01(-ripple * 1.1));
+    // a second, finer ripple layer so the surface reads as water not banding
+    let fine = fbm(x * 120.0, v * 520.0, 2, 27);
+    c = mix(c, hex(0x54748f), clamp01((fine - 0.5) * 0.12 * (0.4 + v)));
+    // the lane of reflected light, broken by the ripples
+    let lane = (-((u - 0.42) * 5.5).powi(2)).exp() * 0.55;
+    let shimmer = fbm(x * 70.0, v * 340.0, 2, 33);
+    c = mix(c, hex(0x89a8c4), clamp01(lane * shimmer * (1.15 - v) * 0.9));
     c
 }
 
@@ -256,12 +259,25 @@ fn marbled_ink(u: f32, v: f32, aspect: f32) -> Rgb {
 /// Quiet cool grey, a soft horizon band of light.
 fn slate(u: f32, v: f32, aspect: f32) -> Rgb {
     let x = u * aspect;
-    let _ = x;
-    let mut c = mix(hex(0x1c2229), hex(0x2c3540), v.powf(1.2));
-    let band = (-(v - 0.36).powi(2) * 9.0).exp() * 0.35;
-    c = mix(c, hex(0x46525f), band);
-    let n = fbm(u * 2.5, v * 2.5, 3, 601);
-    c = mix(c, hex(0x242c35), (n - 0.5) * 0.4);
+    // layered stone: broad tonal drift, a pale vein wandering diagonally,
+    // and a fine grain over everything
+    let mut c = mix(hex(0x232b34), hex(0x39434e), v.powf(1.1));
+    let drift = fbm(x * 1.8, v * 1.8, 4, 601);
+    c = mix(c, hex(0x1a2129), clamp01((drift - 0.5) * 0.9));
+    c = mix(c, hex(0x495462), clamp01((drift - 0.55) * 0.5));
+    // veins: ridged noise pulled along a diagonal
+    let d = (x * 0.9 + v * 1.6) * 2.2;
+    let vein = (fbm(d, v * 3.0, 4, 877) - 0.5).abs();
+    let vein_l = clamp01(1.0 - vein * 9.0) * 0.30;
+    c = mix(c, hex(0x5c6875), vein_l);
+    let vein2 = (fbm(d * 0.6 + 4.0, v * 2.0 + 9.0, 4, 913) - 0.5).abs();
+    c = mix(c, hex(0x10161c), clamp01(1.0 - vein2 * 11.0) * 0.35);
+    // fine grain
+    let g = fbm(x * 34.0, v * 34.0, 2, 77);
+    c = mix(c, hex(0x2e3740), clamp01((g - 0.5) * 0.35));
+    // cool light settling from the top-left
+    let light = (-((u * 1.1 + v * 0.9) - 0.35).powi(2) * 2.6).exp() * 0.22;
+    c = mix(c, hex(0x55606c), light);
     c
 }
 
@@ -435,6 +451,10 @@ pub fn generate_sized(kind: ProcKind, blur: f32, w: u16, h: u16) -> Image {
 }
 
 /// fade the corners of an image to transparent along a rounded path
+pub fn round_thumb_corners(img: &mut Image, radius: f32) {
+    round_corners(img, radius)
+}
+
 fn round_corners(img: &mut Image, radius: f32) {
     let w = img.width as f32;
     let h = img.height as f32;

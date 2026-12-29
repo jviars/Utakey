@@ -155,7 +155,7 @@ fn draw_ripple(b: &Burst, age: f32, top: f32, rgb: [f32; 3]) {
 }
 
 /// petals: small curved shapes lifting off the key, swaying as they rise
-fn draw_petals(puff: &Texture2D, b: &Burst, age: f32, top: f32, rgb: [f32; 3]) {
+fn draw_petals(_puff: &Texture2D, b: &Burst, age: f32, top: f32, rgb: [f32; 3]) {
     let life = 2.6;
     if age > life {
         return;
@@ -179,19 +179,16 @@ fn draw_petals(puff: &Texture2D, b: &Burst, age: f32, top: f32, rgb: [f32; 3]) {
         let size = 4.5 + h3 * 5.0;
         let alpha = if u < 0.12 { u / 0.12 } else { 1.0 - (u - 0.12) / 0.88 };
         let rot = h1 * 360.0 + u * (140.0 + h2 * 160.0) * if h3 > 0.5 { 1.0 } else { -1.0 };
-        let color = Color::new(rgb[0], rgb[1], rgb[2], alpha * 0.75);
-        // a petal: the soft puff squashed tall, tinted — reads as a leaf turning
-        draw_texture_ex(
-            puff,
-            x - size / 2.0,
-            y - size * 0.8,
-            color,
-            DrawTextureParams {
-                dest_size: Some(vec2(size, size * 1.6)),
-                rotation: rot.to_radians(),
-                ..Default::default()
-            },
-        );
+        let color = Color::new(rgb[0], rgb[1], rgb[2], alpha * 0.85);
+        let pale = Color::new((rgb[0] + 0.6) / 1.6, (rgb[1] + 0.6) / 1.6, (rgb[2] + 0.6) / 1.6, alpha * 0.7);
+        // a petal: two slim ellipses turned a little apart, like a leaf folding
+        let rad = rot.to_radians();
+        let c = rad.cos();
+        let s = rad.sin();
+        let pw = size * 0.55;
+        let ph = size * 1.15;
+        draw_petal(x, y, pw, ph, c, s, color);
+        draw_petal(x, y - ph * 0.16, pw * 0.55, ph * 0.7, c, s, pale);
     }
 }
 
@@ -259,7 +256,7 @@ fn draw_mist(t: f32, sw: f32, sh: f32, puff: &Texture2D) {
         let x = ((h1 * period + t * speed * depth) % period) - w;
         let y = sh * (0.25 + 0.62 * h2);
         let breathe = 0.75 + 0.25 * (t * 0.11 + h3 * 6.28).sin();
-        let alpha = 0.05 * breathe * depth;
+        let alpha = 0.085 * breathe * depth;
         draw_texture_ex(
             puff,
             x,
@@ -337,4 +334,38 @@ pub fn make_puff() -> Texture2D {
     let tex = Texture2D::from_image(&img);
     tex.set_filter(FilterMode::Linear);
     tex
+}
+
+/// a petal shape: a lens built from two arcs, drawn as a triangle fan in
+/// the frame rotated by (cos, sin)
+fn draw_petal(cx: f32, cy: f32, w: f32, h: f32, c: f32, s: f32, color: Color) {
+    let seg = 12;
+    let mut pts = Vec::with_capacity(seg * 2 + 2);
+    // upper arc: from tip to tip bulging right, lower arc bulging left
+    for i in 0..=seg {
+        let u = i as f32 / seg as f32;
+        let yy = -h / 2.0 + u * h;
+        let xx = (u * std::f32::consts::PI).sin() * w;
+        pts.push((xx, yy));
+    }
+    for i in (0..=seg).rev() {
+        let u = i as f32 / seg as f32;
+        let yy = -h / 2.0 + u * h;
+        let xx = -(u * std::f32::consts::PI).sin() * w;
+        pts.push((xx, yy));
+    }
+    let mut vertices = Vec::with_capacity(pts.len() + 1);
+    vertices.push(Vertex::new(cx, cy, 0.0, 0.0, 0.0, color));
+    for &(px, py) in &pts {
+        let rx = px * c - py * s;
+        let ry = px * s + py * c;
+        vertices.push(Vertex::new(cx + rx, cy + ry, 0.0, 0.0, 0.0, color));
+    }
+    let mut indices = Vec::new();
+    for i in 1..vertices.len() {
+        indices.push(0u16);
+        indices.push(i as u16);
+        indices.push((i % (vertices.len() - 1)) as u16 + 1);
+    }
+    draw_mesh(&Mesh { vertices, indices, texture: None });
 }

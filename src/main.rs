@@ -25,7 +25,6 @@ fn window_conf() -> Conf {
 /// Everything that is not chrome.
 fn paint_scene(app: &mut App, note_fx: &mut NoteEffects, puff: &Texture2D, t: f32, sw: f32, sh: f32) {
     let layout = PianoLayout::new(sw, sh);
-    let field = FallField::new(&layout, app.fall_seconds);
 
     if let Some(tex) = app.wallpaper_texture() {
         draw_wallpaper(&tex, app.settings.darken);
@@ -38,6 +37,12 @@ fn paint_scene(app: &mut App, note_fx: &mut NoteEffects, puff: &Texture2D, t: f3
     if app.settings.air_effect == subarashi_player::settings::AirEffect::Mist {
         draw_air(app.settings.air_effect, t, sw, sh, puff);
     }
+    let ceiling = if app.settings.sheet_music {
+        SheetLayout::new(sw, sh, true, app.sheet.as_ref().map(|s| s.eng.staff_mean_pitch.len()).unwrap_or(2)).strip_h
+    } else {
+        0.0
+    };
+    let field = FallField::new(&layout, app.fall_seconds, ceiling);
     draw_falling(
         &app.song.score,
         t,
@@ -46,12 +51,13 @@ fn paint_scene(app: &mut App, note_fx: &mut NoteEffects, puff: &Texture2D, t: f3
         &pair,
         app.settings.note_style,
         (app.settings.left_hand, app.settings.right_hand),
+        ceiling,
     );
     // rain and snow fall in front of the notes
     if app.settings.air_effect != subarashi_player::settings::AirEffect::Mist {
         draw_air(app.settings.air_effect, t, sw, sh, puff);
     }
-    let lights = key_lights(&app.song.score, t);
+    let lights = key_lights(&app.song.score, t, (app.settings.left_hand, app.settings.right_hand));
     draw_keyboard(&layout, &lights, &pair, sh);
     note_fx.draw(
         &app.song.score,

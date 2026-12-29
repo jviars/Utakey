@@ -23,9 +23,10 @@ The music comes first.
 - Five colour pairs, deep green + coral and gold by default
 - Note effects: ripples, petals, dust — and weather: mist, rain, snow
 - SoundFont synthesis (bundled TimGM6mb), sample-accurate sequencing
+- Load your own MIDI files with the folder button — each voice gets its own staff
 - Extensions: theme packs (wallpapers and colour pairs) drop in today;
   integration extensions (AI support, uploaders, editor support) have their
-  architecture — see `src/extension.rs`
+  architecture — see `examples/README.md` and `src/extension.rs`
 
 ## Building
 

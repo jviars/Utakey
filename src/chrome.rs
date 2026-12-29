@@ -212,6 +212,16 @@ impl Chrome {
         let r = 14.0;
         let cx_gear = sw - pad - r;
         let cx_notes = sw - pad - r * 3.4;
+        let cx_open = sw - pad - r * 5.8;
+
+        if ui::icon_button(ui, cx_open, row_cy, r, |ui, cx, cy, r, color| ui::icon_folder(ui, cx, cy, r, color)) {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("midi music", &["mid", "midi"])
+                .pick_file()
+            {
+                app.load_midi_file(&path);
+            }
+        }
 
         let notes_on = app.settings.sheet_music;
         if ui::icon_button(ui, cx_notes, row_cy, r, |ui, cx, cy, r, color| ui::icon_notes(ui, cx, cy, r, color)) {
@@ -234,6 +244,21 @@ impl Chrome {
             self.thumbs.insert(id.to_string(), tex);
         }
         self.thumbs.get(id).unwrap()
+    }
+
+    /// thumbnail for a picture-file wallpaper — the user's own or an extension's
+    fn file_thumb(&mut self, id: &str, path: &std::path::Path) -> Option<&Texture2D> {
+        if !self.thumbs.contains_key(id) {
+            let img = ::image::open(path).ok()?.to_rgba8();
+            let small = ::image::imageops::resize(&img, 132, 76, ::image::imageops::FilterType::Triangle);
+            let mut mimg = Image::gen_image_color(132, 76, BLACK);
+            mimg.bytes.copy_from_slice(&small);
+            crate::render::wallpaper::round_thumb_corners(&mut mimg, 6.0);
+            let tex = Texture2D::from_image(&mimg);
+            tex.set_filter(FilterMode::Linear);
+            self.thumbs.insert(id.to_string(), tex);
+        }
+        self.thumbs.get(id)
     }
 
     /// the settings drawer sliding in from the right
@@ -324,7 +349,7 @@ impl Chrome {
         let btn = Rect::new(lx, y, lw, 34.0);
         if ui::button(ui, btn, "Your picture…", 14) {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("pictures", &["png", "jpg", "jpeg", "webp", "bmp"])
+                .add_filter("pictures", &["png", "jpg", "jpeg"])
                 .pick_file()
             {
                 let id = format!("user.{}", path.file_name().unwrap_or_default().to_string_lossy());
@@ -341,7 +366,40 @@ impl Chrome {
                 self.settings_dirty = true;
             }
         }
-        y += 52.0;
+        y += 42.0;
+
+        // picture wallpapers — the user's own and any extension's
+        let pictures: Vec<(String, String, std::path::PathBuf)> = app
+            .registry
+            .wallpapers
+            .iter()
+            .filter_map(|wp| match &wp.source {
+                WallpaperSource::ImageFile(p) => Some((wp.id.clone(), wp.name.clone(), p.clone())),
+                WallpaperSource::Procedural(_) => None,
+            })
+            .collect();
+        for (id, name, path) in pictures {
+            let rect = Rect::new(lx, y, lw, 34.0);
+            let selected = app.settings.wallpaper_id == id;
+            let hover = ui.hovering(rect);
+            if selected {
+                draw_rounded_rect(rect.x - 6.0, rect.y - 3.0, rect.w + 12.0, rect.h + 6.0, 8.0, Color::new(1.0, 1.0, 1.0, 0.10 * a));
+            } else if hover {
+                draw_rounded_rect(rect.x - 6.0, rect.y - 3.0, rect.w + 12.0, rect.h + 6.0, 8.0, Color::new(1.0, 1.0, 1.0, 0.05 * a));
+            }
+            if let Some(tex) = self.file_thumb(&id, &path).cloned() {
+                draw_texture_ex(&tex, rect.x, rect.y, Color::new(1.0, 1.0, 1.0, a), DrawTextureParams { dest_size: Some(vec2(56.0, 32.0)), ..Default::default() });
+            }
+            ui::text(ui, &name, rect.x + 66.0, rect.y + rect.h / 2.0 + 5.0, 13, &ui.fonts.inter.clone(), ink);
+            if hover && ui.mouse_pressed {
+                app.settings.wallpaper_id = id;
+                app.invalidate_wallpaper();
+                self.settings_dirty = true;
+                ui.mouse_pressed = false;
+            }
+            y += 40.0;
+        }
+        y += 12.0;
 
         // ---- shading ----
         ui::text(ui, "SHADING", lx, y, heading, &ui.fonts.inter_medium.clone(), ink_head);

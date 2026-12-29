@@ -15,8 +15,11 @@ pub struct FallField {
 }
 
 impl FallField {
-    pub fn new(layout: &PianoLayout, fall_seconds: f32) -> Self {
-        FallField { bottom: layout.top, speed: layout.top / fall_seconds }
+    /// speed set so a note takes `fall_seconds` to cross the visible air —
+    /// from beneath the sheet music down to the keys
+    pub fn new(layout: &PianoLayout, fall_seconds: f32, ceiling: f32) -> Self {
+        let visible = (layout.top - ceiling).max(100.0);
+        FallField { bottom: layout.top, speed: visible / fall_seconds }
     }
 }
 
@@ -91,6 +94,9 @@ fn bar(
 }
 
 /// Draw every visible bar for this frame. Returns nothing; pure painting.
+/// `ceiling` is the bottom edge of the sheet music strip — bars slide in
+/// beneath it rather than crossing the notation.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_falling(
     score: &Score,
     t: f32,
@@ -99,6 +105,7 @@ pub fn draw_falling(
     pair: &ColorPair,
     style: NoteStyle,
     hands: (bool, bool),
+    ceiling: f32,
 ) {
     let line = field.bottom;
     let speed = field.speed;
@@ -114,7 +121,7 @@ pub fn draw_falling(
         let bottom = line - (n.t - t) * speed;
         let height = (n.d * speed - 2.0).max(6.0);
         let top = bottom - height;
-        if bottom < -60.0 || top > line {
+        if bottom < ceiling - 20.0 || top > line {
             continue;
         }
 
@@ -125,23 +132,32 @@ pub fn draw_falling(
         let rgb = hand_color(pair, n.hand);
         let ringing = t >= n.t && t < n.t + n.d;
 
-        // clip: bars never paint over the keys
+        // clip: bars never paint over the keys nor into the sheet music
         let visible_bottom = bottom.min(line);
-        let h = visible_bottom - top;
+        let visible_top = top.max(ceiling);
+        let h = visible_bottom - visible_top;
         if h <= 0.0 {
             continue;
         }
-        bar(x, top, w, h, rgb, black, style, ringing, line);
+        bar(x, visible_top, w, h, rgb, black, style, ringing, line);
     }
 }
 
 /// per-key light state for one frame
 pub type KeyStates = [Option<crate::render::piano::KeyLight>; 128];
 
-/// collect per-key light intensities for this frame
-pub fn key_lights(score: &Score, t: f32) -> KeyStates {
+/// collect per-key light intensities for this frame; a muted hand neither
+/// falls nor lights
+pub fn key_lights(score: &Score, t: f32, hands: (bool, bool)) -> KeyStates {
     let mut lights: KeyStates = [None; 128];
     for n in &score.notes {
+        let show = match n.hand {
+            Hand::L => hands.0,
+            Hand::R => hands.1,
+        };
+        if !show {
+            continue;
+        }
         if t < n.t || t > n.t + n.d + 0.18 {
             continue;
         }
