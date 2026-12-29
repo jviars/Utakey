@@ -5,7 +5,7 @@
 #   sh packaging/make_deb.sh
 #
 # Leaves subarashi-player_<version>_<architecture>.deb in packaging/dist/.
-# Needs Rust, dpkg-dev, pkg-config and libasound2-dev.
+# Needs Rust, dpkg-dev, pkg-config, libasound2-dev and libwayland-dev.
 
 set -e
 cd "$(dirname "$0")/.."

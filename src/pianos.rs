@@ -193,7 +193,9 @@ fn fetch(url: &str, whole: u64, to: &Path, shared: &Shared) -> Result<(), String
     let end = pour(curl, to, whole, shared, Some(&shared.got))?;
     match end.code {
         _ if end.written == whole && !end.more => Ok(()),
-        Some(0) => Err(format!("{host} has a different file there now")),
+        // when there is more than there should be, curl is stopped, and what it
+        // says then means nothing
+        code if end.more || code == Some(0) => Err(format!("{host} has a different file there now")),
         Some(22) => Err(format!("{host} doesn't have it any more")),
         Some(5..=7) => Err(format!("{host} can't be reached. Is this computer online?")),
         _ => Err("the connection broke off".into()),

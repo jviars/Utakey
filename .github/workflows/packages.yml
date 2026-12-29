@@ -56,7 +56,7 @@ jobs:
     container: debian:12
     timeout-minutes: 40
     steps:
-      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config dpkg-dev libasound2-dev libarchive-tools python3
+      - run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config dpkg-dev libasound2-dev libwayland-dev libarchive-tools python3
       - uses: actions/checkout@v7
       - run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal

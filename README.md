@@ -163,8 +163,8 @@ folder into one `.spext` file, in `packaging/dist/`, as **Pack it** does on the
 page of one you are writing.
 
 Everything needed is bundled: the Canon in D, the pieces to start with, the soundfont, the music and
-interface fonts. It takes Rust 1.87+, and on Debian `libasound2-dev` and
-`pkg-config`.
+interface fonts. It takes Rust 1.87+, and on Debian `libasound2-dev`,
+`libwayland-dev` and `pkg-config`.
 
 Settings live beside your other app settings (`~/Library/Application
 Support/SubarashiPlayer` on macOS, `%APPDATA%\SubarashiPlayer` on Windows,
