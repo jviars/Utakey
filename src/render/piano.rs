@@ -89,6 +89,7 @@ pub struct KeyLight {
     pub hand: Option<Hand>,
 }
 
+#[allow(dead_code)]
 fn shade(c: [f32; 3], f: f32) -> Color {
     Color::new((c[0] * f).min(1.0), (c[1] * f).min(1.0), (c[2] * f).min(1.0), 1.0)
 }
@@ -101,7 +102,7 @@ pub fn hand_color(pair: &ColorPair, hand: Hand) -> [f32; 3] {
 }
 
 /// Draw the keyboard. `lights` holds per-pitch intensity 0..1 and the hand.
-pub fn draw_keyboard(layout: &PianoLayout, lit: &[Option<KeyLight>; 128], pair: &ColorPair, screen_h: f32) {
+pub fn draw_keyboard(layout: &PianoLayout, lit: &[Option<KeyLight>; 128], pair: &ColorPair, _screen_h: f32) {
     let top = layout.top;
     let kh = layout.keys_h;
 

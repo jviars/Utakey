@@ -412,3 +412,58 @@ fn box_blur(img: &mut Image, radius: usize) {
         }
     }
 }
+
+/// A wallpaper at a chosen pixel size — used for the settings thumbnails.
+pub fn generate_sized(kind: ProcKind, blur: f32, w: u16, h: u16) -> Image {
+    let mut img = Image::gen_image_color(w, h, Color::new(0.0, 0.0, 0.0, 1.0));
+    let seed = 1000 + kind as u64 * 77;
+    let aspect = w as f32 / h as f32;
+    for y in 0..h as u32 {
+        for x in 0..w as u32 {
+            let u = (x as f32 + 0.5) / w as f32;
+            let v = (y as f32 + 0.5) / h as f32;
+            let c = paint(kind, u, v, aspect);
+            let c = finish(c, u, v, seed);
+            img.set_pixel(x, y, Color::new(c[0], c[1], c[2], 1.0));
+        }
+    }
+    if blur > 0.02 {
+        box_blur(&mut img, 1);
+    }
+    round_corners(&mut img, (w as f32 * 0.06).max(3.0));
+    img
+}
+
+/// fade the corners of an image to transparent along a rounded path
+fn round_corners(img: &mut Image, radius: f32) {
+    let w = img.width as f32;
+    let h = img.height as f32;
+    for y in 0..img.height as u32 {
+        for x in 0..img.width as u32 {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            // distance into the corner squares; positive means inside the round
+            let cx = if px < radius {
+                radius
+            } else if px > w - radius {
+                w - radius
+            } else {
+                px
+            };
+            let cy = if py < radius {
+                radius
+            } else if py > h - radius {
+                h - radius
+            } else {
+                py
+            };
+            let d = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+            if d > radius {
+                let fade = ((radius + 0.75 - d) / 1.5).clamp(0.0, 1.0);
+                let mut c = img.get_pixel(x, y);
+                c.a *= fade;
+                img.set_pixel(x, y, c);
+            }
+        }
+    }
+}

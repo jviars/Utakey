@@ -1,15 +1,13 @@
 //! The application state: song, playback, look, and how input moves it.
 
-use std::sync::Arc;
-
 use macroquad::prelude::*;
 
 use crate::audio::AudioEngine;
 use crate::events::{AppEvent, EventBus};
 use crate::midi::{read_midi, MidiOptions, Score};
 use crate::registry::{Registry, WallpaperSource};
-use crate::render::falling::{draw_falling, key_lights, FallField};
-use crate::render::piano::{draw_keyboard, PianoLayout};
+use crate::render::sheet::SheetRenderer;
+use crate::render::sheet_model::engrave;
 use crate::render::wallpaper;
 use crate::settings::Settings;
 
@@ -20,6 +18,7 @@ pub struct Song {
 }
 
 pub struct App {
+    pub sheet: Option<SheetRenderer>,
     pub settings: Settings,
     pub registry: Registry,
     pub bus: EventBus,
@@ -32,7 +31,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(audio: AudioEngine, bus: EventBus) -> Self {
+    pub fn new(audio: AudioEngine, bus: EventBus, sheet_font: macroquad::prelude::Font) -> Self {
         let settings = Settings::load();
         let mut registry = Registry::with_builtins();
         let loaded = crate::extension::load_extensions(&mut registry);
@@ -51,7 +50,9 @@ impl App {
         audio.set_song(&song.score);
         audio.set_volume(settings.volume);
 
+        let sheet = SheetRenderer::new(sheet_font, engrave(&song.score));
         App {
+            sheet: Some(sheet),
             settings,
             registry,
             bus,

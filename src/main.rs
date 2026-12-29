@@ -3,9 +3,13 @@ use std::sync::Arc;
 
 use subarashi_player::app::{draw_wallpaper, App};
 use subarashi_player::audio::AudioEngine;
+use subarashi_player::chrome::Chrome;
 use subarashi_player::events::EventBus;
+use subarashi_player::render::effects::{draw_air, make_puff, NoteEffects};
 use subarashi_player::render::falling::{draw_falling, key_lights, FallField};
 use subarashi_player::render::piano::{draw_keyboard, PianoLayout};
+use subarashi_player::render::sheet::SheetLayout;
+use subarashi_player::ui::{Ui, UiFonts};
 
 fn window_conf() -> Conf {
     Conf {
@@ -17,14 +21,11 @@ fn window_conf() -> Conf {
     }
 }
 
-/// Render one frame of the app. Kept separate so the screenshot harness and
-/// the real loop share exactly the same painting.
-fn paint(app: &mut App) {
-    let sw = screen_width();
-    let sh = screen_height();
+/// Render the scene itself: wallpaper, falling notes, keys, sheet music.
+/// Everything that is not chrome.
+fn paint_scene(app: &mut App, note_fx: &mut NoteEffects, puff: &Texture2D, t: f32, sw: f32, sh: f32) {
     let layout = PianoLayout::new(sw, sh);
     let field = FallField::new(&layout, app.fall_seconds);
-    let t = app.position();
 
     if let Some(tex) = app.wallpaper_texture() {
         draw_wallpaper(&tex, app.settings.darken);
@@ -33,6 +34,10 @@ fn paint(app: &mut App) {
     }
 
     let pair = app.registry.color_pair(&app.settings.color_pair_id).unwrap().pair;
+    // mist sits deep in the scene, behind the falling notes
+    if app.settings.air_effect == subarashi_player::settings::AirEffect::Mist {
+        draw_air(app.settings.air_effect, t, sw, sh, puff);
+    }
     draw_falling(
         &app.song.score,
         t,
@@ -42,19 +47,56 @@ fn paint(app: &mut App) {
         app.settings.note_style,
         (app.settings.left_hand, app.settings.right_hand),
     );
+    // rain and snow fall in front of the notes
+    if app.settings.air_effect != subarashi_player::settings::AirEffect::Mist {
+        draw_air(app.settings.air_effect, t, sw, sh, puff);
+    }
     let lights = key_lights(&app.song.score, t);
     draw_keyboard(&layout, &lights, &pair, sh);
+    note_fx.draw(
+        &app.song.score,
+        t,
+        &layout,
+        &pair,
+        app.settings.note_effect,
+        (app.settings.left_hand, app.settings.right_hand),
+        get_frame_time(),
+    );
+
+    if app.settings.sheet_music {
+        if let Some(sheet) = &mut app.sheet {
+            let sl = SheetLayout::new(sw, sh, true, sheet.eng.staff_mean_pitch.len());
+            sheet.follow(t, &sl);
+            let ink = Color::new(0.92, 0.88, 0.78, 1.0);
+            sheet.draw(&sl, t, sw, &pair, ink, get_frame_time());
+        }
+    }
+}
+
+fn load_fonts() -> UiFonts {
+    UiFonts {
+        inter: load_ttf_font_from_bytes(include_bytes!("../assets/fonts/inter-v21-latin-regular.ttf")).expect("inter"),
+        inter_light: load_ttf_font_from_bytes(include_bytes!("../assets/fonts/inter-v21-latin-300.ttf")).expect("inter light"),
+        inter_medium: load_ttf_font_from_bytes(include_bytes!("../assets/fonts/inter-v21-latin-500.ttf")).expect("inter medium"),
+        cormorant: load_ttf_font_from_bytes(include_bytes!("../assets/fonts/cormorant-garamond-v21-latin-500.ttf")).expect("cormorant"),
+    }
 }
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    env_logger_init();
     let sf_bytes: &[u8] = include_bytes!("../assets/TimGM6mb.sf2");
     let mut cursor = std::io::Cursor::new(sf_bytes);
     let sound_font = Arc::new(rustysynth::SoundFont::new(&mut cursor).expect("soundfont must parse"));
     let bus = EventBus::new();
     let audio = AudioEngine::new(sound_font).expect("audio must start");
-    let mut app = App::new(audio, bus);
+    let bravura = load_ttf_font_from_bytes(include_bytes!("../assets/Bravura.otf")).expect("bravura must load");
+    let mut app = App::new(audio, bus, bravura);
+
+    let fonts = load_fonts();
+    let mut ui = Ui::new(fonts);
+    let mut chrome = Chrome::new();
+    let mut note_fx = NoteEffects::new();
+    let puff = make_puff();
 
     // self-verification harness: SUBARASHI_SHOT=/path.png SUBARASHI_SEEK=30
     // renders a few frames at a chosen moment, writes the frame, exits.
@@ -63,12 +105,18 @@ async fn main() {
         app.seek(seek);
     }
 
-    if shot.is_none() {
-        app.audio.play();
+    app.audio.play();
+
+    if std::env::var("SUBARASHI_SETTINGS").is_ok() {
+        chrome.settings_open = true;
+        chrome.drawer_snap();
     }
 
     let mut frame = 0;
     loop {
+        let dt = get_frame_time().min(0.05);
+        ui.begin(dt);
+
         if is_key_pressed(KeyCode::Space) {
             app.toggle_play();
         }
@@ -83,11 +131,23 @@ async fn main() {
             break;
         }
 
-        paint(&mut app);
+        // hand mutes follow the settings every frame — cheap atomics
+        let mask = (!app.settings.left_hand as u32) | ((!app.settings.right_hand as u32) << 1);
+        app.audio.set_mute_mask(mask);
+
+        let sw = screen_width();
+        let sh = screen_height();
+        let piano = PianoLayout::new(sw, sh);
+
+        // scene first (at the scrubbed position when dragging), chrome on top
+        let scene_t = chrome.scene_position(&app);
+        paint_scene(&mut app, &mut note_fx, &puff, scene_t, sw, sh);
+        chrome.update_and_draw(&mut app, &mut ui, &piano, sw, sh);
 
         frame += 1;
         if let Some(path) = &shot {
-            if frame == 12 {
+            let want: u32 = std::env::var("SUBARASHI_FRAMES").ok().and_then(|s| s.parse().ok()).unwrap_or(12);
+            if frame == want {
                 get_screen_data().export_png(path);
                 eprintln!("wrote {path}");
                 break;
@@ -96,8 +156,4 @@ async fn main() {
 
         next_frame().await
     }
-}
-
-fn env_logger_init() {
-    // keep stderr quiet unless asked; extensions and errors report there
 }

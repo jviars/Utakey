@@ -17,6 +17,8 @@ pub struct SeqEvent {
     pub on: bool,
     pub pitch: u8,
     pub vel: u8,
+    /// 0 left, 1 right — a muted hand simply never strikes
+    pub hand: u8,
 }
 
 /// Build the sequencer events for a score at a given sample rate.
@@ -26,13 +28,18 @@ pub fn build_events(score: &Score, rate: u32) -> Vec<SeqEvent> {
     for n in &score.notes {
         let on = (n.t as f64 * rate as f64).round() as u64;
         let off = ((n.t + n.s).max(n.t + 0.02) as f64 * rate as f64).round() as u64;
+        let hand = match n.hand {
+            crate::midi::Hand::L => 0u8,
+            crate::midi::Hand::R => 1u8,
+        };
         events.push(SeqEvent {
             frame: on,
             on: true,
             pitch: n.p,
             vel: (n.v * 127.0).round().clamp(1.0, 127.0) as u8,
+            hand,
         });
-        events.push(SeqEvent { frame: off.max(on + 1), on: false, pitch: n.p, vel: 0 });
+        events.push(SeqEvent { frame: off.max(on + 1), on: false, pitch: n.p, vel: 0, hand });
     }
     // at the same moment, let go before striking again
     events.sort_by(|a, b| a.frame.cmp(&b.frame).then((!a.on).cmp(&(!b.on))));
@@ -55,6 +62,8 @@ pub struct Clock {
     pub rate: u32,
     playing: AtomicBool,
     volume: AtomicU32,
+    /// bit 0: left hand muted, bit 1: right hand muted
+    mute: AtomicU32,
 }
 
 impl Clock {
@@ -66,6 +75,9 @@ impl Clock {
     }
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Ordering::Relaxed))
+    }
+    pub fn muted(&self, hand: u8) -> bool {
+        self.mute.load(Ordering::Relaxed) & (1 << hand) != 0
     }
 }
 
@@ -91,6 +103,7 @@ impl AudioEngine {
             rate,
             playing: AtomicBool::new(false),
             volume: AtomicU32::new(0.8f32.to_bits()),
+            mute: AtomicU32::new(0),
         });
 
         let (tx, rx) = mpsc::channel::<Command>();
@@ -152,6 +165,10 @@ impl AudioEngine {
     }
     pub fn set_volume(&self, v: f32) {
         self.send(Command::SetVolume(v));
+    }
+    /// mute bits: bit 0 left hand, bit 1 right hand
+    pub fn set_mute_mask(&self, mask: u32) {
+        self.clock.mute.store(mask, Ordering::Relaxed);
     }
 }
 
@@ -215,7 +232,9 @@ fn render_callback(
             while cursor < events.len() && events[cursor].frame <= position {
                 let e = events[cursor];
                 if e.on {
-                    synth.note_on(0, e.pitch as i32, e.vel as i32);
+                    if !clock.muted(e.hand) {
+                        synth.note_on(0, e.pitch as i32, e.vel as i32);
+                    }
                 } else {
                     synth.note_off(0, e.pitch as i32);
                 }

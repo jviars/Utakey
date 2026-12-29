@@ -2,7 +2,7 @@
 
 use macroquad::prelude::*;
 
-use crate::midi::{Hand, Note, Score};
+use crate::midi::{Hand, Score};
 use crate::registry::ColorPair;
 use crate::render::piano::{hand_color, is_black, PianoLayout};
 use crate::render::shapes::{draw, rounded_rect, rounded_rect_gradient, rounded_rect_ring};
@@ -28,6 +28,7 @@ fn lit(c: [f32; 3], f: f32) -> Color {
     Color::new((c[0] * f).min(1.0), (c[1] * f).min(1.0), (c[2] * f).min(1.0), 1.0)
 }
 
+#[allow(dead_code)]
 fn with_alpha(c: Color, a: f32) -> Color {
     Color::new(c.r, c.g, c.b, a)
 }

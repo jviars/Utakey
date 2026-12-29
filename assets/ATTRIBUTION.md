@@ -1,0 +1,47 @@
+# Bundled assets and their licenses
+
+Subarashi Player ships the following assets. Thank you to their authors.
+
+## Music — Canon in D
+
+`canon-mids/canon_per_3_violini_e_basso.mid` and the per-part files beside it.
+
+- **Piece:** Canon and Gigue in D major, Johann Pachelbel (public domain)
+- **Edition/engraving:** Mutopia Project, piece `Mutopia-2015/09/02-2047`,
+  typeset by Alberto Simões, from https://www.mutopiaproject.org
+- **License:** Creative Commons Attribution 4.0 International —
+  see `licenses/CC-BY-4.0.txt`
+
+The full-score MIDI is used; the three violin voices and the cello voice
+each become their own staff in the sheet music view.
+
+## Sound — TimGM6mb.sf2
+
+`TimGM6mb.sf2` — the TimGM6mb soundfont by Tim Brechbill, based on the
+original by David Bolton.
+
+- **Source:** https://musical-artifacts.com/artifacts/713 (mirrored widely)
+- **License:** GNU General Public License v2 — see `licenses/GPL-2.0.txt`
+
+Because the soundfont is GPL-licensed and is bundled into the application
+binary, binary distributions of Subarashi Player that include it are covered
+by the GPL v2 as a whole.
+
+## Music type — Bravura
+
+`Bravura.otf`, `Bravura.json` — the reference SMuFL music font, version 1.482.
+
+- **Authors:** Steinberg Media Technologies GmbH
+- **Source:** https://github.com/steinbergmedia/bravura
+- **License:** SIL Open Font License 1.1 — see `licenses/OFL-1.1.txt`
+
+## Interface type
+
+`fonts/inter-v21-latin-*.ttf` — Inter, by Rasmus Andersson,
+https://rsms.me/inter — SIL Open Font License 1.1.
+
+`fonts/cormorant-garamond-v21-latin-*.ttf` — Cormorant Garamond, by
+Christian Thalmann (Catharsis Fonts) — SIL Open Font License 1.1.
+
+Font files are the Google Fonts latin subsets. The OFL text is in
+`licenses/OFL-1.1.txt`; copyright belongs to the respective authors.

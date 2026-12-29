@@ -101,3 +101,13 @@ pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) -> Mes
 pub fn draw(mesh: &Mesh) {
     draw_mesh(mesh);
 }
+
+/// Convenience: draw a solid rounded rectangle immediately.
+pub fn draw_rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+    draw_mesh(&rounded_rect(x, y, w, h, r, color));
+}
+
+/// Convenience: draw a rounded rectangle outline immediately.
+pub fn draw_rounded_rect_line(x: f32, y: f32, w: f32, h: f32, r: f32, thickness: f32, color: Color) {
+    draw_mesh(&rounded_rect_ring(x, y, w, h, r, thickness, color));
+}

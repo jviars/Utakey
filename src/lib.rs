@@ -1,4 +1,5 @@
 pub mod app;
+pub mod chrome;
 pub mod audio;
 pub mod events;
 pub mod extension;
@@ -7,3 +8,4 @@ pub mod registry;
 pub mod render;
 pub mod settings;
 mod audio_test;
+pub mod ui;

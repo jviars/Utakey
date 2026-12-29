@@ -101,6 +101,7 @@ impl<'a> Reader<'a> {
     }
 }
 
+#[allow(dead_code)]
 enum Ev {
     Note { tick: u64, ch: u8, on: bool, pitch: u8, vel: u8 },
     Pedal { tick: u64, ch: u8, down: bool },
