@@ -198,11 +198,11 @@ impl App {
         self.notice = Some((what.into(), miniquad::date::now()));
     }
 
-    /// the message to show, and how much of it (it fades out at the end)
-    pub fn notice(&self) -> Option<(&str, f32)> {
+    /// the message to show, how long it has been there and how long it stays
+    pub fn notice(&self) -> Option<(&str, (f32, f32))> {
         let (what, at) = self.notice.as_ref()?;
-        let left = 5.5 - (miniquad::date::now() - at) as f32;
-        (left > 0.0).then_some((what.as_str(), left.min(1.0)))
+        let age = (miniquad::date::now() - at) as f32;
+        (age < 5.5).then_some((what.as_str(), (age, 5.5 - age)))
     }
 
     // ---- the look ----

@@ -89,11 +89,15 @@ cargo build --release
 cargo run
 ```
 
-The logo in `assets/branding` is the app's face: the window icon is baked
-in at launch, Windows builds embed it in the exe automatically, and
+The logo in `assets/branding` is the app's face: on a white tile with round
+corners as the icon, and with nothing behind it inside the app. Windows
+builds embed the icon in the exe automatically, and
 `sh packaging/make_macos_app.sh` produces a real `Subarashi Player.app`
 with the icon in the Dock. Regenerate every icon from a new master with
 `python3 packaging/make_icons.py` (needs Pillow).
+
+Movement (`src/motion.rs`) follows the Mac's "Reduce motion" setting: with
+it on, everything goes where it goes at once.
 
 `sh packaging/make_spext.sh extensions/video-export` packs an extension's
 folder into one `.spext` file, in `packaging/dist/`.

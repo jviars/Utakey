@@ -13,6 +13,7 @@ use subarashi_player::input::InputNote;
 use subarashi_player::keys;
 use subarashi_player::landing::{add_file, Landing};
 use subarashi_player::menu;
+use subarashi_player::motion::{Float, Motion};
 use subarashi_player::pane::Pane;
 use subarashi_player::render::piano::PianoLayout;
 use subarashi_player::render::scene::{Scene, Show};
@@ -31,6 +32,11 @@ const TYPING_KEYS: [KeyCode; 29] = [
 /// how fast the arrow keys wind the song, in seconds per second
 const WINDING: f32 = 6.0;
 
+/// opened as an app, rather than run from a terminal?
+fn in_mac_app() -> bool {
+    cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|path| path.components().any(|part| part.as_os_str() == "Contents"))
+}
+
 fn window_conf() -> Conf {
     let (window_width, window_height) = harness::size().unwrap_or((1440, 900));
     Conf {
@@ -40,7 +46,8 @@ fn window_conf() -> Conf {
         window_resizable: true,
         high_dpi: true,
         sample_count: 4,
-        icon: Some(miniquad::conf::Icon {
+        // a Mac app has a far better one of its own, which this would replace
+        icon: (!in_mac_app()).then_some(miniquad::conf::Icon {
             small: *include_bytes!("../assets/branding/icon16.rgba"),
             medium: *include_bytes!("../assets/branding/icon32.rgba"),
             big: *include_bytes!("../assets/branding/icon64.rgba"),
@@ -115,21 +122,29 @@ async fn main() {
     let mut chrome = Chrome::default();
     let mut pane = Pane::default();
     let mut landing = Landing::default();
+    let mut motion = Motion::default();
     let mut scene = Scene::default();
     let mut harness = Harness::new();
+    if harness.pace() == 0.0 {
+        motion.hold_still();
+    }
     harness.set_up(&mut app, &mut pane);
     if harness.still(&mut app, &ui) {
         return;
     }
 
     loop {
-        let dt = get_frame_time().min(0.05);
-        ui.begin(dt, harness.pointer(dt));
+        let dt = harness.step().unwrap_or(get_frame_time().min(0.05));
+        harness.began();
+        motion.begin(dt * harness.pace());
+        ui.begin(dt, motion.step(), harness.pointer(dt));
         app.wallpapers.begin_frame();
         app.portraits.busy = false;
         app.audio.set_mute_mask(!app.settings.left_hand as u32 | (!app.settings.right_hand as u32) << 1);
-        app.serve_extensions();
         app.go_on_filming(&ui.fonts);
+        // what this frame is a picture of, whatever is clicked in it
+        let screen = app.screen;
+        pane.step(motion.step(), screen == Screen::Player);
         let (sw, sh) = (screen_width(), screen_height());
         cards::announce(&app, &mut ui, sw, sh);
         menu::announce(&app, &mut ui, sw, sh);
@@ -140,27 +155,17 @@ async fn main() {
         if free && keys::command() && keys::pressed(KeyCode::Comma) {
             pane.toggle();
         }
-        pane.prepare(&mut app, &ui.fonts, ui.time, dt, sw, sh);
+        pane.prepare(&mut app, &ui.fonts, ui.time, dt, motion.step(), sw, sh);
 
         let dropped: Vec<_> = get_dropped_files().into_iter().filter_map(|f| f.path).collect();
-        match app.screen {
+        match screen {
             Screen::Library => {
-                dropped.iter().for_each(|path| add_file(&mut app, path));
                 // whatever is played on the piano here means nothing
                 app.input.drain();
-                if leaves {
-                    pane.close();
-                }
+                motion.forget_player();
                 landing.update_and_draw(&mut app, &mut pane, &mut ui, sw, sh);
             }
             Screen::Player => {
-                for path in &dropped {
-                    if is_extension(path) {
-                        app.add_extension(path);
-                    } else {
-                        app.import_and_open(path);
-                    }
-                }
                 let music = pane.music_width(sw);
                 let piano = PianoLayout::new(music, sh);
                 chrome.announce(&app, &mut ui, sw, sh);
@@ -176,9 +181,6 @@ async fn main() {
                 if free && winding != 0 {
                     chrome.wind(&mut app, &ui, winding as f32 * WINDING, dt);
                 }
-                if leaves && app.results.take().is_none() && !pane.close() {
-                    app.go_home();
-                }
 
                 // first what the music is waiting for, then what you played:
                 // the other way round, a key could land before anyone listens
@@ -188,11 +190,25 @@ async fn main() {
 
                 let gliding = app.glide(dt);
                 let t = chrome.scrubbed().unwrap_or(gliding);
-                let sheet = app.settings.sheet_music.then(|| SheetLayout::new(HEADER + 8.0, music, sh, &app.sheet.eng));
+                // the page slides out from behind the row at the top, and back
+                let page = motion.page(app.settings.sheet_music);
+                let sheet = (page > 0.0).then(|| {
+                    let of = |width| SheetLayout::new(HEADER + 8.0, width, sh, &app.sheet.eng);
+                    let whole = match pane.sliding(sw) {
+                        Some((without, with, along)) => of(music).between(&of(without), &of(with), along),
+                        None => of(music),
+                    };
+                    let hidden = ((whole.area.h + 8.0) * (1.0 - page)).round();
+                    whole.raised(hidden)
+                });
+                let (paper, palette) = (app.paper(), app.palette());
+                let blend = motion.backdrop.blend(motion.step(), &app.settings.wallpaper_id, paper.as_ref(), palette, app.settings.darken);
                 let show = Show {
                     size: vec2(music, sh),
-                    palette: app.palette(),
-                    paper: app.paper(),
+                    palette: blend.palette,
+                    paper,
+                    before: blend.before,
+                    darken: blend.darken,
                     look: &app.settings,
                     score: &app.song.score,
                     fonts: &ui.fonts,
@@ -207,19 +223,44 @@ async fn main() {
                 chrome.update_and_draw(&mut app, &mut pane, &mut ui, &piano, sheet.as_ref(), sw, music);
             }
         }
-        pane.update_and_draw(&mut app, &mut ui, sw, sh);
-        chrome.results(&mut app, &mut ui, sw, sh);
-        menu::update_and_draw(&mut app, &mut ui, sw, sh);
-        if let Some((text, strength)) = app.notice() {
+        if screen == Screen::Player {
+            // beside the music it slides out, and isn't a card
+            motion.float(&mut ui, Float::Pane, 0, |_| {});
+            pane.update_and_draw(&mut app, &mut ui, sw, sh);
+        } else {
+            motion.float(&mut ui, Float::Pane, pane.is_open() as u8, |ui| pane.update_and_draw(&mut app, ui, sw, sh));
+        }
+        motion.float(&mut ui, Float::Results, app.results.is_some() as u8, |ui| chrome.results(&mut app, ui, sw, sh));
+        motion.float(&mut ui, Float::Menu, app.menu.is_some() as u8, |ui| menu::update_and_draw(&mut app, ui, sw, sh));
+        if let Some((text, when)) = app.notice() {
             // clear of the keys, and of Settings beside the music
-            let (room, foot) = match app.screen {
+            let (room, foot) = match screen {
                 Screen::Library => (sw, sh - 28.0),
                 Screen::Player => (pane.music_width(sw), PianoLayout::new(pane.music_width(sw), sh).top - 24.0),
             };
-            ui.toast(text, strength, room / 2.0, foot, room);
+            ui.toast(text, when, room / 2.0, foot, room);
         }
-        cards::update_and_draw(&mut app, &mut ui, sw, sh);
+        motion.float(&mut ui, Float::Card, cards::which(&app), |ui| cards::update_and_draw(&mut app, ui, sw, sh));
         ui.end();
+
+        // The frame is a whole picture now. What closes something, or leads to
+        // another screen, comes only here, so that this can fade away.
+        app.serve_extensions();
+        for path in &dropped {
+            if screen == Screen::Library || is_extension(path) {
+                add_file(&mut app, path);
+            } else {
+                app.import_and_open(path);
+            }
+        }
+        let back = chrome.leaves();
+        if back || leaves && app.results.take().is_none() && !pane.close() && screen == Screen::Player {
+            pane.close();
+            app.go_home();
+        }
+        let docked = app.screen == Screen::Player;
+        let shown = [(!docked && pane.is_open()) as u8, app.results.is_some() as u8, app.menu.is_some() as u8, cards::which(&app)];
+        motion.end(shown, if docked { app.song.piece_id.clone() } else { String::new() });
 
         if app.unsaved && !ui.down {
             app.settings.save();

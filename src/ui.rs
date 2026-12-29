@@ -5,11 +5,14 @@
 //! `cover` before the frame is handled, and the layers beneath it then no
 //! longer notice the pointer there.
 
+use std::collections::HashMap;
+
 use macroquad::prelude::*;
 use miniquad::CursorIcon;
 
 use crate::keys;
-use crate::render::gfx::{alpha, clip, disc, fade, fill, ring, rounded, shadow, stroke, Shape};
+use crate::motion::{settle, towards};
+use crate::render::gfx::{alpha, clip, disc, fade, fill, mix, ring, rgb, rounded, shadow, stroke, Shape};
 use crate::render::palette::{CHOSEN, EDGE, INK, INK_LIT, PANEL, SOFT};
 use crate::render::words::{Fonts, Weight};
 
@@ -36,6 +39,19 @@ pub struct Ui {
     pub time: f32,
     /// opacity of whatever is being drawn
     pub alpha: f32,
+    /// how far below its place whatever floats is, while it comes in
+    pub rise: f32,
+    /// where the last thing that floats was drawn
+    pub ground: Option<Ground>,
+    /// what is drawn is on its way out, and no longer notices the mouse
+    pub asleep: bool,
+    dimmed: bool,
+    /// seconds this frame moves things on by
+    step: f32,
+    /// what the mouse is on or has just left, and how lit up it still is
+    lit: HashMap<Spot, (f32, bool)>,
+    /// the control that was set last: where it is, what it showed, and when
+    set: Option<(Vec2, f32, f32)>,
     wheel: f32,
     /// went down this frame, and nothing has taken it yet
     pressed: bool,
@@ -56,6 +72,31 @@ pub struct Ui {
     shown_cursor: CursorIcon,
 }
 
+/// where something that lights up is: its layer, its corner and width, and
+/// what about it lights up
+type Spot = (u8, i32, i32, i32, Lights);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lights {
+    Hover,
+    Held,
+    Playing,
+}
+
+/// what is laid over the window behind a card
+pub fn dimness(strength: f32) -> Color {
+    Color::new(0.0, 0.0, 0.0, 0.32 * strength)
+}
+
+/// what something that floats was drawn on
+#[derive(Clone, Copy)]
+pub struct Ground {
+    pub rect: Rect,
+    pub radius: f32,
+    /// the window around it is darker
+    pub dims: bool,
+}
+
 /// how a button stands out from the others
 #[derive(Clone, Copy, PartialEq)]
 pub enum Face {
@@ -65,6 +106,9 @@ pub enum Face {
     /// the one thing you most likely want
     Primary,
 }
+
+/// seconds a switch takes to go over
+const GOES_OVER: f32 = 0.16;
 
 /// how tall most buttons are
 pub const BUTTON: f32 = 38.0;
@@ -102,6 +146,13 @@ impl Ui {
             down: false,
             time: 0.0,
             alpha: 1.0,
+            rise: 0.0,
+            ground: None,
+            asleep: false,
+            dimmed: false,
+            step: 0.0,
+            lit: HashMap::new(),
+            set: None,
             wheel: 0.0,
             pressed: false,
             released: false,
@@ -118,8 +169,11 @@ impl Ui {
         }
     }
 
-    pub fn begin(&mut self, dt: f32, pointer: Pointer) {
+    /// `step` is what the movements of things go by, `dt` what the clock does
+    pub fn begin(&mut self, dt: f32, step: f32, pointer: Pointer) {
         self.time += dt;
+        self.step = step;
+        self.dimmed = false;
         self.alpha = 1.0;
         self.layer = 0;
         self.covers.clear();
@@ -145,6 +199,8 @@ impl Ui {
     }
 
     pub fn end(&mut self) {
+        // whatever wasn't drawn is forgotten
+        self.lit.retain(|_, (_, seen)| std::mem::take(seen));
         if self.cursor != self.shown_cursor {
             miniquad::window::set_mouse_cursor(self.cursor);
             self.shown_cursor = self.cursor;
@@ -166,6 +222,7 @@ impl Ui {
 
     pub fn hovering(&self, rect: Rect) -> bool {
         rect.contains(self.mouse)
+            && !self.asleep
             && self.active.is_none()
             && self.clip.is_none_or(|c| c.contains(self.mouse))
             && !self.covers.iter().any(|(layer, r)| *layer > self.layer && r.contains(self.mouse))
@@ -246,24 +303,64 @@ impl Ui {
         y + lines.len() as f32 * step + size * 0.3
     }
 
+    // ---- what moves ----
+
+    /// seconds this frame moves things on by
+    pub fn step(&self) -> f32 {
+        self.step
+    }
+
+    /// Something is on, or no longer: 0 if it is dark, 1 if it is lit. It
+    /// lights up at once and goes out a little slower.
+    pub fn glow(&mut self, rect: Rect, what: Lights, on: bool) -> f32 {
+        let spot = (self.layer, rect.x.round() as i32, rect.y.round() as i32, rect.w.round() as i32, what);
+        let (light, seen) = self.lit.entry(spot).or_default();
+        *light = towards(*light, on as u8 as f32, self.step, if on { 30.0 } else { 15.0 });
+        *seen = true;
+        *light
+    }
+
+    /// how lit up something is that the mouse can be on
+    pub fn hover(&mut self, rect: Rect) -> f32 {
+        let on = self.hovering(rect);
+        self.glow(rect, Lights::Hover, on)
+    }
+
+    /// is the mouse down on it?
+    fn held(&self, rect: Rect) -> bool {
+        self.down && self.hovering(rect) && self.press.is_some_and(|(at, layer)| layer == self.layer && rect.contains(at))
+    }
+
+    /// The control at `rect` shows `now`, or something on the way there from
+    /// what it showed until it was clicked
+    fn going_over(&self, rect: Rect, now: f32) -> f32 {
+        match self.set {
+            Some((at, from, when)) if at.distance(rect.point()) < 1.0 => {
+                let quick = self.step > 1.0;
+                from + (now - from) * if quick { 1.0 } else { settle((self.time - when) / GOES_OVER) }
+            }
+            _ => now,
+        }
+    }
+
     // ---- buttons ----
 
-    /// the ground of a button and the colour of what is on it
-    fn face(&self, rect: Rect, face: Face, radius: f32) -> Color {
-        let hover = self.hovering(rect);
+    /// The ground of a button and the colour of what is on it. `black` is how
+    /// far it is from a plain button to a black one.
+    fn face(&mut self, rect: Rect, chosen: bool, black: f32, radius: f32) -> Color {
+        let (hover, held) = (self.hover(rect), self.held(rect));
         let shape = Shape::new(rect, radius);
-        if face == Face::Primary {
-            shape.fill(self.tone(if hover { INK_LIT } else { INK }));
+        let dark = if held { rgb(0x3D3D41) } else { mix(INK, INK_LIT, hover) };
+        if black >= 1.0 {
+            shape.fill(self.tone(dark));
             return self.tone(WHITE);
         }
         shadow(Rect::new(rect.x, rect.y + 1.0, rect.w, rect.h), radius, 4.0, Color::new(0.0, 0.0, 0.0, 0.07 * self.alpha));
-        shape.fill(self.tone(match face {
-            Face::Chosen => CHOSEN,
-            _ if hover => PANEL,
-            _ => WHITE,
-        }));
-        shape.outline(1.0, self.tone(EDGE));
-        self.ink(1.0)
+        let light = if chosen || held { CHOSEN } else { mix(WHITE, PANEL, hover) };
+        shape.fill(self.tone(mix(light, dark, black)));
+        shape.outline(1.0, self.tone(mix(EDGE, dark, black)));
+        // never between the two: half way it would be as grey as the button
+        self.tone(if black < 0.5 { INK } else { WHITE })
     }
 
     pub fn button_width(&self, icon: Option<Icon>, label: &str) -> f32 {
@@ -279,7 +376,11 @@ impl Ui {
     pub fn button(&mut self, rect: Rect, icon: Option<Icon>, label: &str, face: Face) -> bool {
         // a thin edge must sit on whole points, or it goes grey and soft
         let rect = Rect::new(rect.x.round(), rect.y.round(), rect.w.round(), rect.h.round());
-        let ink = self.face(rect, face, 10.0);
+        self.button_between(rect, icon, label, face == Face::Chosen, (face == Face::Primary) as u8 as f32)
+    }
+
+    fn button_between(&mut self, rect: Rect, icon: Option<Icon>, label: &str, chosen: bool, black: f32) -> bool {
+        let ink = self.face(rect, chosen, black, 10.0);
         let room = rect.w - if icon.is_some() { 24.0 } else { 0.0 } - 16.0;
         let label = if self.fonts.width(label, 14.0, Weight::Medium) > room { self.fonts.fit(label, 14.0, Weight::Medium, room) } else { label.to_string() };
         let words = self.fonts.width(&label, 14.0, Weight::Medium);
@@ -297,18 +398,26 @@ impl Ui {
     /// nothing but an icon, with no edge until the mouse is on it
     pub fn icon(&mut self, cx: f32, cy: f32, icon: Icon) -> bool {
         let rect = Rect::new((cx - 17.0).round(), (cy - 17.0).round(), 34.0, 34.0);
-        let hover = self.hovering(rect);
-        if hover {
-            Shape::new(rect, 9.0).fill(self.ink(0.07));
+        let hover = self.hover(rect);
+        if hover > 0.0 {
+            Shape::new(rect, 9.0).fill(self.ink(if self.held(rect) { 0.12 } else { 0.07 * hover }));
         }
-        draw_icon(icon, rect.x + 17.0, rect.y + 17.0, 18.0, self.ink(if hover { 1.0 } else { SOFT }));
+        draw_icon(icon, rect.x + 17.0, rect.y + 17.0, 18.0, self.ink(SOFT + (1.0 - SOFT) * hover));
         self.clicked(rect)
     }
 
     pub fn play_button(&mut self, cx: f32, cy: f32, r: f32, playing: bool) -> bool {
         let rect = Rect::new(cx - r, cy - r, r * 2.0, r * 2.0);
-        disc(cx, cy, r, self.tone(if self.hovering(rect) { INK_LIT } else { INK }));
-        draw_icon(if playing { Icon::Pause } else { Icon::Play }, cx, cy, r * 0.78, self.tone(WHITE));
+        let (hover, held) = (self.hover(rect), self.held(rect));
+        // it gives a little under the finger
+        let r = r * (1.0 - 0.06 * self.glow(rect, Lights::Held, held));
+        disc(cx, cy, r, self.tone(mix(INK, INK_LIT, hover)));
+        let playing = self.glow(rect, Lights::Playing, playing);
+        for (icon, there) in [(Icon::Play, 1.0 - playing), (Icon::Pause, playing)] {
+            if there > 0.0 {
+                draw_icon(icon, cx, cy, r * 0.78 * (0.6 + 0.4 * there), self.tone(alpha(WHITE, there * there)));
+            }
+        }
         self.clicked(rect)
     }
 
@@ -318,19 +427,26 @@ impl Ui {
         let w = (rect.w - 6.0) / options.len() as f32;
         let widest = options.iter().map(|o| self.fonts.width(o, 14.0, Weight::Medium)).fold(1.0, f32::max);
         let size = 14.0 * ((w - 8.0) / widest).min(1.0);
+        let cell = |i: f32| Rect::new(rect.x + 3.0 + w * i, rect.y + 3.0, w, rect.h - 6.0);
+        // the white cell slides to what is chosen
+        let at = self.going_over(rect, current as f32);
+        if current < options.len() {
+            let cell = cell(at);
+            shadow(Rect::new(cell.x, cell.y + 1.0, cell.w, cell.h), 8.0, 5.0, Color::new(0.0, 0.0, 0.0, 0.16 * self.alpha));
+            Shape::new(cell, 8.0).fill(self.tone(WHITE));
+        }
         let mut chosen = None;
         for (i, option) in options.iter().enumerate() {
-            let cell = Rect::new(rect.x + 3.0 + w * i as f32, rect.y + 3.0, w, rect.h - 6.0);
-            let on = i == current;
-            if on {
-                shadow(Rect::new(cell.x, cell.y + 1.0, cell.w, cell.h), 8.0, 5.0, Color::new(0.0, 0.0, 0.0, 0.16 * self.alpha));
-                Shape::new(cell, 8.0).fill(self.tone(WHITE));
-            }
-            let strength = if on || self.hovering(cell) { 1.0 } else { SOFT };
+            let cell = cell(i as f32);
+            let under = if current < options.len() { (1.0 - (at - i as f32).abs()).max(0.0) } else { 0.0 };
+            let strength = SOFT + (1.0 - SOFT) * under.max(self.hover(cell));
             self.centred(option, cell.x + cell.w / 2.0, cell.y + cell.h / 2.0, size, Weight::Medium, strength);
-            if self.clicked(cell) && !on {
+            if self.clicked(cell) && i != current {
                 chosen = Some(i);
             }
+        }
+        if chosen.is_some() && current < options.len() {
+            self.set = Some((rect.point(), at, self.time));
         }
         chosen
     }
@@ -338,13 +454,23 @@ impl Ui {
     /// one of several, two to a row; see `choices_height`
     pub fn choices(&mut self, x: f32, y: f32, w: f32, options: &[&str], current: usize) -> Option<usize> {
         let cell_w = (w - 8.0) / 2.0;
+        let place = Rect::new(x, y, w, 0.0);
+        // black goes from the last choice to this one
+        let (before, over) = match self.set {
+            Some((at, from, _)) if at.distance(place.point()) < 1.0 => (from as usize, (self.going_over(place, current as f32) - from) / (current as f32 - from)),
+            _ => (current, 1.0),
+        };
         let mut chosen = None;
         for (i, option) in options.iter().enumerate() {
             let cell = Rect::new(x + (i % 2) as f32 * (cell_w + 8.0), y + (i / 2) as f32 * 44.0, cell_w, 36.0);
-            let face = if i == current { Face::Primary } else { Face::Plain };
-            if self.button(cell, None, option, face) && i != current {
+            let black = if before == current || over.is_nan() { (i == current) as u8 as f32 } else if i == current { over } else if i == before { 1.0 - over } else { 0.0 };
+            let cell = Rect::new(cell.x.round(), cell.y.round(), cell.w.round(), cell.h);
+            if self.button_between(cell, None, option, false, black) && i != current {
                 chosen = Some(i);
             }
+        }
+        if chosen.is_some() {
+            self.set = Some((place.point(), current as f32, self.time));
         }
         chosen
     }
@@ -360,14 +486,16 @@ impl Ui {
         let track = Rect::new((rect.x + rect.w - 40.0).round(), cy - 12.0, 40.0, 24.0);
         let shape = Shape::new(track, 12.0);
         // on is black, off is white with a dark knob: never two greys
-        if on {
-            shape.fill(self.ink(1.0));
-        } else {
-            shape.fill(self.tone(if self.hovering(rect) { PANEL } else { WHITE }));
-            shape.outline(1.5, self.ink(0.5));
+        let over = self.going_over(track, on as u8 as f32);
+        let (grey, hover) = (mix(WHITE, INK, 0.5), self.hover(rect));
+        shape.fill(self.tone(mix(mix(WHITE, PANEL, hover), INK, over)));
+        shape.outline(1.5, self.tone(mix(grey, INK, over)));
+        disc(track.x + 12.0 + 16.0 * over, cy, 7.0 + 2.0 * over, self.tone(mix(grey, WHITE, over)));
+        let clicked = self.clicked(rect);
+        if clicked {
+            self.set = Some((track.point(), over, self.time));
         }
-        disc(if on { track.x + 28.0 } else { track.x + 12.0 }, cy, if on { 9.0 } else { 7.0 }, if on { self.tone(WHITE) } else { self.ink(0.5) });
-        self.clicked(rect)
+        clicked
     }
 
     // ---- sliders ----
@@ -393,7 +521,8 @@ impl Ui {
         let knob = track.x + track.w * moved.unwrap_or(value).clamp(0.0, 1.0);
         Shape::new(Rect::new(x, track.y, w, 4.0), 2.0).fill(self.tone(EDGE));
         Shape::new(Rect::new(x, track.y, knob - x, 4.0), 2.0).fill(self.ink(1.0));
-        disc(knob, cy, if self.active == Some(id) { 10.0 } else { 8.0 }, self.ink(1.0));
+        let held = self.active == Some(id);
+        disc(knob, cy, 8.0 + 2.0 * self.glow(track, Lights::Held, held), self.ink(1.0));
         moved
     }
 
@@ -461,23 +590,38 @@ impl Ui {
 
     // ---- floating things ----
 
-    /// the ground of a panel, a menu or a card
-    pub fn sheet(&self, rect: Rect, radius: f32) {
+    /// the window grows dark behind what floats next
+    pub fn dim(&mut self, sw: f32, sh: f32) {
+        draw_rectangle(0.0, 0.0, sw, sh, dimness(1.0));
+        self.dimmed = true;
+    }
+
+    pub fn sheet_shadow(&self, rect: Rect, radius: f32) {
         let dark = |a: f32| Color::new(0.0, 0.0, 0.0, a * self.alpha);
         shadow(Rect::new(rect.x, rect.y + 12.0, rect.w, rect.h), radius, 48.0, dark(0.16));
         shadow(Rect::new(rect.x, rect.y + 2.0, rect.w, rect.h), radius, 8.0, dark(0.08));
+    }
+
+    /// the ground of a panel, a menu or a card
+    pub fn sheet(&mut self, rect: Rect, radius: f32) {
+        self.ground = Some(Ground { rect, radius, dims: std::mem::take(&mut self.dimmed) });
+        self.sheet_shadow(rect, radius);
         let shape = Shape::new(rect, radius);
         shape.fill(self.tone(WHITE));
         shape.outline(1.0, self.tone(EDGE));
     }
 
-    /// a short message, centred on `cx` with its foot at `foot`
-    pub fn toast(&mut self, text: &str, strength: f32, cx: f32, foot: f32, room: f32) {
+    /// A short message, centred on `cx` with its foot at `foot`. It has been
+    /// there for `age` seconds and stays for `left` more.
+    pub fn toast(&mut self, text: &str, (age, left): (f32, f32), cx: f32, foot: f32, room: f32) {
+        let there = if self.step > 1.0 { 1.0 } else { settle(age / 0.22) };
+        let strength = there * (left / 0.4).min(1.0);
+        let foot = foot + ((1.0 - there) * 12.0).round();
         self.alpha = strength;
         let lines = self.fonts.wrap(text, 14.0, Weight::Medium, (room - 80.0).min(520.0));
         let w = lines.iter().map(|l| self.fonts.width(l, 14.0, Weight::Medium)).fold(0.0, f32::max) + 36.0;
         let h = lines.len() as f32 * 21.0 + 21.0;
-        let rect = Rect::new(cx - w / 2.0, foot - h, w, h);
+        let rect = Rect::new((cx - w / 2.0).round(), foot - h, w, h);
         shadow(Rect::new(rect.x, rect.y + 6.0, w, h), 12.0, 28.0, Color::new(0.0, 0.0, 0.0, 0.25 * strength));
         fill(rect.x, rect.y, w, h, 12.0, self.ink(1.0));
         for (i, line) in lines.iter().enumerate() {

@@ -9,7 +9,7 @@ use crate::library::{days_since_epoch, fmt_duration, fmt_hours_minutes, weekday,
 use crate::menu::{choose_midi, Deed, Item, Menu, Order};
 use crate::pane::{Pane, Tab};
 use crate::portrait::{draw_orb, Portrait};
-use crate::render::gfx::{alpha, clip_to, disc, field, fill, mix, rgb, shadow, smooth, wash, Shape};
+use crate::render::gfx::{alpha, clip_to, disc, fade, field, fill, mix, rgb, shadow, smooth, wash, Shape};
 use crate::render::palette::{CHOSEN, IDLE, INK, LIME, LINE, PANEL, SIDE, SOFT};
 use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
@@ -87,11 +87,9 @@ impl Landing {
             let name = app.order.name();
             let name_w = ui.fonts.width(name, 13.0, Weight::Regular);
             let sort = Rect::new(x + w - name_w - 32.0, y - 3.0, name_w + 32.0, 32.0);
-            let hover = ui.hovering(sort);
-            if hover {
-                fill(sort.x, sort.y, sort.w, sort.h, 9.0, PANEL);
-            }
-            let strength = if hover { 1.0 } else { SOFT };
+            let hover = ui.hover(sort);
+            fill(sort.x, sort.y, sort.w, sort.h, 9.0, fade(PANEL, hover));
+            let strength = SOFT + (1.0 - SOFT) * hover;
             ui.text(name, sort.x + 9.0, y + 17.5, 13.0, Weight::Regular, strength);
             draw_icon(Icon::Sort, sort.x + sort.w - 13.0, y + 13.0, 14.0, ui.ink(strength));
             if ui.clicked(sort) {
@@ -123,16 +121,17 @@ impl Landing {
 
     fn row(&mut self, app: &mut App, ui: &mut Ui, piece: &PieceEntry, row: Rect, x: f32, w: f32) {
         let portrait = app.portrait(&piece.id);
-        let hover = ui.hovering(row);
-        if hover || piece.id == app.library.current_id {
-            Shape::new(row, 12.0).fill(PANEL);
+        let hover = ui.hover(row);
+        let ground = if piece.id == app.library.current_id { 1.0 } else { hover };
+        if ground > 0.0 {
+            Shape::new(row, 12.0).fill(fade(PANEL, ground));
         }
         let cy = row.y + ROW / 2.0;
-        if hover {
-            disc(x + 15.0, cy, 15.0, INK);
-            draw_icon(Icon::Play, x + 15.0, cy, 12.0, WHITE);
-        } else {
-            draw_orb(portrait.as_deref(), x, cy - 15.0, 30.0);
+        draw_orb(portrait.as_deref(), x, cy - 15.0, 30.0);
+        if hover > 0.0 {
+            // the ball turns into the way to play it
+            disc(x + 15.0, cy, 15.0, fade(INK, hover));
+            draw_icon(Icon::Play, x + 15.0, cy, 12.0 * (0.6 + 0.4 * hover), fade(WHITE, hover));
         }
 
         // columns give way from the least useful as the window narrows
@@ -174,9 +173,10 @@ impl Landing {
         draw_rectangle(0.0, 0.0, w, sh, SIDE);
         draw_rectangle(w - 1.0, 0.0, 1.0, sh, LINE);
         let words = w >= SIDE_W;
-        self.tile(if words { 20.0 } else { 18.0 }, 18.0);
+        // in line with the icons beneath it
+        self.mark(if words { 30.5 } else { w / 2.0 }, 19.0);
         if words {
-            ui.text("Subarashi Player", 58.0, 37.5, 15.0, Weight::Semi, 1.0);
+            ui.text("Subarashi Player", 51.0, 37.5, 15.0, Weight::Semi, 1.0);
         }
         let mut y = 70.0;
         let places = [(Icon::Home, "Home", None), (Icon::Tiles, "Extensions", Some(Tab::Extensions)), (Icon::Tune, "Settings", Some(Tab::Look))];
@@ -184,8 +184,9 @@ impl Landing {
             let line = Rect::new(12.0, y, w - 24.0, 36.0);
             y += 38.0;
             let here = tab.is_none();
-            if here || ui.hovering(line) {
-                Shape::new(line, 9.0).fill(if here { CHOSEN } else { ui.ink(0.035) });
+            let hover = ui.hover(line);
+            if here || hover > 0.0 {
+                Shape::new(line, 9.0).fill(if here { CHOSEN } else { ui.ink(0.035 * hover) });
             }
             let strength = if here { 1.0 } else { 0.8 };
             draw_icon(icon, line.x + if words { 18.5 } else { line.w / 2.0 }, line.y + 18.0, 18.0, ui.ink(strength));
@@ -203,11 +204,10 @@ impl Landing {
         }
     }
 
-    /// the logo in small. The mark in it is shrunk once, with care, to the
-    /// exact size it is shown at, which keeps the thin gaps in it sharp.
-    fn tile(&mut self, x: f32, y: f32) {
-        const TALL: f32 = 19.0;
-        fill(x, y, 28.0, 28.0, 7.0, BLACK);
+    /// The mark of the app, `x` its middle. It is shrunk once, with care, to
+    /// the exact size it is shown at, which keeps the thin gaps in it sharp.
+    fn mark(&mut self, x: f32, y: f32) {
+        const TALL: f32 = 26.0;
         let tall = (TALL * screen_dpi_scale()).round().max(1.0) as u32;
         if self.mark.as_ref().is_none_or(|(made, _)| *made != tall) {
             let mark = ::image::load_from_memory(MARK).expect("the app's own mark").into_rgba8();
@@ -218,7 +218,7 @@ impl Landing {
         let Some((_, mark)) = &self.mark else { return };
         let w = TALL * mark.width() / mark.height();
         let size = Some(vec2(w, TALL));
-        draw_texture_ex(mark, (x + (28.0 - w) / 2.0).round(), y + 4.0, WHITE, DrawTextureParams { dest_size: size, ..Default::default() });
+        draw_texture_ex(mark, (x - w / 2.0).round(), y, WHITE, DrawTextureParams { dest_size: size, ..Default::default() });
     }
 }
 

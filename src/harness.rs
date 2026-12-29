@@ -4,6 +4,10 @@
 //!   SUBARASHI_SHOT=/path.png      write a picture and quit
 //!   SUBARASHI_FRAMES=90           after this many frames (12)
 //!   SUBARASHI_SECONDS=1.7         or after this long, however many that is
+//!   SUBARASHI_STRIP=1.2,1.5       every frame between these two moments, sixty
+//!                                 to the second, as path-001.png and so on
+//!   SUBARASHI_PACE=0.1            movements of the controls at a tenth of the
+//!                                 speed, or none at all with 0
 //!   SUBARASHI_SIZE=1440x900       window size
 //!   SUBARASHI_PLAYER=1            start in the player, playing
 //!   SUBARASHI_SEEK=60             from here
@@ -67,6 +71,11 @@ pub struct Harness {
     shot: Option<String>,
     frames: u32,
     seconds: Option<f32>,
+    strip: Option<(f32, f32)>,
+    pace: f32,
+    /// when this frame began, and how long the others took to make
+    began: Option<std::time::Instant>,
+    took: Vec<f32>,
     frame: u32,
     clock: f32,
     keys: Vec<(f32, Input)>,
@@ -77,6 +86,8 @@ pub struct Harness {
     autopilot: bool,
     waiting_since: Option<f32>,
     release_at: Option<f32>,
+    /// pictures in the strip so far
+    taken: u32,
 }
 
 impl Harness {
@@ -85,6 +96,8 @@ impl Harness {
             shot: var("SHOT"),
             frames: var("FRAMES").and_then(|n| n.parse().ok()).unwrap_or(12),
             seconds: var("SECONDS").and_then(|n| n.parse().ok()),
+            strip: var("STRIP").and_then(|s| s.split_once(',').and_then(|(from, to)| Some((from.trim().parse().ok()?, to.trim().parse().ok()?)))),
+            pace: var("PACE").and_then(|n| n.parse().ok()).unwrap_or(1.0),
             keys: var("INPUT").map(|s| read_keys(&s)).unwrap_or_default(),
             mouse: var("MOUSE").map(|s| read_mouse(&s)).unwrap_or_default(),
             typing: var("KEYS").map(|s| read_typing(&s)).unwrap_or_default(),
@@ -153,6 +166,20 @@ impl Harness {
         true
     }
 
+    /// Writing pictures takes far longer than a frame should: while it does,
+    /// every frame counts as a sixtieth of a second.
+    pub fn step(&self) -> Option<f32> {
+        self.strip.map(|_| 1.0 / 60.0)
+    }
+
+    pub fn pace(&self) -> f32 {
+        self.pace
+    }
+
+    pub fn began(&mut self) {
+        self.began = self.shot.is_some().then(std::time::Instant::now);
+    }
+
     /// the real mouse, or the scripted one (and scripted keys) for a picture
     pub fn pointer(&mut self, dt: f32) -> Pointer {
         self.clock += dt;
@@ -216,13 +243,30 @@ impl Harness {
     pub fn finished(&mut self, app: &App) -> bool {
         self.frame += 1;
         let Some(path) = &self.shot else { return false };
-        if self.seconds.map_or(self.frame < self.frames, |s| self.clock < s) {
+        if let Some(began) = self.began {
+            // with everything handed over to the graphics chip
+            // SAFETY: called from the drawing thread, between frames' begin and end
+            unsafe { get_internal_gl() }.flush();
+            self.took.push(began.elapsed().as_secs_f32() * 1000.0);
+        }
+        if let Some((from, to)) = self.strip {
+            if self.clock >= from {
+                self.taken += 1;
+                photograph(&path.replace(".png", &format!("-{:03}.png", self.taken)));
+            }
+            if self.clock < to {
+                return false;
+            }
+        } else if self.seconds.map_or(self.frame < self.frames, |s| self.clock < s) {
             return false;
         }
-        let mut picture = get_screen_data();
-        // see-through paint leaves its mark on the alpha the window ignores
-        picture.bytes.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-        picture.export_png(path);
+        photograph(path);
+        // the first second is spent on getting ready
+        let mut took = self.took.split_off(self.took.len().min(60));
+        took.sort_by(f32::total_cmp);
+        if let Some(last) = took.last() {
+            eprintln!("frames: {} made in {:.1} ms each, {:.1} for one in twenty, {last:.1} at worst", took.len(), took[took.len() / 2], took[took.len() * 19 / 20]);
+        }
         let pass = &app.practice.pass;
         eprintln!(
             "state: screen={} pos={:.2} playing={} wall={:.2} hits={} misses={} extras={} waiting={:?} held={:?} loop={:?} laps={} counting={:?} fps={} notice={:?}",
@@ -243,6 +287,13 @@ impl Harness {
         );
         true
     }
+}
+
+fn photograph(path: &str) {
+    let mut picture = get_screen_data();
+    // see-through paint leaves its mark on the alpha the window ignores
+    picture.bytes.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+    picture.export_png(path);
 }
 
 /// "1.5=60+64+,2=60-64-", and P for the pedal

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use macroquad::prelude::*;
+use miniquad::{BlendFactor, BlendState, BlendValue, Equation, PipelineParams};
 use rustysynth::SoundFont;
 
 use crate::audio::{record, Take};
@@ -50,24 +51,30 @@ const TURN: Duration = Duration::from_millis(45);
 const COPY_VERTEX: &str = "#version 100
 attribute vec3 position;
 attribute vec2 texcoord;
+attribute vec4 color0;
 varying highp vec2 uv;
+varying lowp float strength;
 uniform mat4 Model;
 uniform mat4 Projection;
 void main() {
     gl_Position = Projection * Model * vec4(position, 1);
     uv = texcoord;
+    strength = color0.a / 255.0;
 }";
 const COPY_FRAGMENT: &str = "#version 100
 varying highp vec2 uv;
+varying lowp float strength;
 uniform sampler2D Texture;
 void main() {
-    gl_FragColor = vec4(texture2D(Texture, uv).rgb, 1.0);
+    gl_FragColor = vec4(texture2D(Texture, uv).rgb, strength);
 }";
 
-/// Shows a picture as it is. What was drawn with see-through paint leaves
-/// holes in it that would let through what is behind.
+/// Shows a picture as it is, or all of it equally faint. What was drawn with
+/// see-through paint leaves holes in it that would let through what is behind.
 pub fn opaque() -> Result<Material, String> {
-    load_material(ShaderSource::Glsl { vertex: COPY_VERTEX, fragment: COPY_FRAGMENT }, MaterialParams::default()).map_err(|e| e.to_string())
+    let over = BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
+    let params = MaterialParams { pipeline_params: PipelineParams { color_blend: Some(over), ..Default::default() }, ..Default::default() };
+    load_material(ShaderSource::Glsl { vertex: COPY_VERTEX, fragment: COPY_FRAGMENT }, params).map_err(|e| e.to_string())
 }
 
 /// what somebody wants filmed
@@ -176,6 +183,8 @@ impl Film {
             size,
             palette: subject.palette,
             paper: subject.paper.clone(),
+            before: None,
+            darken: subject.look.darken,
             look: &subject.look,
             score: &subject.score,
             fonts,

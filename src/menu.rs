@@ -94,22 +94,20 @@ pub fn announce(app: &App, ui: &mut Ui, sw: f32, sh: f32) {
 
 pub fn update_and_draw(app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
     let Some(menu) = &app.menu else { return };
-    if crate::cards::showing(app) || keys::pressed(KeyCode::Escape) {
-        app.menu = None;
-        return;
-    }
     ui.on_layer(LAYER);
     let widest = menu.items.iter().map(|i| ui.fonts.width(&i.name, 14.0, Weight::Regular)).fold(0.0, f32::max);
     let (w, h) = ((widest + 66.0).clamp(180.0, sw - 24.0).round(), menu.items.len() as f32 * LINE + 12.0);
     let below = menu.from.y + menu.from.h + 6.0;
-    let y = if below + h > sh - 12.0 { (menu.from.y - h - 6.0).max(12.0) } else { below };
+    // it comes out from under its button, up or down
+    let y = if below + h > sh - 12.0 { (menu.from.y - h - 6.0).max(12.0) + ui.rise / 2.0 } else { below - ui.rise / 2.0 };
     let rect = Rect::new((menu.from.x + menu.from.w - w).max(12.0).round(), y.round(), w, h);
     ui.sheet(rect, 14.0);
     let mut picked = None;
     for (i, item) in menu.items.iter().enumerate() {
         let line = Rect::new(rect.x + 6.0, rect.y + 6.0 + i as f32 * LINE, w - 12.0, LINE);
-        if ui.hovering(line) {
-            fill(line.x, line.y, line.w, line.h, 9.0, ui.ink(0.06));
+        let hover = ui.hover(line);
+        if hover > 0.0 {
+            fill(line.x, line.y, line.w, line.h, 9.0, ui.ink(0.06 * hover));
         }
         let cy = line.y + LINE / 2.0;
         if let Some(icon) = item.icon {
@@ -120,7 +118,7 @@ pub fn update_and_draw(app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
             picked = Some(i);
         }
     }
-    let away = !rect.contains(ui.mouse) && ui.pressed(Rect::new(0.0, 0.0, sw, sh));
+    let away = keys::pressed(KeyCode::Escape) || crate::cards::showing(app) || !rect.contains(ui.mouse) && ui.pressed(Rect::new(0.0, 0.0, sw, sh));
     ui.on_layer(0);
     if let Some(i) = picked {
         let Some(mut menu) = app.menu.take() else { return };

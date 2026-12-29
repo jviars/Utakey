@@ -15,7 +15,7 @@ use crate::render::palette::{IDLE, INK, INK_LIT, LIME, LINE, SOFT};
 use crate::render::piano::PianoLayout;
 use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
-use crate::ui::{draw_icon, Face, Icon, Ui, BUTTON};
+use crate::ui::{draw_icon, Face, Icon, Lights, Ui, BUTTON};
 
 /// where the sheet music, or the open air, begins
 pub const HEADER: f32 = 72.0;
@@ -41,6 +41,8 @@ pub struct Chrome {
     /// where the song is being dragged to
     scrub: Option<f32>,
     last_seek: f32,
+    /// the way back was clicked; see `leaves`
+    leaving: bool,
 }
 
 impl Chrome {
@@ -116,6 +118,12 @@ impl Chrome {
         }
     }
 
+    /// Has the way back been clicked? Asked once the frame is finished, so
+    /// that the last picture of the player is a whole one.
+    pub fn leaves(&mut self) -> bool {
+        std::mem::take(&mut self.leaving)
+    }
+
     /// what to show while the song is dragged about
     pub fn scrubbed(&self) -> Option<f32> {
         self.scrub
@@ -136,10 +144,7 @@ impl Chrome {
     fn header(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32) {
         draw_rectangle(0.0, 0.0, sw, HEADER, WHITE);
         draw_rectangle(0.0, HEADER - 1.0, sw, 1.0, LINE);
-        if ui.icon(33.0, ROW, Icon::Back) {
-            pane.close();
-            return app.go_home();
-        }
+        self.leaving = ui.icon(33.0, ROW, Icon::Back);
 
         // from the right edge inwards
         let id = app.song.piece_id.clone();
@@ -203,8 +208,11 @@ impl Chrome {
         }
         let x = at(position);
         fill(x - 1.0, track.y - 4.0, 2.0, track.h + 8.0, 1.0, INK);
-        if self.scrub.is_some() {
-            disc(x, ROW, 6.0, INK);
+        // something to take hold of, while you do or could
+        let held = self.scrub.is_some();
+        let knob = 4.0 * ui.hover(track) + 6.0 * ui.glow(track, Lights::Held, held);
+        if knob > 0.5 {
+            disc(x, ROW, knob.min(6.0), INK);
         }
 
         ui.text_right(&fmt_duration(position), track.x - 14.0, ROW + 4.7, 13.0, Weight::Medium, 1.0);
@@ -217,10 +225,10 @@ impl Chrome {
     pub fn results(&mut self, app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
         let Some((pass, mode)) = app.results.clone() else { return };
         ui.on_layer(CARD_LAYER);
-        draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.32));
+        ui.dim(sw, sh);
         let has_chart = pass.timing_errs.len() >= 4;
         let (w, h) = (460f32.min(sw - 32.0), if has_chart { 420.0 } else { 280.0 });
-        let card = Rect::new(((sw - w) / 2.0).round(), ((sh - h) / 2.0).round(), w, h);
+        let card = Rect::new(((sw - w) / 2.0).round(), ((sh - h) / 2.0).round() + ui.rise, w, h);
         ui.sheet(card, 20.0);
         let (x, inner) = (card.x + 30.0, w - 60.0);
 

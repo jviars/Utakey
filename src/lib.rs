@@ -15,6 +15,7 @@ pub mod lights;
 pub mod library;
 pub mod menu;
 pub mod midi;
+pub mod motion;
 pub mod pane;
 pub mod portrait;
 pub mod practice;

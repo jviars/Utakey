@@ -13,14 +13,15 @@ use crate::library::fmt_duration;
 use crate::portrait::busiest_moment;
 use crate::practice::{HandChoice, PracticeMode};
 use crate::registry::{WallpaperDef, PAPER, YOUR_PICTURE};
-use crate::render::gfx::{draw_into, fade, ring, round_off, Shape};
+use crate::motion::{settle, towards, Backdrop, SLIDES};
+use crate::render::gfx::{alpha, draw_into, fade, mix, ring, round_off, Shape};
 use crate::render::palette::{CHOSEN, EDGE, LINE, PANEL, SIDE, SOFT};
 use crate::render::piano::PianoLayout;
 use crate::render::scene::{Scene, Show};
 use crate::render::sheet::SheetLayout;
 use crate::render::words::{Fonts, Weight};
 use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Shading};
-use crate::ui::{draw_icon, Face, Icon, Scroll, Ui};
+use crate::ui::{draw_icon, Face, Icon, Lights, Scroll, Ui};
 
 const LAYER: u8 = 5;
 /// how wide it is beside the music
@@ -77,6 +78,7 @@ struct Preview {
     copying: Material,
     /// the piece it plays, and from where
     from: Option<(String, f32)>,
+    backdrop: Backdrop,
 }
 
 pub struct Pane {
@@ -85,11 +87,18 @@ pub struct Pane {
     last: Tab,
     scrolls: [Scroll; 5],
     preview: Option<Preview>,
+    /// how much of it is out beside the music, 0..1
+    out: f32,
+    /// how far a section just chosen has come in, 0..1
+    turned: f32,
+    /// where the mark of the chosen section is, and how wide, on its way to
+    /// the next
+    mark: Option<(f32, f32)>,
 }
 
 impl Default for Pane {
     fn default() -> Self {
-        Pane { shown: None, last: Tab::Practice, scrolls: Default::default(), preview: None }
+        Pane { shown: None, last: Tab::Practice, scrolls: Default::default(), preview: None, out: 0.0, turned: 1.0, mark: None }
     }
 }
 
@@ -112,16 +121,33 @@ impl Pane {
         self.shown.take().is_some()
     }
 
+    /// Move on by `step` seconds: out from the side or back into it, while a
+    /// piece plays. On Home it comes and goes like a card.
+    pub fn step(&mut self, step: f32, docked: bool) {
+        let to = self.is_open() as u8 as f32;
+        self.out = if docked { towards(self.out, to, step, SLIDES) } else { to };
+        self.turned = (self.turned + step / 0.16).min(1.0);
+        if self.out == 0.0 {
+            (self.mark, self.turned) = (None, 1.0);
+        }
+    }
+
     /// how much of the window is left for the music beside it
     pub fn music_width(&self, sw: f32) -> f32 {
         // in a narrow window it lies over the music instead
-        if self.shown.is_some() && sw >= 1000.0 { sw - DOCKED } else { sw }
+        if sw >= 1000.0 { (sw - DOCKED * self.out).round() } else { sw }
+    }
+
+    /// The width of the music without it and with it, and how far it is from
+    /// the one to the other, while it slides
+    pub fn sliding(&self, sw: f32) -> Option<(f32, f32, f32)> {
+        (sw >= 1000.0 && self.out > 0.0 && self.out < 1.0).then_some((sw, sw - DOCKED, self.out))
     }
 
     fn rect(&self, app: &App, sw: f32, sh: f32) -> Rect {
         if app.screen == Screen::Player {
             let (w, top) = (DOCKED.min(sw), crate::chrome::HEADER);
-            return Rect::new(sw - w, top, w, sh - top);
+            return Rect::new((sw - w * self.out).round(), top, w, sh - top);
         }
         let (w, h) = (900f32.min(sw - 48.0).round(), 760f32.min(sh - 48.0).round());
         Rect::new(((sw - w) / 2.0).round(), ((sh - h) / 2.0).round(), w, h)
@@ -138,7 +164,8 @@ impl Pane {
 
     /// The picture for the Look section on Home. It is made before the window
     /// is drawn: only one of the two can be drawn on at a time.
-    pub fn prepare(&mut self, app: &mut App, fonts: &Fonts, clock: f32, dt: f32, sw: f32, sh: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare(&mut self, app: &mut App, fonts: &Fonts, clock: f32, dt: f32, step: f32, sw: f32, sh: f32) {
         if self.shown != Some(Tab::Look) || app.screen == Screen::Player {
             return;
         }
@@ -150,7 +177,7 @@ impl Pane {
             // twice as many pixels as it is shown with, which smooths its edges
             let target = render_target(pixels.x.round() as u32, pixels.y.round() as u32);
             target.texture.set_filter(FilterMode::Linear);
-            self.preview = opaque().ok().map(|copying| Preview { target, scene: Scene::default(), copying, from: None });
+            self.preview = opaque().ok().map(|copying| Preview { target, scene: Scene::default(), copying, from: None, backdrop: Backdrop::default() });
         }
         let paper = app.paper();
         let palette = app.palette();
@@ -161,10 +188,13 @@ impl Pane {
             preview.from = Some((id.clone(), busiest_moment(&app.song.score, LONG)));
         }
         let start = preview.from.as_ref().map_or(0.0, |f| f.1);
+        let blend = preview.backdrop.blend(step, &app.settings.wallpaper_id, paper.as_ref(), palette, app.settings.darken);
         let show = Show {
             size,
-            palette,
+            palette: blend.palette,
             paper,
+            before: blend.before,
+            darken: blend.darken,
             look: &app.settings,
             score: &app.song.score,
             fonts,
@@ -188,17 +218,23 @@ impl Pane {
     }
 
     pub fn update_and_draw(&mut self, app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
-        let Some(mut tab) = self.shown else { return };
-        ui.on_layer(LAYER);
-        let rect = self.rect(app, sw, sh);
         let docked = app.screen == Screen::Player;
+        // on its way back into the side it is still to be seen, but not used
+        ui.asleep = self.shown.is_none();
+        let Some(mut tab) = self.shown.or((docked && self.out > 0.0).then_some(self.last)) else {
+            ui.asleep = false;
+            return;
+        };
+        ui.on_layer(LAYER);
+        let mut rect = self.rect(app, sw, sh);
+        rect.y += ui.rise;
         let view = if docked {
             draw_rectangle(rect.x, rect.y, rect.w, rect.h, WHITE);
             draw_rectangle(rect.x, rect.y, 1.0, rect.h, LINE);
             self.tabs(ui, rect, &mut tab);
             Rect::new(rect.x + 1.0, rect.y + 50.0, rect.w - 1.0, rect.h - 50.0)
         } else {
-            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.32));
+            ui.dim(sw, sh);
             if !rect.contains(ui.mouse) && ui.pressed(Rect::new(0.0, 0.0, sw, sh)) {
                 self.shown = None;
             }
@@ -207,12 +243,16 @@ impl Pane {
         };
         if self.shown.is_some() && self.shown != Some(tab) {
             self.open(tab);
+            // a frame with nothing in it would be a flicker
+            self.turned = 0.25;
         }
 
+        // a section comes in from just below, out of the white
+        let missing = 1.0 - settle(self.turned);
         let mut scroll = std::mem::take(&mut self.scrolls[tab as usize]);
         let pad = if docked { 22.0 } else { 28.0 };
         let top = scroll.begin(ui, view);
-        let mut page = Page { x: view.x + pad, y: top + 14.0, w: view.w - pad * 2.0, ui };
+        let mut page = Page { x: view.x + pad, y: top + 14.0 + (missing * 10.0).round(), w: view.w - pad * 2.0, ui };
         match tab {
             Tab::Practice => practice(app, &mut page),
             Tab::Look => look(app, &mut page),
@@ -220,10 +260,25 @@ impl Pane {
             Tab::Keyboard => keyboard(app, &mut page),
             Tab::Extensions => extensions(app, &mut page),
         }
-        let foot = page.y;
+        let foot = page.y - (missing * 10.0).round();
         scroll.end(ui, view, foot + 16.0);
         self.scrolls[tab as usize] = scroll;
+        if missing > 0.0 {
+            // from under the name of the section, so over the picture as well
+            let top = if docked { view.y } else { rect.y + 56.0 };
+            draw_rectangle(view.x, top, view.w, view.y + view.h - top, alpha(WHITE, missing));
+        }
         ui.on_layer(0);
+        ui.asleep = false;
+    }
+
+    /// The mark of the chosen section, sliding there from the last one. Gives
+    /// where it is now, and how wide.
+    fn marked(&mut self, ui: &Ui, to: (f32, f32)) -> (f32, f32) {
+        let (at, wide) = self.mark.unwrap_or(to);
+        let mark = (towards(at, to.0, ui.step(), 22.0), towards(wide, to.1, ui.step(), 22.0));
+        self.mark = Some(mark);
+        mark
     }
 
     /// the sections side by side, above the narrow pane
@@ -231,16 +286,17 @@ impl Pane {
         let widths = Tab::ALL.map(|t| ui.fonts.width(t.name(), 14.0, Weight::Semi));
         let (x, room) = (rect.x + 22.0, rect.w - 44.0);
         let gap = (room - widths.iter().sum::<f32>()) / 4.0;
+        let on = *tab as usize;
+        // counted from the edge of the pane, which may be moving itself
+        let (from, wide) = self.marked(ui, (22.0 + widths[..on].iter().sum::<f32>() + gap * on as f32, widths[on]));
+        draw_rectangle((rect.x + from).round(), rect.y + 44.0, wide.round(), 2.0, ui.ink(1.0));
         let mut left = x;
         for (each, w) in Tab::ALL.into_iter().zip(widths) {
             let cell = Rect::new(left - gap / 2.0, rect.y, w + gap, 46.0);
             let on = each == *tab;
-            let strength = if on || ui.hovering(cell) { 1.0 } else { SOFT };
+            let strength = if on { 1.0 } else { SOFT + (1.0 - SOFT) * ui.hover(cell) };
             let weight = if on { Weight::Semi } else { Weight::Medium };
             ui.centred(each.name(), left + w / 2.0, rect.y + 24.0, 14.0, weight, strength);
-            if on {
-                draw_rectangle(left.round(), rect.y + 44.0, w.round(), 2.0, ui.ink(1.0));
-            }
             if ui.clicked(cell) {
                 *tab = each;
             }
@@ -260,11 +316,15 @@ impl Pane {
         if words {
             ui.text("Settings", rect.x + 22.0, rect.y + 38.0, 17.0, Weight::Semi, 1.0);
         }
+        let line = |i: f32| Rect::new(rect.x + 12.0, rect.y + 62.0 + i * 38.0, side - 24.0, 36.0);
+        let (marked, _) = self.marked(ui, (*tab as usize as f32, 0.0));
+        Shape::new(line(marked), 9.0).fill(CHOSEN);
         for (i, each) in Tab::ALL.into_iter().enumerate() {
-            let line = Rect::new(rect.x + 12.0, rect.y + 62.0 + i as f32 * 38.0, side - 24.0, 36.0);
+            let line = line(i as f32);
             let on = each == *tab;
-            if on || ui.hovering(line) {
-                Shape::new(line, 9.0).fill(if on { CHOSEN } else { ui.ink(0.035) });
+            let hover = ui.hover(line);
+            if !on && hover > 0.0 {
+                Shape::new(line, 9.0).fill(ui.ink(0.035 * hover));
             }
             let strength = if on { 1.0 } else { 0.8 };
             draw_icon(each.icon(), line.x + if words { 18.0 } else { line.w / 2.0 }, line.y + 18.0, 18.0, ui.ink(strength));
@@ -490,8 +550,9 @@ fn bookmarks(app: &mut App, page: &mut Page) {
     for mark in marks {
         let row = Rect::new(x - 12.0, page.y - 6.0, w + 24.0, 40.0);
         let ui = &mut *page.ui;
-        if ui.hovering(row) {
-            Shape::new(row, 10.0).fill(PANEL);
+        let hover = ui.hover(row);
+        if hover > 0.0 {
+            Shape::new(row, 10.0).fill(fade(PANEL, hover));
         }
         let line = row.y + 25.0;
         ui.text(&fmt_duration(mark), x, line, 14.0, Weight::Medium, 1.0);
@@ -604,10 +665,9 @@ fn hand_colours(app: &mut App, page: &mut Page) -> bool {
         }
         half_disc(cx, cy, 14.0, 1.0, if shown.one_colour() { ui.ink(1.0) } else { shown.right });
         let around = Rect::new(cx - 19.0, cy - 19.0, 38.0, 38.0);
-        if app.settings.color_pair_id == def.id {
-            ring(cx, cy, 18.5, 2.0, ui.ink(1.0));
-        } else if ui.hovering(around) {
-            ring(cx, cy, 18.5, 1.5, ui.ink(0.3));
+        let ringed = ui.glow(around, Lights::Playing, app.settings.color_pair_id == def.id).max(0.3 * ui.hover(around));
+        if ringed > 0.0 {
+            ring(cx, cy, 18.5, 1.5 + 0.5 * ringed, ui.ink(ringed));
         }
         if ui.clicked(around) {
             app.settings.color_pair_id = def.id.clone();
@@ -641,9 +701,11 @@ fn wallpaper_tile(app: &mut App, ui: &mut Ui, def: Option<&WallpaperDef>, rect: 
         }
     }
     let r = face.rect;
-    face.outline(1.0, if ui.hovering(rect) { ui.ink(0.4) } else { fade(ui.ink(1.0), 0.14) });
-    if chosen {
-        Shape::new(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), 13.0).outline(2.0, ui.ink(1.0));
+    let hover = ui.hover(rect);
+    face.outline(1.0, ui.ink(0.14 + 0.26 * hover));
+    let ringed = ui.glow(rect, Lights::Playing, chosen);
+    if ringed > 0.0 {
+        Shape::new(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), 13.0).outline(2.0, ui.ink(ringed));
     }
     let name = ui.fonts.fit(name, 13.0, Weight::Regular, rect.w + 6.0);
     ui.centred(&name, rect.x + rect.w / 2.0, rect.y + rect.h - 7.0, 13.0, Weight::Regular, if chosen { 1.0 } else { SOFT });
@@ -765,7 +827,7 @@ fn device_row(page: &mut Page, name: &str, connected: bool) -> bool {
     page.y += 52.0;
     let ui = &mut *page.ui;
     let shape = Shape::new(row, 11.0);
-    shape.fill(if connected { CHOSEN } else if ui.hovering(row) { PANEL } else { WHITE });
+    shape.fill(if connected { CHOSEN } else { mix(WHITE, PANEL, ui.hover(row)) });
     shape.outline(1.0, EDGE);
     let room = row.w - 28.0 - if connected { 70.0 } else { 0.0 };
     ui.text(&ui.fonts.fit(name, 14.0, Weight::Medium, room), row.x + 14.0, row.y + 27.0, 14.0, Weight::Medium, 1.0);
@@ -875,6 +937,9 @@ mod tests {
         let mut pane = Pane::default();
         assert_eq!(pane.music_width(1440.0), 1440.0);
         pane.toggle();
+        pane.step(0.03, true);
+        assert!(pane.sliding(1440.0).is_some() && (1041.0..1439.0).contains(&pane.music_width(1440.0)));
+        pane.step(f32::MAX, true);
         assert_eq!((pane.music_width(1440.0), pane.music_width(800.0)), (1040.0, 800.0));
         assert!(pane.close() && !pane.close());
     }

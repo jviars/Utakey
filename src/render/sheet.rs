@@ -142,6 +142,23 @@ impl SheetLayout {
         }
     }
 
+    /// While the page grows narrower or wider, its bars go from one width to
+    /// another too, and those at its end are cut off. A whole number of them
+    /// would jump.
+    pub fn between(mut self, from: &SheetLayout, to: &SheetLayout, along: f32) -> SheetLayout {
+        self.bar_w = from.bar_w + (to.bar_w - from.bar_w) * along;
+        self.bars_shown = (self.lane.w / self.bar_w).ceil().max(1.0) as usize;
+        self
+    }
+
+    /// the same page, `by` higher up
+    pub fn raised(mut self, by: f32) -> SheetLayout {
+        self.area.y -= by;
+        self.lane.y -= by;
+        self.first_foot -= by;
+        self
+    }
+
     fn foot(&self, staff: usize) -> f32 {
         self.first_foot + staff as f32 * self.stride
     }

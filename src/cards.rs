@@ -35,6 +35,20 @@ pub fn showing(app: &App) -> bool {
     app.card.is_some() || app.shoot.is_some()
 }
 
+/// which of them it is, 0 for none
+pub fn which(app: &App) -> u8 {
+    match &app.card {
+        _ if app.shoot.is_some() => 1,
+        None => 0,
+        Some(Card::Allow { .. }) => 2,
+        Some(Card::Act { .. }) => 3,
+        Some(Card::RemoveExtension(_)) => 4,
+        Some(Card::Rename { .. }) => 5,
+        Some(Card::RemovePiece(_)) => 6,
+        Some(Card::Progress(_)) => 7,
+    }
+}
+
 /// before anything answers the mouse
 pub fn announce(app: &App, ui: &mut Ui, sw: f32, sh: f32) {
     if showing(app) {
@@ -47,7 +61,7 @@ pub fn update_and_draw(app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
         return;
     }
     ui.on_layer(LAYER);
-    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.32));
+    ui.dim(sw, sh);
     let place = Place { sw, sh };
     if app.shoot.is_some() {
         filming(app, ui, place);
@@ -74,9 +88,9 @@ impl Place {
     }
 
     /// the card itself, in the middle; returns where its contents begin
-    fn card(self, ui: &Ui, inner: f32, h: f32) -> (Rect, f32) {
+    fn card(self, ui: &mut Ui, inner: f32, h: f32) -> (Rect, f32) {
         let w = inner + 64.0;
-        let card = Rect::new(((self.sw - w) / 2.0).round(), ((self.sh - h) / 2.0).max(8.0).round(), w, h.round());
+        let card = Rect::new(((self.sw - w) / 2.0).round(), ((self.sh - h) / 2.0).max(8.0).round() + ui.rise, w, h.round());
         ui.sheet(card, 20.0);
         (card, card.x + 32.0)
     }

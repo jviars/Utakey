@@ -5,7 +5,7 @@ use macroquad::prelude::*;
 
 use super::effects::{draw_air, make_puff, NoteEffects};
 use super::falling::{draw_falling, draw_octaves, key_lights, FallField, NoteLook};
-use super::gfx::Shape;
+use super::gfx::{alpha, Shape};
 use super::palette::{Palette, LINE};
 use super::piano::{draw_keyboard, KeyLight, KeyWords, PianoLayout};
 use super::sheet::{SheetLayout, SheetRenderer};
@@ -22,6 +22,10 @@ pub struct Show<'a> {
     pub size: Vec2,
     pub palette: Palette,
     pub paper: Option<Paper>,
+    /// the wallpaper that is giving way to it, and how much of that is left
+    pub before: Option<(Paper, f32)>,
+    /// how dark the wallpaper is made
+    pub darken: f32,
     pub look: &'a Settings,
     pub score: &'a Score,
     pub fonts: &'a Fonts,
@@ -60,7 +64,10 @@ impl Scene {
         if let Some(paper) = &show.paper {
             paper.paint(&Shape::new(air, 0.0), WHITE);
         }
-        shade(air, look.shading, look.darken, palette.ground);
+        if let Some((paper, left)) = &show.before {
+            paper.paint(&Shape::new(air, 0.0), alpha(WHITE, *left));
+        }
+        shade(air, look.shading, show.darken, palette.ground);
 
         let field = FallField::new(piano, FALL_SECONDS, ceiling);
         draw_octaves(piano, &field, &palette);
