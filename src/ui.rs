@@ -353,6 +353,26 @@ pub fn icon_search(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
 }
 
 /// a house: the way back to the library
+/// a metronome: the practice drawer's mark
+pub fn icon_practice(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
+    let _ = ui;
+    let w = r * 0.72;
+    let top = cy - r * 0.85;
+    let bot = cy + r * 0.85;
+    // the pyramid body
+    draw_triangle(
+        vec2(cx, top),
+        vec2(cx - w, bot),
+        vec2(cx + w, bot),
+        color,
+    );
+    // the pendulum, slightly swung
+    let pivot = vec2(cx, bot - r * 0.18);
+    let tip = vec2(cx + r * 0.30, top + r * 0.34);
+    draw_line(pivot.x, pivot.y, tip.x, tip.y, 2.0, Color::new(0.016, 0.028, 0.024, color.a));
+    draw_circle(tip.x, tip.y, 2.2, Color::new(0.016, 0.028, 0.024, color.a));
+}
+
 pub fn icon_home(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
     let _ = ui;
     let s = r * 0.62;

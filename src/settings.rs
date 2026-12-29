@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::extension::config_dir;
+use crate::labels::LabelKind;
+use crate::practice::{HandChoice, PracticeMode};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoteStyle {
@@ -42,6 +44,46 @@ pub struct Settings {
     pub volume: f32,
     /// pitch that splits the hands for single-track files
     pub split: Option<u8>,
+    /// how the piece is practised
+    #[serde(default = "default_mode")]
+    pub practice_mode: PracticeMode,
+    #[serde(default = "default_hands")]
+    pub hand_choice: HandChoice,
+    /// how fast the music flows, 1.0 as written
+    #[serde(default = "default_tempo")]
+    pub tempo: f32,
+    #[serde(default)]
+    pub metronome: bool,
+    /// the typing keyboard plays notes too
+    #[serde(default = "default_true")]
+    pub virtual_piano: bool,
+    /// written on the falling bars
+    #[serde(default)]
+    pub note_labels: LabelKind,
+    /// written on the keys themselves
+    #[serde(default)]
+    pub key_labels: LabelKind,
+    /// names of the midi devices to use, remembered across runs
+    #[serde(default)]
+    pub input_device: Option<String>,
+    #[serde(default)]
+    pub output_device: Option<String>,
+    /// restart a loop after this many mistakes; 0 means never
+    #[serde(default)]
+    pub max_loop_errors: u32,
+}
+
+fn default_mode() -> PracticeMode {
+    PracticeMode::Watch
+}
+fn default_hands() -> HandChoice {
+    HandChoice::Both
+}
+fn default_tempo() -> f32 {
+    1.0
+}
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -59,6 +101,16 @@ impl Default for Settings {
             sheet_music: true,
             volume: 0.8,
             split: None,
+            practice_mode: PracticeMode::Watch,
+            hand_choice: HandChoice::Both,
+            tempo: 1.0,
+            metronome: false,
+            virtual_piano: true,
+            note_labels: LabelKind::None,
+            key_labels: LabelKind::None,
+            input_device: None,
+            output_device: None,
+            max_loop_errors: 0,
         }
     }
 }

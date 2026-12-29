@@ -12,7 +12,7 @@ mod tests {
     fn canon_events_are_ordered_and_plausible() {
         let data = include_bytes!("../assets/canon-mids/canon_per_3_violini_e_basso.mid");
         let score = read_midi(data, &MidiOptions::default()).unwrap();
-        let events = build_events(&score, 48000);
+        let events = build_events(&score, 48000, (true, true));
         assert!(events.len() >= score.notes.len() * 2 - 2);
         for w in events.windows(2) {
             assert!(w[0].frame <= w[1].frame, "events out of order");

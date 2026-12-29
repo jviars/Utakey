@@ -15,8 +15,27 @@ The music comes first.
 
 ## Features
 
+- Practice, not just playback: connect a MIDI keyboard and the app listens —
+  melody practice waits for the correct notes before the music moves on,
+  rhythm practice scores your timing as it flows, recital scores a full
+  performance of notes, timing and durations
+- A results card after each attempt — a grade, your accuracy, hits, misses
+  and extra notes — with the history kept per piece in the library
+- No keyboard yet? The typing keys play (Z X C… the low octave, Q W E… the
+  one above, shift octaves with the comma and period keys), and so does the
+  mouse on the keys themselves
+- Lighted-keyboard output: keys light on supported hardware for the notes
+  the music is waiting for
+- Practice tooling: loops over a hard passage (with auto-restart after a
+  chosen number of mistakes), bookmarks within a piece, a metronome that
+  follows the time signature, tempo control from a third to full speed
+- Labels your way: note names in English or fixed-do or movable-do, scale
+  numbers, octave numbers, finger hints where the file carries them — written
+  on the falling bars or on the keys themselves, or not at all
+- Sheet music can be hidden entirely for a pure falling-notes room
 - A library that remembers: progress per piece in bars and seconds, "last
-  played" in friendly words, practice minutes charted across the week
+  played" in friendly words, practice minutes charted across the week,
+  grades earned in practice
 - Add music by dropping a MIDI file anywhere, or choosing one — it is copied
   into the library, so moving the original breaks nothing
 - Search your pieces; open one and continue where you left off

@@ -2,6 +2,7 @@
 
 use macroquad::prelude::*;
 
+use crate::labels::{label_for, LabelKind};
 use crate::midi::{Hand, Score};
 use crate::registry::ColorPair;
 use crate::render::piano::{hand_color, is_black, PianoLayout};
@@ -106,9 +107,11 @@ pub fn draw_falling(
     style: NoteStyle,
     hands: (bool, bool),
     ceiling: f32,
+    labels: (LabelKind, &Font),
 ) {
     let line = field.bottom;
     let speed = field.speed;
+    let (label_kind, font) = labels;
 
     for n in &score.notes {
         let show = match n.hand {
@@ -140,6 +143,29 @@ pub fn draw_falling(
             continue;
         }
         bar(x, visible_top, w, h, rgb, black, style, ringing, line);
+
+        // the label rides near the bar's leading end, where the eye looks
+        if label_kind != LabelKind::None && h >= 15.0 && w >= 11.0 {
+            if let Some(text) = label_for(label_kind, n.p, score.key_sig, n.finger) {
+                let size = 11u16;
+                let dims = measure_text(&text, Some(font), size, 1.0);
+                if dims.width < w - 2.0 {
+                    let lx = x + (w - dims.width) / 2.0;
+                    let ly = visible_bottom - 5.0;
+                    draw_text_ex(
+                        &text,
+                        lx,
+                        ly,
+                        TextParams {
+                            font: Some(font),
+                            font_size: size,
+                            color: Color::new(0.05, 0.05, 0.06, 0.72),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
     }
 }
 

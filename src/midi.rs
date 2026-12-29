@@ -32,6 +32,10 @@ pub struct Note {
     /// tick positions, for the sheet music engraver
     pub tick_on: u64,
     pub tick_off: u64,
+    /// which finger the piece suggests, 1 thumb … 5 little finger, when
+    /// the file carries the hint as a small text event beside the note
+    #[serde(default)]
+    pub finger: Option<u8>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -108,6 +112,9 @@ enum Ev {
     Tempo { tick: u64, micros: u32 },
     KeySig { tick: u64, sharps: i8 },
     TimeSig { tick: u64, beats: u8, unit: u8 },
+    /// a small text event holding a digit — some editors write fingerings
+    /// this way: 1 for the thumb, 5 for the little finger
+    FingerHint { tick: u64, finger: u8 },
     Name(String),
 }
 
@@ -144,6 +151,20 @@ fn track_events(data: &[u8], start: usize, end: usize) -> (Vec<Ev>, Option<Strin
                 0x03 => {
                     if name.is_none() {
                         name = Some(String::from_utf8_lossy(payload).trim().to_string());
+                    }
+                }
+                0x01 | 0x05 => {
+                    let text = String::from_utf8_lossy(payload).trim().to_string();
+                    let digit = text
+                        .strip_prefix("fh:")
+                        .or_else(|| text.strip_prefix("finger:"))
+                        .unwrap_or(&text)
+                        .trim()
+                        .parse::<u8>()
+                        .ok()
+                        .filter(|f| (1..=5).contains(f));
+                    if let Some(finger) = digit {
+                        out.push(Ev::FingerHint { tick, finger });
                     }
                 }
                 _ => {}
@@ -231,6 +252,7 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     }
     let mut raw: Vec<Raw> = Vec::new();
     let mut track_names: Vec<String> = Vec::new();
+    let mut hints: Vec<(usize, u64, u8)> = Vec::new();
 
     for (number, (events, name)) in tracks.iter().enumerate() {
         use std::collections::HashMap;
@@ -239,7 +261,7 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         let mut pedals: HashMap<u8, Vec<(u64, u64)>> = HashMap::new();
         let last_tick = events.iter().map(|e| match *e {
             Ev::Note { tick, .. } | Ev::Pedal { tick, .. } => tick,
-            Ev::Tempo { tick, .. } | Ev::KeySig { tick, .. } | Ev::TimeSig { tick, .. } => tick,
+            Ev::Tempo { tick, .. } | Ev::KeySig { tick, .. } | Ev::TimeSig { tick, .. } | Ev::FingerHint { tick, .. } => tick,
             Ev::Name(_) => 0,
         }).max().unwrap_or(0);
         let mut track_notes: Vec<Raw> = Vec::new();
@@ -306,6 +328,11 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
                 }
             }
             n.ring = ring;
+        }
+        for ev in events {
+            if let Ev::FingerHint { tick, finger } = *ev {
+                hints.push((number, tick, finger));
+            }
         }
         if !track_notes.is_empty() {
             track_names.push(name.clone());
@@ -395,6 +422,11 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
                 track: n.track,
                 tick_on: n.on,
                 tick_off: n.off,
+                finger: hints
+                    .iter()
+                    .filter(|(track, tick, _)| *track == n.track && tick.abs_diff(n.on) <= division as u64)
+                    .min_by_key(|(_, tick, _)| tick.abs_diff(n.on))
+                    .map(|(_, _, f)| *f),
             }
         })
         .collect();

@@ -186,3 +186,40 @@ pub fn draw_keyboard(layout: &PianoLayout, lit: &[Option<KeyLight>; 128], pair: 
         }
     }
 }
+
+/// written on the keys themselves — note names at the bottom of the whites,
+/// octave numbers on the C's, whatever the label kind asks for
+pub fn draw_key_labels(layout: &PianoLayout, kind: crate::labels::LabelKind, key_sig: i8, font: &Font) {
+    if kind == crate::labels::LabelKind::None {
+        return;
+    }
+    let kh = layout.keys_h;
+    for p in LOWEST..=HIGHEST {
+        let Some(text) = crate::labels::label_for(kind, p, key_sig, None) else { continue };
+        let black = is_black(p);
+        let size = if black { 8u16 } else { 10u16 };
+        let dims = measure_text(&text, Some(font), size, 1.0);
+        let w = layout.w[p as usize];
+        if dims.width > w + 4.0 {
+            continue;
+        }
+        let x = layout.x[p as usize] + (w - dims.width) / 2.0;
+        // whites carry their words near the bottom; blacks, on the front face
+        let y = if black {
+            layout.top + kh * 0.62 - 6.0
+        } else {
+            layout.top + kh - 8.0
+        };
+        let color = if black {
+            Color::new(0.75, 0.72, 0.66, 0.55)
+        } else {
+            Color::new(0.20, 0.19, 0.17, 0.5)
+        };
+        draw_text_ex(
+            &text,
+            x,
+            y,
+            TextParams { font: Some(font), font_size: size, color, ..Default::default() },
+        );
+    }
+}

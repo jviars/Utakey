@@ -271,6 +271,17 @@ impl Landing {
 
         ui::text(ui, &describe_last_played(piece.last_played, now), rect.x + rect.w * 0.87, cy + 4.0, 13, &ui.fonts.inter_light.clone(), ink(0.6));
 
+        // the latest grade earned here, small and quiet beside the dates
+        if let Some(attempt) = piece.attempts.last() {
+            let gx = rect.x + rect.w * 0.855;
+            let glow = match attempt.grade.as_str() {
+                "S" | "A" => Color::new(0.90, 0.74, 0.33, 0.9),
+                "B" | "C" => ink(0.7),
+                _ => ink(0.45),
+            };
+            ui::text(ui, &attempt.grade, gx, cy + 5.0, 17, &ui.fonts.cormorant.clone(), glow);
+        }
+
         // anywhere on the row opens the piece
         if hover && ui.mouse_pressed && !ui.click_used {
             ui.consume();

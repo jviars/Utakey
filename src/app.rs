@@ -4,8 +4,11 @@ use macroquad::prelude::*;
 
 use crate::audio::AudioEngine;
 use crate::events::{AppEvent, EventBus};
-use crate::library::Library;
+use crate::input::InputHub;
+use crate::library::{Attempt, Library};
+use crate::lights::KeyLights;
 use crate::midi::{read_midi, MidiOptions, Score};
+use crate::practice::{Practice, PracticeMode, StampedNote};
 use crate::registry::{Registry, WallpaperSource};
 use crate::render::sheet::SheetRenderer;
 use crate::render::sheet_model::engrave;
@@ -44,6 +47,18 @@ pub struct App {
     /// seconds of practice not yet written to the library
     practice_pending: f32,
     last_practice_flush: f64,
+    /// where your playing comes in — midi device, typing keys, mouse
+    pub input: InputHub,
+    /// the practice state machine: modes, waiting, scoring
+    pub practice: Practice,
+    /// lighted-keyboard output
+    pub lights: KeyLights,
+    /// which octave the typing rows start in
+    pub base_octave: i32,
+    /// the key the mouse is holding on the on-screen piano, if any
+    pub mouse_key: Option<u8>,
+    /// the attempt currently on the results card, if one is showing
+    pub results: Option<(crate::practice::PassScore, String)>,
 }
 
 impl App {
@@ -79,6 +94,7 @@ impl App {
         };
         audio.set_song(&song.score);
         audio.set_volume(settings.volume);
+        audio.set_metronome(settings.metronome);
 
         let sheet = SheetRenderer::new(sheet_font.clone(), engrave(&song.score));
         App {
@@ -97,7 +113,165 @@ impl App {
             library,
             practice_pending: 0.0,
             last_practice_flush: 0.0,
+            input: InputHub::new(),
+            practice: Practice::new(),
+            lights: KeyLights::new(),
+            base_octave: 4,
+            mouse_key: None,
+            results: None,
         }
+    }
+
+    /// connect the midi devices the settings remember, or the first one
+    /// the system offers when nothing is remembered yet
+    pub fn connect_devices(&mut self) {
+        let inputs = InputHub::devices();
+        if self.input.connected_name.is_none() && !inputs.is_empty() {
+            let chosen = self
+                .settings
+                .input_device
+                .as_ref()
+                .and_then(|name| inputs.iter().find(|d| &d.name == name))
+                .or_else(|| inputs.first());
+            if let Some(dev) = chosen {
+                let _ = self.input.connect(Some(dev.index));
+            }
+        }
+        let outputs = KeyLights::devices();
+        if self.lights.connected_name.is_none() && !outputs.is_empty() {
+            if let Some(name) = self.settings.output_device.clone() {
+                if let Some(dev) = outputs.iter().find(|d| d.name == name) {
+                    let _ = self.lights.connect(Some(dev.index));
+                }
+            }
+        }
+    }
+
+    /// everything about the practice setup follows the settings and the
+    /// song: the assignment of your notes, what the sequencer strikes,
+    /// how fast time flows, whether the metronome ticks
+    pub fn apply_practice_setup(&mut self) {
+        self.practice.mode = self.settings.practice_mode;
+        self.practice.hands = self.settings.hand_choice;
+        self.practice.max_loop_errors = self.settings.max_loop_errors;
+        self.practice.assign(&self.song.score);
+        let auto = if self.settings.practice_mode == PracticeMode::Watch {
+            (true, true)
+        } else {
+            self.settings.hand_choice.auto_hands()
+        };
+        self.audio.set_auto_hands(&self.song.score, auto);
+        self.audio.set_tempo(self.settings.tempo);
+        self.audio.set_metronome(self.settings.metronome);
+        self.audio.set_hold_frame(u64::MAX);
+        if let Some(pos) = Some(self.position()) {
+            self.practice.mark_played_until(pos);
+        }
+    }
+
+    /// keys from every source, stamped in song time and sent where they
+    /// belong: the synth to sound them, the practice engine to judge them
+    pub fn process_input(&mut self) {
+        let events = self.input.drain();
+        if events.is_empty() {
+            return;
+        }
+        let position = self.position();
+        let mut stamped = Vec::with_capacity(events.len());
+        for note in events {
+            self.audio.live_note(note.on, note.pitch, note.vel.max(80));
+            stamped.push(StampedNote { note, at: position });
+        }
+        self.practice.handle_input(&stamped, position);
+    }
+
+    /// the per-frame practice heartbeat: hold the music for you in melody
+    /// practice, judge what has passed in the flowing modes, turn loops
+    /// around, notice when the piece is done
+    pub fn update_practice(&mut self) {
+        let position = self.position();
+        let playing = self.is_playing();
+
+        // melody practice decides how far the music may flow
+        if self.settings.practice_mode == PracticeMode::Melody && playing {
+            if let Some(hold_t) = self.practice.melody_hold_seconds(position, playing) {
+                self.audio.set_hold_frame(self.audio.frame_of(hold_t));
+            } else {
+                self.audio.set_hold_frame(u64::MAX);
+            }
+        } else {
+            self.audio.set_hold_frame(u64::MAX);
+            if self.settings.practice_mode == PracticeMode::Melody && !playing {
+                self.practice.melody_hold_seconds(position, false);
+            }
+        }
+
+        self.practice.expire_passed(position);
+
+        // loops turn the music around
+        if playing {
+            if let Some((a, b)) = self.loop_region() {
+                let restart = self.practice.wants_loop_restart;
+                if position >= b || restart {
+                    self.seek(a);
+                    self.practice.reset_pass();
+                    self.practice.mark_played_until(a);
+                    self.practice.wants_loop_restart = false;
+                    return;
+                }
+            }
+        }
+
+        // the piece is done: bank the pass, write the attempt, show the card
+        if self.settings.practice_mode.scored() && playing && position >= self.song.score.duration - 0.35 {
+            self.finish_attempt();
+        }
+
+        // the lighted hardware follows your next notes
+        let lit = if self.settings.practice_mode == PracticeMode::Melody {
+            self.practice.expected_pitches(position)
+        } else {
+            self.practice.upcoming_pitches(position, 1.4)
+        };
+        self.lights.set_desired(&lit);
+    }
+
+    /// bank the pass in progress, write it to the piece's history, and
+    /// put the results card up
+    pub fn finish_attempt(&mut self) {
+        self.practice.finish_pass();
+        if let Some(pass) = self.practice.finished.take() {
+            if pass.hits + pass.misses == 0 {
+                return;
+            }
+            let mode_name = match self.settings.practice_mode {
+                PracticeMode::Melody => "melody",
+                PracticeMode::Rhythm => "rhythm",
+                PracticeMode::Recital => "recital",
+                PracticeMode::Watch => "watch",
+            };
+            let attempt = Attempt {
+                date: miniquad::date::now(),
+                mode: mode_name.into(),
+                accuracy: pass.accuracy(),
+                grade: pass.grade().to_string(),
+                timing_ms: pass.mean_abs_timing_ms(),
+            };
+            self.library.record_attempt(&self.song.piece_id.clone(), attempt);
+            self.library.save();
+            self.results = Some((pass, self.settings.practice_mode.name().to_string()));
+            self.audio.pause();
+        }
+    }
+
+    pub fn loop_region(&self) -> Option<(f32, f32)> {
+        self.library.piece(&self.song.piece_id).and_then(|p| p.loop_region)
+    }
+
+    /// set or clear the loop, remembered with the piece
+    pub fn set_loop_region(&mut self, region: Option<(f32, f32)>) {
+        self.library.set_loop(&self.song.piece_id.clone(), region);
+        self.library.save();
     }
 
     /// open a library piece in the player, picking up where it left off
@@ -132,6 +306,8 @@ impl App {
         }
         // a finished piece starts over; anything else picks up where it left off
         let resume = if entry.finished() { 0.0 } else { entry.furthest_second.max(0.0) };
+        self.results = None;
+        self.apply_practice_setup();
         self.seek(resume);
         let now = miniquad::date::now();
         self.library.touch_played(id, now);
@@ -175,9 +351,15 @@ impl App {
 
     /// pause and go back to the library
     pub fn go_home(&mut self) {
+        if self.settings.practice_mode.scored() && self.practice.pass.hits + self.practice.pass.misses >= 8 {
+            self.finish_attempt();
+        }
+        self.results = None;
         if self.is_playing() {
             self.audio.pause();
         }
+        self.lights.all_off();
+        self.audio.set_hold_frame(u64::MAX);
         self.flush();
         self.screen = Screen::Library;
     }
@@ -222,6 +404,16 @@ impl App {
         let to = to.clamp(0.0, self.song.score.duration);
         self.audio.seek(to);
         self.bus.emit(&AppEvent::Seek { to });
+    }
+
+    /// a seek that re-arms the practice scoring — every jump in a judged
+    /// mode starts a fresh scorecard from where you land
+    pub fn practice_seek(&mut self, to: f32) {
+        self.seek(to);
+        if self.settings.practice_mode.scored() {
+            self.practice.reset_pass();
+            self.practice.mark_played_until(to);
+        }
     }
 
     /// The wallpaper texture for the current settings, regenerated when the

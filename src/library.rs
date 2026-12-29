@@ -11,6 +11,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::extension::config_dir;
 
+/// one judged pass through the piece, kept small: how it went, not why
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Attempt {
+    pub date: f64,
+    /// "melody", "rhythm" or "recital"
+    pub mode: String,
+    /// 0..1 share of your notes struck
+    pub accuracy: f32,
+    pub grade: String,
+    /// average absolute timing error in milliseconds, when the mode judges time
+    pub timing_ms: f32,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PieceEntry {
     /// stable identity: "bundled.canon" or "file.<hash>"
@@ -26,6 +39,15 @@ pub struct PieceEntry {
     pub furthest_bar: usize,
     pub last_played: Option<f64>,
     pub added_at: f64,
+    /// judged passes, newest last — trimmed to the most recent few dozen
+    #[serde(default)]
+    pub attempts: Vec<Attempt>,
+    /// loop start and end in seconds, when one is set
+    #[serde(default)]
+    pub loop_region: Option<(f32, f32)>,
+    /// moments worth jumping back to, in seconds
+    #[serde(default)]
+    pub bookmarks: Vec<f32>,
 }
 
 impl PieceEntry {
@@ -94,6 +116,9 @@ impl Library {
                 furthest_bar: 0,
                 last_played: None,
                 added_at: 0.0,
+                attempts: Vec::new(),
+                loop_region: None,
+                bookmarks: Vec::new(),
             },
         );
     }
@@ -138,6 +163,9 @@ impl Library {
             furthest_bar: 0,
             last_played: None,
             added_at: now,
+            attempts: Vec::new(),
+            loop_region: None,
+            bookmarks: Vec::new(),
         });
         id
     }
@@ -157,6 +185,38 @@ impl Library {
             p.last_played = Some(now);
         }
         self.current_id = id.to_string();
+    }
+
+    /// a judged pass joins the piece's history; the tail is trimmed
+    pub fn record_attempt(&mut self, id: &str, attempt: Attempt) {
+        if let Some(p) = self.piece_mut(id) {
+            p.attempts.push(attempt);
+            if p.attempts.len() > 40 {
+                let drop = p.attempts.len() - 40;
+                p.attempts.drain(..drop);
+            }
+        }
+    }
+
+    pub fn set_loop(&mut self, id: &str, region: Option<(f32, f32)>) {
+        if let Some(p) = self.piece_mut(id) {
+            p.loop_region = region;
+        }
+    }
+
+    pub fn add_bookmark(&mut self, id: &str, at: f32) {
+        if let Some(p) = self.piece_mut(id) {
+            if !p.bookmarks.iter().any(|b| (b - at).abs() < 0.5) {
+                p.bookmarks.push(at);
+                p.bookmarks.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            }
+        }
+    }
+
+    pub fn remove_bookmark(&mut self, id: &str, at: f32) {
+        if let Some(p) = self.piece_mut(id) {
+            p.bookmarks.retain(|b| (b - at).abs() >= 0.5);
+        }
     }
 
     pub fn record_practice(&mut self, seconds: f32, now: f64) {
@@ -331,6 +391,24 @@ mod tests {
         // the week before is empty; the week after, this becomes last week
         assert_eq!(lib.last_week_total_minutes(monday_noon), 0.0);
         assert_eq!(lib.last_week_total_minutes(monday_noon + 7.0 * 86400.0), 40.0);
+    }
+
+    #[test]
+    fn attempts_bookmarks_and_loops_stick() {
+        let mut lib = Library::default();
+        lib.ensure_bundled();
+        lib.record_attempt(
+            "bundled.canon",
+            Attempt { date: 1.0, mode: "melody".into(), accuracy: 0.9, grade: "A".into(), timing_ms: 0.0 },
+        );
+        lib.set_loop("bundled.canon", Some((12.0, 30.0)));
+        lib.add_bookmark("bundled.canon", 42.0);
+        lib.add_bookmark("bundled.canon", 42.1); // too close — same moment
+        lib.add_bookmark("bundled.canon", 8.0);
+        let p = lib.piece("bundled.canon").unwrap();
+        assert_eq!(p.attempts.len(), 1);
+        assert_eq!(p.loop_region, Some((12.0, 30.0)));
+        assert_eq!(p.bookmarks, vec![8.0, 42.0]);
     }
 
     #[test]
