@@ -1,3 +1,6 @@
+// on Windows, no terminal behind the window
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::sync::Arc;
 
 use macroquad::prelude::*;
@@ -22,6 +25,7 @@ use subarashi_player::recordings;
 use subarashi_player::render::piano::PianoLayout;
 use subarashi_player::render::scene::{Scene, Show, Yours};
 use subarashi_player::render::sheet::SheetLayout;
+use subarashi_player::render::theme::theme;
 use subarashi_player::render::words::Fonts;
 use subarashi_player::ui::Ui;
 use subarashi_player::window;
@@ -59,6 +63,8 @@ fn window_conf() -> Conf {
             medium: *include_bytes!("../assets/branding/icon32.rgba"),
             big: *include_bytes!("../assets/branding/icon64.rgba"),
         }),
+        // what its .desktop file is called, so that a dock knows its icon
+        platform: miniquad::conf::Platform { linux_wm_class: "subarashi-player", ..Default::default() },
         ..Default::default()
     }
 }
@@ -136,6 +142,7 @@ async fn main() {
         motion.hold_still();
     }
     harness.set_up(&mut app, &mut pane);
+    app.dress(f32::MAX);
     if harness.still(&mut app, &ui) {
         return;
     }
@@ -147,7 +154,10 @@ async fn main() {
             window::dress(ROW);
         }
         motion.begin(dt * harness.pace());
-        ui.begin(dt, motion.step(), harness.pointer(dt));
+        app.dress(motion.step());
+        window::shade(theme().is_dark());
+        let pointer = harness.pointer(dt);
+        ui.begin(dt, motion.step(), app.hand.take(pointer, dt));
         app.wallpapers.begin_frame();
         app.portraits.busy = false;
         app.audio.set_mute_mask(!app.settings.left_hand as u32 | (!app.settings.right_hand as u32) << 1);
@@ -301,7 +311,7 @@ async fn main() {
 
         // The frame is a whole picture now. What closes something, or leads to
         // another screen, comes only here, so that this can fade away.
-        app.serve_extensions();
+        app.serve_extensions(&mut pane, &mut ui);
         for path in &dropped {
             if screen == Screen::Library || is_extension(path) {
                 add_file(&mut app, path);

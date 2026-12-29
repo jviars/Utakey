@@ -113,9 +113,21 @@ class Player:
         """What was recorded of a piece, the latest first."""
         return self.ask("get", what="recordings", **({"piece": piece} if piece else {}))["recordings"]
 
-    def show_panel(self, title, blocks, panel="main", place="player"):
+    def show_panel(self, title, blocks, panel="main", place="player", icon=""):
         """Put up a panel, or change the one that is there."""
-        self.send("show_panel", panel=panel, title=title, place=place, blocks=blocks)
+        self.send("show_panel", panel=panel, title=title, place=place, icon=icon, blocks=blocks)
+
+    def draw(self, shapes):
+        """Shapes over the falling notes, in place of the last ones."""
+        self.send("draw", shapes=shapes)
+
+    def wear(self, page=None, **colours):
+        """Dress the app in these colours, or in the person's own again."""
+        self.send("set_theme", theme={"page": page, **colours} if page else None)
+
+    def hide(self, *parts):
+        """Put parts of the app away while this runs; without any, none."""
+        self.send("hide", parts=parts)
 
     def close_panel(self, panel="main"):
         self.send("close_panel", panel=panel)

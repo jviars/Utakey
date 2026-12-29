@@ -11,6 +11,7 @@ use crate::labels::LabelKind;
 use crate::menu::choose_music;
 use crate::pane::{add_extension, loop_here, show_folder, Pane, Tab};
 use crate::practice::{HandChoice, PracticeMode};
+use crate::registry::YOUR_THEME;
 use crate::settings::NoteShape;
 use crate::extension::config_dir;
 use crate::ui::Ui;
@@ -30,8 +31,10 @@ pub enum Command {
     SheetMusic,
     Straight,
     BarLines,
+    OctaveLines,
     Paler,
     NoteNames(LabelKind),
+    Theme(String),
     Wallpaper(String),
     HideBar,
     Sidebar,
@@ -60,6 +63,68 @@ pub enum Command {
     AddExtension,
     MakeExtension,
     Files,
+}
+
+impl Command {
+    /// what an extension calls it
+    pub fn id(&self) -> String {
+        let word = |word: String| word.to_lowercase();
+        match self {
+            Command::Settings => "settings".into(),
+            Command::SettingsAt(tab) => format!("settings:{}", word(tab.name().into())),
+            Command::Open => "open_file".into(),
+            Command::Progress => "progress".into(),
+            Command::Rename => "rename".into(),
+            Command::Undo => "undo".into(),
+            Command::Cut => "cut".into(),
+            Command::Copy => "copy".into(),
+            Command::Paste => "paste".into(),
+            Command::Find => "find".into(),
+            Command::SheetMusic => "sheet_music".into(),
+            Command::Straight => "straight_notes".into(),
+            Command::BarLines => "bar_lines".into(),
+            Command::OctaveLines => "octave_lines".into(),
+            Command::Paler => "paler_when_quiet".into(),
+            Command::NoteNames(kind) => format!("note_labels:{}", word(format!("{kind:?}"))),
+            Command::Theme(id) => format!("theme:{id}"),
+            Command::Wallpaper(id) => format!("wallpaper:{id}"),
+            Command::HideBar => "hide_top_bar".into(),
+            Command::Sidebar => "side_bar".into(),
+            Command::FullScreen => "full_screen".into(),
+            Command::Home => "home".into(),
+            Command::Piece(id) => format!("piece:{id}"),
+            Command::Play => "play".into(),
+            Command::Beginning => "beginning".into(),
+            Command::Faster => "faster".into(),
+            Command::Slower => "slower".into(),
+            Command::Mode(mode) => format!("mode:{}", word(format!("{mode:?}"))),
+            Command::Hands(hands) => format!("hands:{}", word(format!("{hands:?}"))),
+            Command::LoopFrom => "loop_from".into(),
+            Command::LoopTo => "loop_to".into(),
+            Command::EndLoop => "end_loop".into(),
+            Command::Bookmark => "bookmark".into(),
+            Command::Record => "record".into(),
+            Command::Recordings => "recordings".into(),
+            Command::Metronome => "metronome".into(),
+            Command::CountIn => "count_in".into(),
+            Command::Act(extension, action) => format!("action:{extension}/{action}"),
+            Command::Switch(extension) => format!("switch:{extension}"),
+            Command::Extensions => "extensions".into(),
+            Command::AddExtension => "add_extension".into(),
+            Command::MakeExtension => "make_extension".into(),
+            Command::Files => "show_files".into(),
+        }
+    }
+
+    /// Why an extension can't have it, for the few it can't: what these do
+    /// needs you, or is about the rest of your computer.
+    pub fn yours(&self) -> Option<&'static str> {
+        match self {
+            Command::Open | Command::AddExtension => Some("this asks the person at the computer for a file. With its path, use add_file"),
+            Command::Cut | Command::Copy | Command::Paste => Some("the clipboard belongs to the person at the computer"),
+            _ => None,
+        }
+    }
 }
 
 /// a letter pressed together with Command, or Control where there is none
@@ -208,13 +273,18 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     ];
 
     let names = LabelKind::note_choices().map(|kind| item(kind.name(), NoteNames(kind)).ticked(kind == set.note_labels));
+    let own = set.own_theme.is_some().then_some(("Your Own", YOUR_THEME));
+    let themes = app.registry.themes.iter().map(|t| (t.name.as_str(), t.id.as_str())).chain(own);
+    let themes = themes.map(|(name, id)| item(name, Theme(id.into())).ticked(id == app.theme_id()));
     let papers = app.registry.wallpapers.iter().map(|w| item(&w.name, Wallpaper(w.id.clone())).ticked(w.id == set.wallpaper_id));
     let view = vec![
         item("Sheet Music", SheetMusic).key(Key::of('1')).ticked(set.sheet_music),
         item("Straight Notes", Straight).key(Key::of('2')).ticked(set.note_shape == NoteShape::Straight),
         item("Lines Between Bars", BarLines).ticked(set.bar_lines),
+        item("Lines Between Octaves", OctaveLines).ticked(set.octave_lines),
         item("Paler When Quiet", Paler).ticked(set.show_loudness),
         more("Written on the Notes", names.into()),
+        more("Theme", themes.collect()),
         more("Wallpaper", papers.collect()),
         Entry::Line,
         item("Sidebar", Sidebar).ticked(set.sidebar).when(!playing),
@@ -223,7 +293,7 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
         Entry::System(System::FullScreen(app.full_screen)),
     ];
 
-    let mut go = vec![item("Home", Home).key(Key::of('0')).when(playing)];
+    let mut go = vec![item("Home", Home).key(Key::of('0')).when(playing || app.page.is_some())];
     if !app.library.pieces.is_empty() {
         go.push(Entry::Line);
         let mut pieces: Vec<_> = app.library.pieces.iter().collect();
@@ -302,6 +372,37 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     all
 }
 
+/// a line of the menus, and the names of the menus it is in
+pub struct Listed {
+    pub place: String,
+    pub name: String,
+    pub does: Command,
+    pub ticked: bool,
+    pub on: bool,
+}
+
+/// everything there is to choose in the menus, and what only has a key or a
+/// button elsewhere
+pub fn listed(menus: &[Menu], app: &App) -> Vec<Listed> {
+    fn gather(lines: &[Entry], place: &str, into: &mut Vec<Listed>) {
+        for line in lines {
+            match line {
+                Entry::Item { name, does, ticked, on, .. } => into.push(Listed { place: place.into(), name: name.clone(), does: does.clone(), ticked: *ticked, on: *on }),
+                Entry::More { name, lines } => gather(lines, &format!("{place} > {name}"), into),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    menus.iter().for_each(|menu| gather(&menu.lines, &menu.name, &mut out));
+    out.push(Listed { place: "View".into(), name: "Full Screen".into(), does: Command::FullScreen, ticked: app.full_screen, on: true });
+    out.extend(Tab::ALL.map(|tab| Listed { place: "Settings".into(), name: tab.name().into(), does: Command::SettingsAt(tab), ticked: false, on: !cards::showing(app) }));
+    // the menus name a page of Settings or two themselves
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|line| seen.insert(line.does.id()));
+    out
+}
+
 fn asleep(entry: &mut Entry) {
     match entry {
         Entry::Item { on, does, .. } => *on &= matches!(does, Command::Cut | Command::Copy | Command::Paste),
@@ -358,8 +459,10 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
         }
         Command::Home => {
             pane.close();
+            app.page = None;
             app.go_home();
         }
+        Command::Theme(id) => app.choose_theme(&id),
         Command::Piece(id) => {
             if app.screen == Screen::Library || id != app.song.piece_id {
                 app.open_or_say(&id);
@@ -426,6 +529,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
         Command::SheetMusic
         | Command::Straight
         | Command::BarLines
+        | Command::OctaveLines
         | Command::Paler
         | Command::NoteNames(_)
         | Command::Wallpaper(_)
@@ -438,6 +542,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
                 Command::SheetMusic => set.sheet_music ^= true,
                 Command::Straight => set.note_shape = if set.note_shape == NoteShape::Straight { NoteShape::Slanted } else { NoteShape::Straight },
                 Command::BarLines => set.bar_lines ^= true,
+                Command::OctaveLines => set.octave_lines ^= true,
                 Command::Paler => set.show_loudness ^= true,
                 Command::NoteNames(kind) => set.note_labels = kind,
                 Command::HideBar => set.focus ^= true,

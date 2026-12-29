@@ -15,6 +15,7 @@ use macroquad::prelude::*;
 use crate::film::opaque;
 use crate::render::gfx::{alpha, mix, smooth, Shape};
 use crate::render::palette::Palette;
+use crate::render::theme::{theme, Theme};
 use crate::render::wallpaper::Paper;
 use crate::ui::{dimness, Ground, Ui};
 
@@ -313,6 +314,8 @@ impl Motion {
 #[derive(Default)]
 pub struct Backdrop {
     wanted: Option<(String, Palette)>,
+    /// what the app wore in the last frame
+    worn: Option<Theme>,
     /// what showed in the last frame
     last: Option<(Palette, f32, Option<Paper>)>,
     /// what is giving way, and how far that has got
@@ -331,7 +334,9 @@ pub struct Blend {
 impl Backdrop {
     pub fn blend(&mut self, step: f32, id: &str, paper: Option<&Paper>, palette: Palette, darken: f32) -> Blend {
         let wants = (id.to_string(), palette);
-        if self.wanted.as_ref().is_some_and(|before| *before != wants) {
+        // a theme takes the paper along on its own way over
+        let dressing = self.worn.replace(theme()).is_some_and(|worn| worn != theme());
+        if self.wanted.as_ref().is_some_and(|before| if dressing { before.0 != wants.0 } else { *before != wants }) {
             // from what shows, which may be half way already
             self.from = self.last.take();
             self.along = 0.0;

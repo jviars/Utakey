@@ -25,6 +25,11 @@ pub fn play(down: Vec<KeyCode>, letters: String) {
     });
 }
 
+/// give the keyboard back to whoever sits at it
+pub fn let_go() {
+    SCRIPT.set(None);
+}
+
 fn scripted(ask: impl Fn(&Script) -> bool, real: impl Fn() -> bool) -> bool {
     SCRIPT.with_borrow(|script| script.as_ref().map(ask)).unwrap_or_else(real)
 }
@@ -44,6 +49,22 @@ pub fn released(key: KeyCode) -> bool {
 /// Cmd on a Mac, Ctrl elsewhere
 pub fn command() -> bool {
     down(KeyCode::LeftSuper) || down(KeyCode::RightSuper) || down(KeyCode::LeftControl)
+}
+
+/// a key by its name, or the letter on it
+pub fn called(name: &str) -> Option<KeyCode> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "space" => KeyCode::Space,
+        "escape" => KeyCode::Escape,
+        "enter" => KeyCode::Enter,
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "backspace" => KeyCode::Backspace,
+        "comma" => KeyCode::Comma,
+        "period" => KeyCode::Period,
+        letter if letter.len() == 1 => return of(letter.chars().next()?.to_ascii_uppercase()),
+        _ => return None,
+    })
 }
 
 /// the key a letter or a digit is on

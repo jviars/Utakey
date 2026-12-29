@@ -5,8 +5,9 @@ use macroquad::prelude::*;
 use crate::labels::{label_for, LabelKind};
 use crate::midi::Hand;
 use crate::render::gfx::{alpha, fade, rgb, wash, Shape};
-use crate::render::palette::{rich, Palette, INK, LIME, LIME_EDGE, SOFT};
+use crate::render::palette::{rich, Palette, JET, SOFT};
 use crate::render::words::{Fonts, Weight};
+use crate::render::theme::{theme, written_on};
 
 pub const LOWEST: u8 = 21; // A0
 pub const HIGHEST: u8 = 108; // C8
@@ -99,8 +100,8 @@ pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette
     let s = kh / 184.0;
     let between = rgb(0xD6D6DA);
     let light = |p: u8| lights[p as usize].filter(|l| l.on > 0.01);
-    let color = |l: &KeyLight| l.hand.map(|h| palette.sounding(h)).unwrap_or(LIME);
-    let edge = |c: Color| if c == LIME { LIME_EDGE } else { rich(c, 0.42, 1.0) };
+    let color = |l: &KeyLight| l.hand.map(|h| palette.sounding(h)).unwrap_or(theme().accent);
+    let edge = |c: Color| if c == theme().accent { theme().accent_edge } else { rich(c, 0.42, 1.0) };
 
     // paper white would glare under a dark picture
     let dark = !palette.is_light();
@@ -132,8 +133,9 @@ pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette
         let size = (12.5 * s).min(rect.w * 0.56);
         if let Some(name) = name.filter(|_| size >= 6.0) {
             let size = size * (rect.w * 0.9 / words.fonts.width(&name, size, Weight::Medium)).min(1.0);
+            let ink = lit.filter(|_| struck).map_or(JET, |l| written_on(color(&l)));
             let (weight, strength) = if struck { (Weight::Semi, 1.0) } else { (Weight::Regular, SOFT) };
-            words.fonts.centred(&name, rect.x + rect.w / 2.0, top + kh - 18.0 * s, size, weight, alpha(INK, strength));
+            words.fonts.centred(&name, rect.x + rect.w / 2.0, top + kh - 18.0 * s, size, weight, alpha(ink, strength));
         }
     }
 
@@ -147,7 +149,7 @@ pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette
     let tall = kh * BLACK_REACH;
     for p in (LOWEST..=HIGHEST).filter(|p| is_black(*p)) {
         let key = Shape::radii(Rect::new(layout.x[p as usize], top, layout.w[p as usize], tall), 0.0, (4.0 * s).min(layout.w[p as usize] * 0.25));
-        key.fill(INK);
+        key.fill(JET);
         if let Some(l) = light(p) {
             key.fill(fade(color(&l), l.on));
             key.outline((1.5 * s).max(1.0), fade(edge(color(&l)), l.on));
@@ -155,7 +157,7 @@ pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette
     }
 
     // the line the notes land on
-    draw_rectangle(left, top - 1.0, wide, 2.0, INK);
+    draw_rectangle(left, top - 1.0, wide, 2.0, JET);
 }
 
 #[cfg(test)]

@@ -10,13 +10,14 @@ use crate::chrome::{HEADER, ROW as TOP_ROW};
 use crate::menu::{choose_music, Deed, Item, Menu, Order};
 use crate::motion::towards;
 use crate::pane::{Pane, Tab};
-use crate::panels;
+use crate::panels::{self, Page};
 use crate::portrait::{draw_orb, Portrait};
 use crate::registry::PieceOffer;
 use crate::render::gfx::{alpha, clip_to, disc, fade, field, fill, mix, rgb, ring, shadow, smooth, wash, Shape};
-use crate::render::palette::{CHOSEN, IDLE, INK, LIME, LINE, PANEL, SIDE, SOFT};
+use crate::render::palette::{JET, LIME, SOFT};
 use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
+use crate::render::theme::theme;
 use crate::ui::{draw_icon, Face, Icon, Scroll, Ui};
 use crate::window;
 
@@ -35,8 +36,8 @@ const MARK: &[u8] = include_bytes!("../assets/branding/mark.png");
 
 #[derive(Default)]
 pub struct Landing {
-    /// the mark, and how many pixels tall it was made
-    mark: Option<(u32, Texture2D)>,
+    /// the mark, and how many pixels tall and in what ink it was made
+    mark: Option<((u32, [u8; 3]), Texture2D)>,
     search: String,
     page: Scroll,
     /// how wide the bar at the side is, 0 only its icons and 1 all of it
@@ -45,7 +46,7 @@ pub struct Landing {
 
 impl Landing {
     pub fn update_and_draw(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32, sh: f32) {
-        clear_background(WHITE);
+        clear_background(theme().page);
         // a narrow window has only room for the icons
         let roomy = sw >= 960.0;
         let wide = (roomy && app.settings.sidebar) as u8 as f32;
@@ -61,32 +62,32 @@ impl Landing {
         let top = self.page.begin(ui, below).round();
         let current = app.library.piece(&app.library.current_id).or(app.library.pieces.first()).cloned();
         let portrait = current.as_ref().and_then(|entry| app.portrait(&entry.id));
-        if let Some(entry) = &current {
-            card(app, ui, entry, portrait.as_deref(), Rect::new(x, top + 10.0, w, CARD_H));
-        }
-        let foot = self.pieces(app, ui, x, top + 10.0 + CARD_H + 18.0, w, below);
+        // an extension may have a page here instead of the pieces
+        let pages = app.panels.pages();
+        app.page = app.page.take().filter(|(by, id)| pages.iter().any(|p| (&p.by, &p.id) == (by, id)));
+        let foot = if let Some((by, id)) = &app.page.clone() {
+            panels::page(app, ui, (by, id), x, top + 14.0, w.min(720.0))
+        } else {
+            let mut y = top + 10.0;
+            if let Some(entry) = current.as_ref().filter(|_| app.shows("card")) {
+                card(app, ui, entry, portrait.as_deref(), Rect::new(x, y, w, CARD_H));
+                y += CARD_H + 18.0;
+            }
+            self.pieces(app, ui, x, y, w, below)
+        };
         self.page.end(ui, below, foot + 16.0);
         // the pieces go away beneath the row at the top
         let under = smooth(0.0, 12.0, below.y - top);
         if under > 0.0 {
-            draw_rectangle(side, HEADER - 1.0, sw - side, 1.0, fade(LINE, under));
+            draw_rectangle(side, HEADER - 1.0, sw - side, 1.0, fade(theme().line, under));
         }
 
-        self.side(app, pane, ui, side, open, lights, sh);
-        // the way to make the bar at the side wide or narrow stays where the
-        // mouse just was, as far as it can
-        let left = if roomy {
-            let (narrow, wide) = (if lights > 0.0 { lights + 26.0 } else { SIDE_NARROW + 24.0 }, SIDE_W - 28.0);
-            let at = narrow + (wide - narrow) * open;
-            if ui.icon(at.round(), TOP_ROW, Icon::Side) {
-                app.settings.sidebar ^= true;
-                app.unsaved = true;
-            }
-            (narrow + 28.0).max(x)
-        } else {
-            (lights + 14.0).max(x)
-        };
-        self.head(app, ui, current.as_ref(), portrait.as_deref(), left, x + w);
+        self.side(app, pane, ui, side, open, roomy, lights, sh, &pages);
+        let left = (lights + 14.0).max(x);
+        match pages.iter().find(|p| app.page.as_ref().is_some_and(|(by, id)| (by, id) == (&p.by, &p.id))) {
+            Some(Page { title, .. }) => _ = ui.text(&ui.fonts.fit(title, 24.0, Weight::Semi, x + w - left), left, TOP_ROW + 8.5, 24.0, Weight::Semi, 1.0),
+            None => self.head(app, ui, current.as_ref(), portrait.as_deref(), left, x + w),
+        }
     }
 
     /// The row at the top, which on a Mac is the title bar too: what the piece
@@ -96,7 +97,8 @@ impl Landing {
         let words = w > 640.0;
         let add_w = if words { ui.button_width(Some(Icon::Plus), "Add a piece") } else { 38.0 };
         let field_w = (w * 0.32).clamp(130.0, 240.0);
-        let field_x = end - add_w - 10.0 - field_w;
+        let search = app.shows("search");
+        let field_x = if search { end - add_w - 10.0 - field_w } else { end - add_w };
         if let Some(entry) = entry {
             let room = field_x - x - 58.0 - 20.0;
             draw_orb(portrait, x, TOP_ROW - 22.0, 44.0);
@@ -105,7 +107,11 @@ impl Landing {
             ui.text(&ui.fonts.fit(&entry.subtitle, 13.0, Weight::Regular, room), x + 58.0, TOP_ROW + 20.0, 13.0, Weight::Regular, SOFT);
         }
 
-        ui.text_field("search", Rect::new(field_x.round(), TOP_ROW - 19.0, field_w.round(), 38.0), &mut self.search, "Find a piece", Some(Icon::Search));
+        if search {
+            ui.text_field("search", Rect::new(field_x.round(), TOP_ROW - 19.0, field_w.round(), 38.0), &mut self.search, "Find a piece", Some(Icon::Search));
+        } else {
+            self.search.clear();
+        }
         let add = Rect::new(end - add_w, TOP_ROW - 19.0, add_w, 38.0);
         if ui.button(add, Some(Icon::Plus), if words { "Add a piece" } else { "" }, Face::Plain) {
             if let Some(path) = choose_music() {
@@ -123,7 +129,7 @@ impl Landing {
             let name_w = ui.fonts.width(name, 13.0, Weight::Regular);
             let sort = Rect::new(x + w - name_w - 32.0, y - 3.0, name_w + 32.0, 32.0);
             let hover = ui.hover(sort);
-            fill(sort.x, sort.y, sort.w, sort.h, 9.0, fade(PANEL, hover));
+            fill(sort.x, sort.y, sort.w, sort.h, 9.0, fade(theme().panel, hover));
             let strength = SOFT + (1.0 - SOFT) * hover;
             ui.text(name, sort.x + 9.0, y + 17.5, 13.0, Weight::Regular, strength);
             draw_icon(Icon::Sort, sort.x + sort.w - 13.0, y + 13.0, 14.0, ui.ink(strength));
@@ -179,14 +185,14 @@ impl Landing {
         let hover = ui.hover(row);
         let ground = if piece.id == app.library.current_id { 1.0 } else { hover };
         if ground > 0.0 {
-            Shape::new(row, 12.0).fill(fade(PANEL, ground));
+            Shape::new(row, 12.0).fill(fade(theme().panel, ground));
         }
         let cy = row.y + ROW / 2.0;
         draw_orb(portrait.as_deref(), x, cy - 15.0, 30.0);
         if hover > 0.0 {
             // the ball turns into the way to play it
-            disc(x + 15.0, cy, 15.0, fade(INK, hover));
-            draw_icon(Icon::Play, x + 15.0, cy, 12.0 * (0.6 + 0.4 * hover), fade(WHITE, hover));
+            disc(x + 15.0, cy, 15.0, fade(theme().ink, hover));
+            draw_icon(Icon::Play, x + 15.0, cy, 12.0 * (0.6 + 0.4 * hover), fade(theme().page, hover));
         }
 
         // columns give way from the least useful as the window narrows
@@ -225,41 +231,58 @@ impl Landing {
     // ---- the side ----
 
     #[allow(clippy::too_many_arguments)]
-    fn side(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, w: f32, open: f32, lights: f32, sh: f32) {
+    fn side(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, w: f32, open: f32, roomy: bool, lights: f32, sh: f32, pages: &[Page]) {
         // the coloured buttons of a Mac don't fit over the narrow one, which
         // then begins beneath them
         let (ceiling, name) = if lights > 0.0 { ((HEADER * (1.0 - open)).round(), HEADER + 14.0 + (16.0 * (1.0 - open)).round()) } else { (0.0, TOP_ROW) };
-        draw_rectangle(0.0, ceiling, w, sh, SIDE);
-        draw_rectangle(w - 1.0, ceiling, 1.0, sh, LINE);
+        draw_rectangle(0.0, ceiling, w, sh, theme().side);
+        draw_rectangle(w - 1.0, ceiling, 1.0, sh, theme().line);
         let words = smooth(0.55, 1.0, open);
         // in line with the icons beneath it
         self.mark(30.5 + (1.0 - open) * 1.5, name - 13.0);
         ui.text("Subarashi Player", 51.0, name + 5.5, 15.0, Weight::Semi, words);
         let mut y = name + 32.0;
+        // pushing the bar aside: at the end of the row with the name, and
+        // beneath the mark once there is no room beside it
+        if roomy {
+            let shut = 1.0 - open;
+            if ui.chevrons((w - 29.0 + (29.0 - SIDE_NARROW / 2.0) * shut).round(), (name + 38.0 * shut).round(), open * 2.0 - 1.0) {
+                app.settings.sidebar ^= true;
+                app.unsaved = true;
+            }
+            y += (36.0 * shut).round();
+        }
         let places = [(Icon::Home, "Home", None), (Icon::Tiles, "Extensions", Some(Tab::Extensions)), (Icon::Tune, "Settings", Some(Tab::Look))];
         for (icon, name, tab) in places {
             let line = Rect::new(12.0, y, w - 24.0, 36.0);
             y += 38.0;
-            let here = tab.is_none();
-            let hover = ui.hover(line);
-            if here || hover > 0.0 {
-                Shape::new(line, 9.0).fill(if here { CHOSEN } else { ui.ink(0.035 * hover) });
-            }
-            let strength = if here { 1.0 } else { 0.8 };
-            draw_icon(icon, line.x + 18.5 + (1.0 - open) * 1.5, line.y + 18.0, 18.0, ui.ink(strength));
-            if words > 0.0 {
-                ui.text(name, line.x + 37.0, line.y + 23.0, 14.0, if here { Weight::Semi } else { Weight::Medium }, strength * words);
-            }
-            if ui.clicked(line) {
-                if let Some(tab) = tab {
-                    pane.open(tab);
+            let here = tab.is_none() && app.page.is_none();
+            if place_line(ui, icon, name, line, here, open, words) {
+                match tab {
+                    Some(tab) => pane.open(tab),
+                    None => app.page = None,
                 }
+            }
+        }
+        for page in pages {
+            // the small ones and this week's practice come after them
+            if y + 38.0 > sh - 170.0 {
+                break;
+            }
+            let line = Rect::new(12.0, y, w - 24.0, 36.0);
+            y += 38.0;
+            let here = app.page.as_ref().is_some_and(|(by, id)| (by, id) == (&page.by, &page.id));
+            if place_line(ui, page.icon, &page.title, line, here, open, words) {
+                app.page = Some((page.by.clone(), page.id.clone()));
             }
         }
         if open == 1.0 && sh > y + 170.0 {
             let week_rect = Rect::new(12.0, sh - 154.0, w - 25.0, 140.0);
-            week(app, ui, week_rect);
-            panels::at_the_side(app, ui, week_rect.x, week_rect.w, week_rect.y - 10.0, y + 12.0);
+            let shown = app.shows("week");
+            if shown {
+                week(app, ui, week_rect);
+            }
+            panels::at_the_side(app, ui, week_rect.x, week_rect.w, if shown { week_rect.y - 10.0 } else { sh - 14.0 }, y + 12.0);
         }
     }
 
@@ -268,11 +291,21 @@ impl Landing {
     fn mark(&mut self, x: f32, y: f32) {
         const TALL: f32 = 26.0;
         let tall = (TALL * screen_dpi_scale()).round().max(1.0) as u32;
-        if self.mark.as_ref().is_none_or(|(made, _)| *made != tall) {
+        let ink = theme().ink;
+        let ink = [ink.r, ink.g, ink.b].map(|v| (v * 255.0).round() as u8);
+        if self.mark.as_ref().is_none_or(|(made, _)| *made != (tall, ink)) {
             let mark = ::image::load_from_memory(MARK).expect("the app's own mark").into_rgba8();
             let wide = (mark.width() * tall + mark.height() / 2) / mark.height();
-            let small = ::image::imageops::resize(&mark, wide, tall, ::image::imageops::FilterType::Lanczos3);
-            self.mark = Some((tall, Texture2D::from_rgba8(wide as u16, tall as u16, small.as_raw())));
+            let mut small = ::image::imageops::resize(&mark, wide, tall, ::image::imageops::FilterType::Lanczos3);
+            // what is black in it is in the ink of the page; the lime stays
+            for pixel in small.pixels_mut().filter(|_| theme().ink != JET) {
+                let [r, g, b, _] = pixel.0;
+                let colourful = (r.max(g).max(b) - r.min(g).min(b)) as f32 / 255.0;
+                for (part, ink) in pixel.0.iter_mut().zip(ink) {
+                    *part = (*part as f32 + ink as f32 * (1.0 - colourful) * (1.0 - *part as f32 / 255.0)).min(255.0) as u8;
+                }
+            }
+            self.mark = Some(((tall, ink), Texture2D::from_rgba8(wide as u16, tall as u16, small.as_raw())));
         }
         let Some((_, mark)) = &self.mark else { return };
         let w = TALL * mark.width() / mark.height();
@@ -281,12 +314,27 @@ impl Landing {
     }
 }
 
+/// one of the places in the bar at the side
+fn place_line(ui: &mut Ui, icon: Icon, name: &str, line: Rect, here: bool, open: f32, words: f32) -> bool {
+    let hover = ui.hover(line);
+    if here || hover > 0.0 {
+        Shape::new(line, 9.0).fill(if here { theme().chosen } else { ui.ink(0.035 * hover) });
+    }
+    let strength = if here { 1.0 } else { 0.8 };
+    draw_icon(icon, line.x + 18.5 + (1.0 - open) * 1.5, line.y + 18.0, 18.0, ui.ink(strength));
+    if words > 0.0 {
+        let weight = if here { Weight::Semi } else { Weight::Medium };
+        ui.text(&ui.fonts.fit(name, 14.0, weight, line.w - 45.0), line.x + 37.0, line.y + 23.0, 14.0, weight, strength * words);
+    }
+    ui.clicked(line)
+}
+
 /// a piece you could have
 fn offered(app: &mut App, ui: &mut Ui, offer: &PieceOffer, row: Rect, x: f32, w: f32) {
     let cy = row.y + ROW / 2.0;
     let hover = ui.hover(row);
     if hover > 0.0 {
-        Shape::new(row, 12.0).fill(fade(PANEL, hover));
+        Shape::new(row, 12.0).fill(fade(theme().panel, hover));
     }
     ring(x + 15.0, cy, 14.5, 1.0, ui.ink(0.2));
     draw_icon(Icon::Plus, x + 15.0, cy, 14.0, ui.ink(SOFT + (1.0 - SOFT) * hover));
@@ -323,7 +371,7 @@ fn listed(app: &App, wanted: &str) -> Vec<PieceEntry> {
 /// everything it takes to go on from there
 fn card(app: &mut App, ui: &mut Ui, entry: &PieceEntry, portrait: Option<&Portrait>, rect: Rect) {
     let (second, bar) = entry.resume();
-    Shape::new(rect, 22.0).fill(PANEL);
+    Shape::new(rect, 22.0).fill(theme().panel);
     let page = Rect::new(rect.x + 5.0, rect.y + 5.0, rect.w - 10.0, rect.h - STRIP_H - 10.0);
     match portrait {
         Some(portrait) => music(ui, portrait, bar, page),
@@ -335,7 +383,7 @@ fn card(app: &mut App, ui: &mut Ui, entry: &PieceEntry, portrait: Option<&Portra
 
     let strip = Rect::new(rect.x + 5.0, rect.y + rect.h - STRIP_H - 5.0, rect.w - 10.0, STRIP_H);
     shadow(Rect::new(strip.x, strip.y + 1.0, strip.w, strip.h), 17.0, 5.0, Color::new(0.0, 0.0, 0.0, 0.12));
-    Shape::new(strip, 17.0).fill(WHITE);
+    Shape::new(strip, 17.0).fill(theme().page);
     let cy = strip.y + STRIP_H / 2.0;
     let mut go = ui.play_button(strip.x + 40.0, cy, 24.0, false).then_some(None);
 
@@ -389,20 +437,24 @@ fn music(ui: &Ui, portrait: &Portrait, bar: usize, page: Rect) {
     glow(Rect::new(here.x - sp * 3.0, here.y + tall * 0.1, here.w.min(page.w * 0.4) + sp * 2.0, tall * 0.78));
     clip_to(page, || sheet.draw(&layout, None, (true, true), &ui.fonts));
     let fade_w = 170f32.min(page.w * 0.3);
-    let gone = alpha(PANEL, 0.0);
-    wash(Rect::new(page.x + page.w - fade_w, page.y, fade_w, page.h), [gone, PANEL, gone, PANEL]);
+    let gone = alpha(theme().panel, 0.0);
+    wash(Rect::new(page.x + page.w - fade_w, page.y, fade_w, page.h), [gone, theme().panel, gone, theme().panel]);
 }
 
-/// light from under the paper, lime going over into mint
+/// light from under the paper: lime going over into mint, or what a theme has for it
 fn glow(rect: Rect) {
     const SOFTNESS: f32 = 44.0;
+    let accent = theme().accent;
+    let (paler, palest) = if accent == LIME { (rgb(0xDCFF4F), rgb(0x8DF0B4)) } else { (mix(accent, WHITE, 0.25), mix(accent, WHITE, 0.45)) };
+    // the notes on it are light where the page is dark
+    let most = if theme().is_dark() { 0.42 } else { 0.95 };
     let around = Rect::new(rect.x - SOFTNESS, rect.y - SOFTNESS / 2.0, rect.w + SOFTNESS * 2.0, rect.h + SOFTNESS);
     field(around, 40, 24, |u, v| {
         let near = |along: f32, whole: f32, soft: f32| smooth(0.0, soft * 2.0, (along * whole).min(whole - along * whole));
         let strength = near(u, around.w, SOFTNESS) * near(v, around.h, SOFTNESS * 0.7);
         let across = (u * 0.9 + v * 0.42 - 0.1).clamp(0.0, 1.0);
-        let color = if across < 0.45 { mix(LIME, rgb(0xDCFF4F), across / 0.45) } else { mix(rgb(0xDCFF4F), rgb(0x8DF0B4), (across - 0.45) / 0.55) };
-        alpha(color, strength * 0.95)
+        let color = if across < 0.45 { mix(accent, paler, across / 0.45) } else { mix(paler, palest, (across - 0.45) / 0.55) };
+        alpha(color, strength * most)
     });
 }
 
@@ -410,8 +462,8 @@ fn glow(rect: Rect) {
 fn week(app: &App, ui: &mut Ui, rect: Rect) {
     let now = miniquad::date::now();
     let shape = Shape::new(rect, 14.0);
-    shape.fill(WHITE);
-    shape.outline(1.0, LINE);
+    shape.fill(theme().page);
+    shape.outline(1.0, theme().line);
     let days = app.library.week_minutes(now);
     let today = weekday(days_since_epoch(now)) as usize;
     let most = days.iter().copied().fold(20.0, f32::max);
@@ -430,7 +482,7 @@ fn week(app: &App, ui: &mut Ui, rect: Rect) {
         let some = day >= 0.5;
         let h = if some { (38.0 * day / most).max(5.0) } else { 3.0 };
         let faint = pointed.is_some_and(|p| p != i);
-        fill(x + i as f32 * step, foot - h, step - 5.0, h, 4.0, if !some { rgb(0xDCDCDF) } else if faint { IDLE } else { INK });
+        fill(x + i as f32 * step, foot - h, step - 5.0, h, 4.0, if !some { theme().edge } else if faint { theme().idle } else { theme().ink });
         let weight = if i == today { Weight::Medium } else { Weight::Regular };
         ui.centred(&NAMES[i][..1], x + i as f32 * step + (step - 5.0) / 2.0, foot + 13.5, 12.0, weight, if i == today { 1.0 } else { SOFT });
     }
@@ -439,15 +491,14 @@ fn week(app: &App, ui: &mut Ui, rect: Rect) {
 /// a dropped or chosen file
 pub fn add_file(app: &mut App, path: &std::path::Path) {
     if is_extension(path) {
-        return app.add_extension(path);
+        return app.or_say(|app| app.add_extension(path));
     }
-    match app.import_music(path) {
-        Ok(id) => {
-            let title = app.library.piece(&id).map(|p| p.title.clone()).unwrap_or_default();
-            app.say(format!("“{title}” is in your library"));
-        }
-        Err(why) => app.say(why),
-    }
+    app.or_say(|app| {
+        let id = app.import_music(path)?;
+        let title = app.library.piece(&id).map(|p| p.title.clone()).unwrap_or_default();
+        app.say(format!("“{title}” is in your library"));
+        Ok(())
+    });
 }
 
 /// how far into a piece you have got, in words and 0..1

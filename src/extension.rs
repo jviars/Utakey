@@ -20,8 +20,9 @@ use serde_json::{Map, Value};
 
 use crate::fields::Field;
 use crate::store;
-use crate::registry::{hex_color, ColorPair, ColorPairDef, HandColours, PieceOffer, PieceSource, Registry, SoundDef, SoundSource, WallpaperDef};
+use crate::registry::{hex_color, ColorPair, ColorPairDef, HandColours, PieceOffer, PieceSource, Registry, SoundDef, SoundSource, ThemeDef, WallpaperDef};
 use crate::render::palette::Palette;
+use crate::render::theme::Colours;
 use crate::spext::{is_spext, let_run, unpack};
 
 #[derive(Deserialize)]
@@ -31,6 +32,8 @@ struct Manifest {
     wallpapers: Vec<WallpaperEntry>,
     #[serde(default)]
     color_pairs: Vec<ColorPairEntry>,
+    #[serde(default)]
+    themes: Vec<ThemeEntry>,
     #[serde(default)]
     sounds: Vec<SoundEntry>,
     #[serde(default)]
@@ -58,6 +61,13 @@ struct ExtensionInfo {
     /// a small square picture
     #[serde(default)]
     icon: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ThemeEntry {
+    name: String,
+    #[serde(flatten)]
+    colours: Colours,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +123,12 @@ pub struct Action {
     /// the menu of the player
     #[serde(default)]
     pub about: String,
+    /// a small button for it in the top row of the player
+    #[serde(default)]
+    pub bar: bool,
+    /// on that button; see `Icon::called`
+    #[serde(default)]
+    pub icon: String,
     /// a letter that does it, together with Shift and Command, or Control
     #[serde(default)]
     pub shortcut: String,
@@ -155,10 +171,13 @@ pub enum Capability {
     Panel,
     Mark,
     Sound,
+    Everything,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 12] = [
+    /// as they are listed for you, the one that covers the most first
+    pub const ALL: [Capability; 13] = [
+        Capability::Everything,
         Capability::Events,
         Capability::Notes,
         Capability::Control,
@@ -188,7 +207,14 @@ impl Capability {
             Capability::Panel => "panel.show",
             Capability::Mark => "music.mark",
             Capability::Sound => "sound.play",
+            Capability::Everything => "app.control",
         }
+    }
+
+    /// Was it there before the app began to write down what you agreed to? An
+    /// extension that was on by then was asked about all of those.
+    fn was_there_before(self) -> bool {
+        !matches!(self, Capability::Everything)
     }
 
     /// what it means for you
@@ -200,12 +226,13 @@ impl Capability {
             Capability::ReadLibrary => "See your pieces and practice history",
             Capability::ReadScore => "Read the notes of your pieces",
             Capability::AddPieces => "Add pieces to your library",
-            Capability::Look => "Change the wallpaper and the rest of the look",
+            Capability::Look => "Change how the app looks and hide parts of it",
             Capability::Film => "Film your pieces, picture and sound",
             Capability::Keys => "Hear which keys you play",
-            Capability::Panel => "Show a panel of its own in the window",
-            Capability::Mark => "Write on the music and light up keys",
+            Capability::Panel => "Show a panel or a page of its own",
+            Capability::Mark => "Write and draw on the music and light up keys",
             Capability::Sound => "Play notes of its own",
+            Capability::Everything => "Use everything in the app that you can use",
         }
     }
 }
@@ -217,6 +244,26 @@ pub struct Program {
     pub capabilities: Vec<Capability>,
     /// it says that it uses the internet
     pub online: bool,
+}
+
+/// how using the internet is called in a manifest
+const NETWORK: &str = "network";
+
+impl Program {
+    /// everything you agree to by turning it on
+    pub fn wants(&self) -> Vec<String> {
+        let network = self.online.then_some(NETWORK);
+        self.capabilities.iter().map(|c| c.key()).chain(network).map(String::from).collect()
+    }
+
+    /// Does it want more than what you agreed to, now that it has been
+    /// updated? `None` is from before that was written down.
+    pub fn wants_more(&self, agreed: Option<&Vec<String>>) -> bool {
+        match agreed {
+            Some(agreed) => self.wants().iter().any(|want| !agreed.contains(want)),
+            None => self.capabilities.iter().any(|c| !c.was_there_before()),
+        }
+    }
 }
 
 /// where an extension was found
@@ -480,7 +527,16 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
     }
 
     // ---- what it brings ----
-    let (mut wallpapers, mut pairs, mut sounds, mut pieces) = (0, 0, 0, 0);
+    let (mut themes, mut wallpapers, mut pairs, mut sounds, mut pieces) = (0, 0, 0, 0, 0);
+    for t in manifest.themes {
+        match t.colours.theme() {
+            Ok(theme) => {
+                registry.add_theme(ThemeDef { id: content_id(&out.id, &t.name), name: t.name, theme, origin: out.id.clone() });
+                themes += 1;
+            }
+            Err(why) => out.problems.push(format!("the theme “{}”: {why}", t.name)),
+        }
+    }
     for w in manifest.wallpapers {
         match read_wallpaper(folder, &out.id, &w) {
             Ok(def) => {
@@ -523,7 +579,7 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
         }
     }
     let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
-    let brings: Vec<String> = [count(wallpapers, "wallpaper"), count(pairs, "colour pair"), count(sounds, "piano sound"), count(pieces, "piece")].into_iter().flatten().collect();
+    let brings: Vec<String> = [count(themes, "theme"), count(wallpapers, "wallpaper"), count(pairs, "colour pair"), count(sounds, "piano sound"), count(pieces, "piece")].into_iter().flatten().collect();
     out.brings = brings.join(", ");
 
     match info.kind.as_str() {
@@ -540,13 +596,13 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
                     Ok(entry) if !can_run(&entry) => out.problems.push(format!("“{}” isn't marked as a program that may run", i.entry)),
                     Ok(entry) => {
                         let capabilities = Capability::ALL.into_iter().filter(|c| i.capabilities.iter().any(|k| k == c.key())).collect();
-                        out.program = Some(Program { entry, capabilities, online: i.capabilities.iter().any(|k| k == "network") });
+                        out.program = Some(Program { entry, capabilities, online: i.capabilities.iter().any(|k| k == NETWORK) });
                     }
                     Err(why) => out.problems.push(why),
                 }
                 for key in i.capabilities {
                     // using the network needs nothing from the player
-                    if key != "network" && !Capability::ALL.iter().any(|c| c.key() == key) {
+                    if key != NETWORK && !Capability::ALL.iter().any(|c| c.key() == key) {
                         out.problems.push(format!("it asks for “{key}”, which this version doesn't offer"));
                     }
                 }
@@ -736,10 +792,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_brings_themes_that_can_be_read() {
+        let folder = Folder::new("themes");
+        folder.write("extension.toml", "[extension]\nid='x'\nname='X'\nkind='pack'\n[[themes]]\nname='Night'\npage='#101014'\n[[themes]]\nname='Fog'\npage='#808080'\nink='#909090'");
+        let (extension, registry) = load(&folder);
+        let brought: Vec<_> = registry.themes.iter().filter(|t| t.origin == "x").collect();
+        assert!(brought.len() == 1 && brought[0].name == "Night" && brought[0].theme.is_dark());
+        assert_eq!(extension.brings, "1 theme");
+        assert!(extension.problems.len() == 1 && extension.problems[0].contains("Fog"), "{:?}", extension.problems);
+    }
+
+    #[test]
     fn the_example_pack_loads() {
         let mut registry = Registry::with_builtins();
         let pack = load_one(Path::new("examples/twilight-pack"), &mut registry);
-        assert_eq!((pack.brings.as_str(), pack.problems.len()), ("1 wallpaper, 2 colour pairs", 0));
+        assert_eq!((pack.brings.as_str(), pack.problems.len()), ("1 theme, 1 wallpaper, 2 colour pairs", 0));
         assert!(registry.wallpaper("ext.twilight-pack.twilight-lake").is_some());
     }
 

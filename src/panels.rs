@@ -17,11 +17,13 @@ use crate::fields::{self, Field};
 use crate::input::InputNote;
 use crate::motion::settle;
 use crate::render::falling::FallField;
-use crate::render::gfx::{alpha, fade, fill, mix, rgb, Shape};
-use crate::render::palette::{EDGE, IDLE, INK, LIME, LIME_EDGE, LINE, PANEL, SOFT};
+use crate::registry::hex_color;
+use crate::render::gfx::{alpha, clip_to, disc, fade, fill, mix, rgb, stroke, Shape};
+use crate::render::palette::{JET, SOFT};
 use crate::render::piano::{is_black, PianoLayout, HIGHEST, LOWEST};
 use crate::render::wallpaper::open_picture;
-use crate::render::words::Weight;
+use crate::render::theme::{theme, Theme};
+use crate::render::words::{Fonts, Weight};
 use crate::ui::{Face, Icon, Scroll, Ui};
 
 /// under Settings, the results, menus and cards
@@ -53,6 +55,8 @@ pub enum Place {
     Everywhere,
     /// a small one at the side of Home, above this week's practice
     Side,
+    /// a page of its own, with a line in the bar at the side of Home
+    Page,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -64,6 +68,9 @@ pub struct Panel {
     pub title: String,
     #[serde(default)]
     pub place: Place,
+    /// beside its line in the bar at the side of Home; see `Icon::called`
+    #[serde(default)]
+    pub icon: String,
     pub blocks: Vec<Block>,
 }
 
@@ -179,6 +186,14 @@ pub struct Placed {
     detail: String,
 }
 
+/// a page of an extension's, as the bar at the side lists it
+pub struct Page {
+    pub by: String,
+    pub id: String,
+    pub title: String,
+    pub icon: Icon,
+}
+
 /// a panel in the window
 struct Open {
     by: String,
@@ -204,9 +219,133 @@ pub struct Panels {
     along: BTreeMap<String, Vec<Placed>>,
     /// keys, and until when
     lit: BTreeMap<String, (Vec<u8>, Option<f64>)>,
+    /// shapes over the falling notes
+    drawn: BTreeMap<String, Vec<Drawn>>,
+    /// what they dress the app in; the last one has its way
+    themes: Vec<(String, Theme)>,
+    /// parts of the app they put away
+    hidden: BTreeMap<String, Vec<&'static str>>,
     /// the key of a panel that the mouse holds down
     key: Option<u8>,
 }
+
+/// A place over the falling notes: a moment of the piece and a pitch, which
+/// come down with the notes, or a part of the way across and down the space
+/// they fall through, which stand still. Pitches may lie between two keys.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    #[serde(default)]
+    pub at: Option<f32>,
+    #[serde(default)]
+    pub pitch: Option<f32>,
+    #[serde(default)]
+    pub x: Option<f32>,
+    #[serde(default)]
+    pub y: Option<f32>,
+}
+
+/// a shape an extension draws over the falling notes
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "shape", rename_all = "snake_case")]
+pub enum Drawn {
+    Box {
+        from: Spot,
+        to: Spot,
+        #[serde(default)]
+        colour: Option<String>,
+        /// 0..1
+        #[serde(default = "whole")]
+        strength: f32,
+        /// only its edge, this many points wide
+        #[serde(default)]
+        edge: Option<f32>,
+        /// how round its corners are
+        #[serde(default)]
+        round: f32,
+    },
+    Line {
+        from: Spot,
+        to: Spot,
+        #[serde(default)]
+        colour: Option<String>,
+        #[serde(default = "whole")]
+        strength: f32,
+        #[serde(default = "two")]
+        width: f32,
+    },
+    Dot {
+        at: Spot,
+        #[serde(default = "six")]
+        size: f32,
+        #[serde(default)]
+        colour: Option<String>,
+        #[serde(default = "whole")]
+        strength: f32,
+    },
+    /// centred on its place
+    Text {
+        at: Spot,
+        text: String,
+        #[serde(default = "sixteen")]
+        size: f32,
+        #[serde(default)]
+        colour: Option<String>,
+        #[serde(default = "whole")]
+        strength: f32,
+    },
+}
+
+fn whole() -> f32 {
+    1.0
+}
+
+fn two() -> f32 {
+    2.0
+}
+
+fn six() -> f32 {
+    6.0
+}
+
+fn sixteen() -> f32 {
+    16.0
+}
+
+/// more shapes than anyone could follow
+const MOST_SHAPES: usize = 1000;
+
+impl Drawn {
+    /// what is wrong with it?
+    fn problem(&self) -> Option<String> {
+        let (colour, spots) = match self {
+            Drawn::Box { from, to, colour, .. } | Drawn::Line { from, to, colour, .. } => (colour, vec![from, to]),
+            Drawn::Dot { at, colour, .. } | Drawn::Text { at, colour, .. } => (colour, vec![at]),
+        };
+        if spots.iter().any(|s| (s.at.is_none() && s.y.is_none()) || (s.pitch.is_none() && s.x.is_none())) {
+            return Some("a place needs “pitch” or “x”, and “at” or “y”".into());
+        }
+        colour.as_ref().filter(|c| hex_color(c).is_none()).map(|c| format!("“{c}” isn't a colour like #ff9c7d"))
+    }
+
+    fn draw(&self, fonts: &Fonts, place: impl Fn(&Spot) -> Vec2, line: Color) {
+        let ink = |colour: &Option<String>, strength: f32| alpha(colour.as_deref().and_then(hex_color).unwrap_or(line), strength.clamp(0.0, 1.0));
+        match self {
+            Drawn::Box { from, to, colour, strength, edge, round } => {
+                let (a, b) = (place(from), place(to));
+                let rect = Rect::new(a.x.min(b.x), a.y.min(b.y), (a.x - b.x).abs().max(1.0), (a.y - b.y).abs().max(1.0));
+                let shape = Shape::new(rect, round.clamp(0.0, rect.w.min(rect.h) / 2.0));
+                match edge {
+                    Some(edge) => shape.outline(edge.clamp(0.5, 20.0), ink(colour, *strength)),
+                    None => shape.fill(ink(colour, *strength)),
+                }
+            }
+            Drawn::Line { from, to, colour, strength, width } => stroke(&[place(from), place(to)], false, width.clamp(0.5, 40.0), ink(colour, *strength)),
+            Drawn::Dot { at, size, colour, strength } => disc(place(at).x, place(at).y, size.clamp(0.5, 400.0), ink(colour, *strength)),
+            Drawn::Text { at, text, size, colour, strength } => fonts.centred(&short(text, 120), place(at).x, place(at).y, size.clamp(8.0, 200.0), Weight::Semi, ink(colour, *strength)),
+        }
+    }
+}
+
 
 fn short(text: &str, most: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(most).collect()
@@ -256,6 +395,9 @@ impl Panels {
         self.open.retain(|o| o.by != by);
         self.labels.remove(by);
         self.lit.remove(by);
+        self.drawn.remove(by);
+        self.hidden.remove(by);
+        self.dress(by, None);
         self.written().into_iter().for_each(|all| drop(all.remove(by)));
     }
 
@@ -263,8 +405,60 @@ impl Panels {
         [&mut self.beside, &mut self.over, &mut self.along]
     }
 
+    /// shapes over the falling notes, in place of the ones from before
+    pub fn draw(&mut self, by: &str, shapes: Vec<Drawn>) -> Result<(), String> {
+        if shapes.len() > MOST_SHAPES {
+            return Err(format!("no more than {MOST_SHAPES} shapes at a time"));
+        }
+        if let Some(problem) = shapes.iter().find_map(Drawn::problem) {
+            return Err(problem);
+        }
+        self.drawn.insert(by.into(), shapes);
+        Ok(())
+    }
+
+    pub fn dress(&mut self, by: &str, theme: Option<Theme>) {
+        self.themes.retain(|(who, _)| who != by);
+        self.themes.extend(theme.map(|theme| (by.into(), theme)));
+    }
+
+    pub fn theme(&self) -> Option<Theme> {
+        self.themes.last().map(|(_, theme)| *theme)
+    }
+
+    /// you chose something yourself
+    pub fn undress(&mut self) {
+        self.themes.clear();
+    }
+
+    pub fn reveal(&mut self, part: &str) {
+        self.hidden.values_mut().for_each(|parts| parts.retain(|p| *p != part));
+    }
+
+    /// whose theme the app wears, and who keeps parts of it away
+    pub fn changed_by(&self) -> (Option<&str>, Vec<&str>) {
+        let hiding = self.hidden.iter().filter(|(_, parts)| !parts.is_empty()).map(|(by, _)| by.as_str());
+        (self.themes.last().map(|(by, _)| by.as_str()), hiding.collect())
+    }
+
+    pub fn hide(&mut self, by: &str, parts: Vec<&'static str>) {
+        self.hidden.insert(by.into(), parts);
+    }
+
+    pub fn hides(&self, part: &str) -> bool {
+        self.hidden.values().flatten().any(|h| *h == part)
+    }
+
+    /// the pages extensions have beside Home
+    pub fn pages(&self) -> Vec<Page> {
+        let title = |o: &Open| if o.panel.title.is_empty() { o.name.clone() } else { o.panel.title.clone() };
+        let page = |o: &Open| Page { by: o.by.clone(), id: o.panel.panel.clone(), title: title(o), icon: Icon::called(&o.panel.icon).unwrap_or(Icon::Tiles) };
+        self.open.iter().filter(|o| o.panel.place == Place::Page).map(page).collect()
+    }
+
     /// what was written on the last piece means nothing on the next
     pub fn forget_music(&mut self) {
+        self.drawn.clear();
         self.labels.clear();
         self.lit.clear();
         self.written().into_iter().for_each(BTreeMap::clear);
@@ -363,7 +557,7 @@ impl Open {
             Place::Player => screen == Screen::Player,
             Place::Home => screen == Screen::Library,
             Place::Everywhere => true,
-            Place::Side => false,
+            Place::Side | Place::Page => false,
         }
     }
 }
@@ -391,8 +585,8 @@ pub fn update_and_draw(app: &mut App, ui: &mut Ui, area: Rect) {
         let rect = Rect { y: rect.y + ((1.0 - there) * 10.0).round(), ..rect };
         ui.sheet_shadow(rect, 16.0);
         let shape = Shape::new(rect, 16.0);
-        shape.fill(ui.tone(WHITE));
-        shape.outline(1.0, ui.tone(EDGE));
+        shape.fill(ui.tone(theme().page));
+        shape.outline(1.0, ui.tone(theme().edge));
 
         let title = if open.panel.title.is_empty() { open.name.clone() } else { open.panel.title.clone() };
         let (x, inner) = (rect.x + PAD, rect.w - PAD * 2.0);
@@ -440,6 +634,17 @@ pub fn update_and_draw(app: &mut App, ui: &mut Ui, area: Rect) {
     }
 }
 
+/// a page of an extension's own; gives where it ends
+pub fn page(app: &mut App, ui: &mut Ui, (by, id): (&str, &str), x: f32, y: f32, w: f32) -> f32 {
+    let mut news = News::new();
+    let Some(open) = app.panels.open.iter_mut().find(|o| o.by == by && o.panel.panel == id) else { return y };
+    let foot = blocks(ui, &mut open.panel.blocks, (by, id), (x, w), y, &mut app.panels.key, &app.input, &mut news);
+    for (by, event) in news {
+        app.host.tell(&by, event);
+    }
+    foot
+}
+
 /// The small ones at the side of Home, their feet at `foot`. Gives where the
 /// highest begins.
 pub fn at_the_side(app: &mut App, ui: &mut Ui, x: f32, w: f32, foot: f32, ceiling: f32) -> f32 {
@@ -452,8 +657,8 @@ pub fn at_the_side(app: &mut App, ui: &mut Ui, x: f32, w: f32, foot: f32, ceilin
         }
         let rect = Rect::new(x, (foot - h - 34.0).round(), w, h + 34.0);
         let shape = Shape::new(rect, 14.0);
-        shape.fill(WHITE);
-        shape.outline(1.0, LINE);
+        shape.fill(theme().page);
+        shape.outline(1.0, theme().line);
         let title = if open.panel.title.is_empty() { &open.name } else { &open.panel.title };
         ui.text(&ui.fonts.fit(title, 13.0, Weight::Regular, w - 28.0), x + 14.0, rect.y + 28.0, 13.0, Weight::Regular, SOFT);
         let (by, id) = (open.by.clone(), open.panel.panel.clone());
@@ -490,7 +695,7 @@ fn blocks(ui: &mut Ui, blocks: &mut [Block], (by, panel): (&str, &str), (x, w): 
             }
             Block::Progress { value, label } => {
                 let along = value.clamp(0.0, 1.0);
-                fill(x, y + 4.0, w, 6.0, 3.0, ui.tone(EDGE));
+                fill(x, y + 4.0, w, 6.0, 3.0, ui.tone(theme().edge));
                 if along > 0.0 {
                     fill(x, y + 4.0, (w * along).max(6.0), 6.0, 3.0, ui.ink(1.0));
                 }
@@ -515,7 +720,8 @@ fn blocks(ui: &mut Ui, blocks: &mut [Block], (by, panel): (&str, &str), (x, w): 
                 // all the same width, as many beside each other as their words allow
                 let widest = buttons.iter().map(|b| ui.button_width(None, &b.label)).fold(1.0, f32::max);
                 let columns = (((w + 8.0) / (widest + 8.0)) as usize).clamp(1, 4).min(buttons.len().max(1));
-                let each = (w - 8.0 * (columns - 1) as f32) / columns as f32;
+                // on a page of its own there is more room than a button needs
+                let each = ((w - 8.0 * (columns - 1) as f32) / columns as f32).min(widest.max(WIDE - PAD * 2.0));
                 for (i, button) in buttons.iter().enumerate() {
                     let rect = Rect::new(x + (i % columns) as f32 * (each + 8.0), y + (i / columns) as f32 * 44.0, each, 36.0);
                     if ui.button(rect, None, &button.label, if button.primary { Face::Primary } else { Face::Plain }) {
@@ -548,7 +754,7 @@ fn blocks(ui: &mut Ui, blocks: &mut [Block], (by, panel): (&str, &str), (x, w): 
                 y += 106.0;
             }
             Block::Line => {
-                draw_rectangle(x, (y + 4.0).round(), w, 1.0, ui.tone(LINE));
+                draw_rectangle(x, (y + 4.0).round(), w, 1.0, ui.tone(theme().line));
                 y += 16.0;
             }
         }
@@ -563,10 +769,10 @@ fn bars(ui: &Ui, values: &[f32], labels: &[String], goal: Option<f32>, (x, w): (
     let foot = y + TALL + 2.0;
     for (i, value) in values.iter().enumerate() {
         let h = (value.max(0.0) / most * TALL).max(3.0);
-        fill(x + i as f32 * step, foot - h, step - 4.0, h, 3.0, ui.tone(if *value > 0.0 { INK } else { rgb(0xDCDCDF) }));
+        fill(x + i as f32 * step, foot - h, step - 4.0, h, 3.0, ui.tone(if *value > 0.0 { theme().ink } else { theme().edge }));
     }
     if let Some(goal) = goal.filter(|g| *g > 0.0) {
-        draw_rectangle(x, (foot - goal / most * TALL).round(), w, 1.0, ui.tone(IDLE));
+        draw_rectangle(x, (foot - goal / most * TALL).round(), w, 1.0, ui.tone(theme().idle));
     }
     if labels.is_empty() {
         return foot;
@@ -591,13 +797,13 @@ fn keys(ui: &mut Ui, rect: Rect, (from, to): (u8, u8), lit: &[u8], wrong: &[u8],
     let down = if ui.pressed(rect) || held.is_some() && ui.down { over } else { None };
 
     let colour = |p: u8| {
-        if wrong.contains(&p) { Some(WRONG) } else if lit.contains(&p) || down == Some(p) { Some(LIME) } else { None }
+        if wrong.contains(&p) { Some(WRONG) } else if lit.contains(&p) || down == Some(p) { Some(theme().accent) } else { None }
     };
     for p in (from..=to).filter(|p| !is_black(*p)) {
         let r = place(p);
         let key = Shape::radii(Rect::new(r.x + 0.5, r.y, r.w - 1.0, r.h), 3.0, 5.0);
-        key.fill(ui.tone(colour(p).unwrap_or(if ui.hovering(r) && over == Some(p) { PANEL } else { WHITE })));
-        key.outline(1.0, ui.tone(if colour(p) == Some(LIME) { LIME_EDGE } else { IDLE }));
+        key.fill(ui.tone(colour(p).unwrap_or(if ui.hovering(r) && over == Some(p) { mix(WHITE, JET, 0.05) } else { WHITE })));
+        key.outline(1.0, ui.tone(if colour(p) == Some(theme().accent) { theme().accent_edge } else { theme().idle }));
         if names && white_w > 14.0 {
             let name = crate::labels::label_for(crate::labels::LabelKind::English, p, 0, None).unwrap_or_default();
             ui.centred(&name, r.x + r.w / 2.0, r.y + r.h - 14.0, 12.0, Weight::Regular, SOFT);
@@ -605,7 +811,7 @@ fn keys(ui: &mut Ui, rect: Rect, (from, to): (u8, u8), lit: &[u8], wrong: &[u8],
     }
     for p in (from..=to).filter(|p| is_black(*p)) {
         let key = Shape::radii(place(p), 0.0, 3.0);
-        key.fill(ui.tone(colour(p).unwrap_or(INK)));
+        key.fill(ui.tone(colour(p).unwrap_or(JET)));
         if colour(p).is_some() {
             key.outline(1.0, ui.ink(0.5));
         }
@@ -618,6 +824,23 @@ fn keys(ui: &mut Ui, rect: Rect, (from, to): (u8, u8), lit: &[u8], wrong: &[u8],
 pub fn on_the_music(app: &App, ui: &Ui, piano: &PianoLayout, field: &FallField, t: f32, music: f32) {
     let palette = app.palette();
     let left = 16.0;
+    let place = |spot: &Spot| {
+        // a pitch between two keys lies between their middles
+        let x = |pitch: f32| {
+            let pitch = pitch.clamp(LOWEST as f32, HIGHEST as f32);
+            let middle = |p: usize| piano.x[p] + piano.w[p] / 2.0;
+            let (below, part) = (pitch.floor() as usize, pitch.fract());
+            if part == 0.0 { middle(below) } else { middle(below) * (1.0 - part) + middle(below + 1) * part }
+        };
+        let y = |at: f32| (piano.top - (at - t) * field.speed).clamp(field.ceiling - 4000.0, piano.top + 4000.0);
+        let still = |y: f32| field.ceiling + (piano.top - field.ceiling) * y;
+        vec2(spot.pitch.map_or(music * spot.x.unwrap_or(0.0), x), spot.at.map_or(still(spot.y.unwrap_or(0.0)), y))
+    };
+    if app.panels.drawn.values().any(|shapes| !shapes.is_empty()) {
+        clip_to(Rect::new(0.0, field.ceiling, music, piano.top - field.ceiling), || {
+            app.panels.drawn.values().flatten().for_each(|shape| shape.draw(&ui.fonts, place, palette.line()));
+        });
+    }
     let ground = alpha(mix(palette.ground, if palette.is_light() { WHITE } else { BLACK }, 0.15), 0.82);
     for placed in app.panels.beside.values().flatten() {
         let y = piano.top - (placed.at - t) * field.speed;
@@ -637,10 +860,10 @@ pub fn on_the_music(app: &App, ui: &Ui, piano: &PianoLayout, field: &FallField, 
         let h = if detail.is_empty() { 46.0 } else { 64.0 };
         let x = ((music - wide) / 2.0).round();
         ui.sheet_shadow(Rect::new(x, y, wide, h), 14.0);
-        fill(x, y, wide, h, 14.0, WHITE);
-        ui.fonts.centred(text, music / 2.0, y + 23.0, 26.0, Weight::Semi, INK);
+        fill(x, y, wide, h, 14.0, theme().page);
+        ui.fonts.centred(text, music / 2.0, y + 23.0, 26.0, Weight::Semi, theme().ink);
         if !detail.is_empty() {
-            ui.fonts.centred(detail, music / 2.0, y + 48.0, 13.0, Weight::Regular, alpha(INK, SOFT));
+            ui.fonts.centred(detail, music / 2.0, y + 48.0, 13.0, Weight::Regular, alpha(theme().ink, SOFT));
         }
         y += h + 10.0;
     }
@@ -675,7 +898,7 @@ pub fn draw_badge(ui: &Ui, picture: Option<&Texture2D>, name: &str, rect: Rect) 
     match picture {
         Some(picture) => shape.picture(picture, Rect::new(0.0, 0.0, 1.0, 1.0), ui.tone(WHITE)),
         None => {
-            shape.fill(ui.tone(PANEL));
+            shape.fill(ui.tone(theme().panel));
             let letter = name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().to_string();
             ui.centred(&letter, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.w * 0.44, Weight::Semi, 0.75);
         }
@@ -705,6 +928,34 @@ mod tests {
         assert_eq!(panels.open.len(), 2);
         panels.forget("a");
         assert!(panels.open.is_empty());
+    }
+
+    #[test]
+    fn what_an_extension_changed_goes_with_it() {
+        let mut panels = Panels::default();
+        let shapes = |text: &str| serde_json::from_str::<Vec<Drawn>>(text).unwrap();
+        panels.draw("a", shapes(r#"[{"shape":"dot","at":{"at":2,"pitch":60.5}},{"shape":"text","at":{"x":0.5,"at":3},"text":"Hi"}]"#)).unwrap();
+        panels.show("a", "A", panel(r#"{"place":"page","icon":"chart","title":"Mine","blocks":[]}"#)).unwrap();
+        panels.hide("a", vec!["week", "card"]);
+        panels.hide("b", vec!["week"]);
+        let dark = Theme { ink: WHITE, ..Theme::LIGHT };
+        panels.dress("a", Some(dark));
+        assert!(panels.theme() == Some(dark) && panels.hides("card") && panels.pages()[0].title == "Mine");
+        // a page is a place of its own, not a panel over Home
+        assert!(!panels.any(Screen::Library) && !panels.any(Screen::Player));
+        panels.forget("a");
+        assert!(panels.theme().is_none() && panels.drawn.is_empty() && panels.pages().is_empty());
+        assert!(panels.hides("week") && !panels.hides("card"), "the other one still hides its own");
+    }
+
+    #[test]
+    fn shapes_that_make_no_sense_are_refused() {
+        let mut panels = Panels::default();
+        let mut refused = |text: &str| panels.draw("a", serde_json::from_str(text).unwrap()).unwrap_err();
+        assert!(refused(r#"[{"shape":"dot","at":{"pitch":60}}]"#).contains("“at” or “y”"));
+        assert!(refused(r#"[{"shape":"line","from":{"x":0,"y":0},"to":{"y":1}}]"#).contains("“pitch” or “x”"));
+        assert!(refused(r#"[{"shape":"dot","at":{"x":0,"y":0},"colour":"red"}]"#).contains("red"));
+        assert!(panels.drawn.is_empty(), "nothing of it is kept");
     }
 
     #[test]

@@ -10,8 +10,9 @@ use crate::extension::{Action, Extension, Source};
 use crate::fields;
 use crate::panels::draw_badge;
 use crate::render::gfx::{disc, fade, Shape};
-use crate::render::palette::{PANEL, SOFT};
+use crate::render::palette::SOFT;
 use crate::render::words::Weight;
+use crate::render::theme::theme;
 use crate::ui::{draw_icon, Face, Icon};
 
 /// lines of what a program said that are shown
@@ -86,7 +87,7 @@ fn row(app: &mut App, page: &mut Page, extension: &Extension) -> bool {
     let row = Rect::new(x - 10.0, y, w + 20.0, TALL - 2.0);
     let hover = ui.hover(row);
     if hover > 0.0 {
-        Shape::new(row, 12.0).fill(fade(PANEL, hover));
+        Shape::new(row, 12.0).fill(fade(theme().panel, hover));
     }
     draw_badge(ui, app.badges.of(extension).as_ref(), &extension.name, Rect::new(x, y + 12.0, 40.0, 40.0));
     let left = x + 54.0;
@@ -118,7 +119,7 @@ fn flip(app: &mut App, extension: &Extension, on: bool) {
 
 pub fn add(app: &mut App) {
     if let Some(file) = rfd::FileDialog::new().add_filter("Extensions", &["spext"]).pick_file() {
-        app.add_extension(&file);
+        app.or_say(|app| app.add_extension(&file));
     }
 }
 
@@ -310,8 +311,19 @@ fn pack(app: &mut App, extension: &Extension) {
 
 /// open a folder in the Finder, or what this computer has instead
 pub fn show(app: &mut App, folder: &std::path::Path) {
-    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
-    if std::process::Command::new(opener).arg(folder).spawn().is_err() {
+    if !open_outside(folder.as_os_str()) {
         app.say(format!("It is in {}", folder.display()));
     }
+}
+
+/// open a page in the browser
+pub fn visit(app: &mut App, page: &str) {
+    if !open_outside(page.as_ref()) {
+        app.say(format!("It is at {page}"));
+    }
+}
+
+fn open_outside(what: &std::ffi::OsStr) -> bool {
+    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(what).spawn().is_ok()
 }

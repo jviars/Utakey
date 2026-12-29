@@ -100,6 +100,21 @@ pub enum Request {
         #[serde(default)]
         seconds: Option<f32>,
     },
+    /// shapes over the falling notes of the open piece; these replace the ones
+    /// from before
+    Draw { shapes: Vec<crate::panels::Drawn> },
+    /// Dress the whole app in these colours, or in what you chose again if
+    /// there are none. They go with the extension, unless `keep` makes them
+    /// yours, for which it has to be one that may do everything.
+    SetTheme {
+        #[serde(default)]
+        theme: Option<crate::render::theme::Colours>,
+        #[serde(default)]
+        keep: bool,
+    },
+    /// put parts of the app away for as long as the extension is on. These
+    /// replace the ones from before; none brings all of them back
+    Hide { parts: Vec<String> },
     /// sound notes on the piano, whatever else plays
     PlayNotes { notes: Vec<Tone> },
     StopNotes,
@@ -109,14 +124,88 @@ pub enum Request {
     Load { key: String },
     /// change settings of its own
     Set(Map<String, Value>),
+    // ---- everything you can do yourself; `app/everything.rs` does these ----
+    /// choose a line of the menus, by its id or its name
+    Run { command: String },
+    /// change any settings
+    Change { settings: Map<String, Value> },
+    EditPiece {
+        piece: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        composer: Option<String>,
+    },
+    RemovePiece { piece: String },
+    /// add one of the pieces that come with the app or an extension
+    AddStarter { piece: String },
+    /// mark a moment of the open piece: now, if neither is said
+    Bookmark {
+        #[serde(default)]
+        bar: Option<usize>,
+        #[serde(default)]
+        at: Option<f32>,
+        #[serde(default)]
+        remove: bool,
+    },
+    /// do something with what you recorded; the latest is number 1
+    UseRecording {
+        number: usize,
+        #[serde(default)]
+        piece: Option<String>,
+        action: TakeUse,
+    },
+    /// while a recording plays back: "you", "both", "piece" or "nothing"
+    Hear { what: String },
+    /// music, a sound, a picture for the wallpaper, or an extension
+    AddFile { path: std::path::PathBuf },
+    /// fetch a piano sound, by the name it has in the list, or stop doing so
+    DownloadPiano {
+        piano: String,
+        #[serde(default)]
+        stop: bool,
+    },
+    /// turn another extension on or off, set it up, or have it do something
+    UseExtension {
+        extension: String,
+        #[serde(default)]
+        on: Option<bool>,
+        #[serde(default)]
+        settings: Map<String, Value>,
+        #[serde(default)]
+        action: Option<String>,
+        #[serde(default)]
+        choices: Map<String, Value>,
+        #[serde(default)]
+        piece: Option<String>,
+    },
+    /// play on the piano as you do, so that it counts
+    PressKeys {
+        keys: Vec<u8>,
+        #[serde(default = "half_a_second")]
+        seconds: f32,
+        #[serde(default = "moderate")]
+        velocity: f32,
+    },
+    /// use the window as you do. Places are in points from its top left
+    Click {
+        x: f32,
+        y: f32,
+        /// let go there instead: a drag
+        #[serde(default)]
+        to: Option<(f32, f32)>,
+    },
+    Point { x: f32, y: f32 },
+    Scroll { x: f32, y: f32, down: f32 },
+    Type { text: String },
+    PressKey { key: String },
     /// film a piece for a program listening on `port` of this computer; see
     /// `film.rs` for what is sent there
     Film(FilmRequest),
     /// show a short message
     Say { text: String },
-    /// ask for "state", "library", "score", "look" or "recordings"; the answer
-    /// comes as an event. The score and the recordings may be of another piece
-    /// than the open one
+    /// ask how something stands; the answer comes as an event. The score and
+    /// the recordings may be of another piece than the open one
     Get {
         what: Topic,
         #[serde(default)]
@@ -143,6 +232,10 @@ fn yes() -> bool {
 
 fn a_second() -> f32 {
     1.0
+}
+
+fn half_a_second() -> f32 {
+    0.5
 }
 
 fn moderate() -> f32 {
@@ -189,26 +282,58 @@ pub enum Topic {
     Look,
     /// what you recorded of a piece
     Recordings,
+    /// every line of the menus
+    Commands,
+    /// every setting, and what it can be set to
+    Settings,
+    Extensions,
+    /// pieces that could be added
+    Starters,
+    /// pianos that could be downloaded
+    Pianos,
+    /// of the window, as a file
+    Picture,
+}
+
+/// what can be done with a recording
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeUse {
+    Play,
+    MakePiece,
+    Delete,
 }
 
 impl Request {
+    /// one of those for an extension that may do whatever you can
+    pub fn is_everything(&self) -> bool {
+        self.needs() == Some(Capability::Everything)
+    }
+
     /// what the program must have asked for in its manifest
     fn needs(&self) -> Option<Capability> {
         match self {
             Request::Play | Request::Pause | Request::Seek { .. } | Request::Open { .. } | Request::SetSpeed { .. } => Some(Capability::Control),
             Request::SetLoop { .. } | Request::ClearLoop | Request::SetPractice(_) | Request::Transpose { .. } | Request::Record { .. } | Request::GoHome => Some(Capability::Control),
             Request::ShowPanel(_) | Request::ClosePanel { .. } => Some(Capability::Panel),
-            Request::SetLabel { .. } | Request::SetMarks { .. } | Request::LightKeys { .. } => Some(Capability::Mark),
+            Request::SetLabel { .. } | Request::SetMarks { .. } | Request::LightKeys { .. } | Request::Draw { .. } => Some(Capability::Mark),
             Request::PlayNotes { .. } | Request::StopNotes => Some(Capability::Sound),
             // what is its own is its own
             Request::Save { .. } | Request::Load { .. } | Request::Set(_) => None,
-            Request::SetLook(_) | Request::Get { what: Topic::Look, .. } => Some(Capability::Look),
+            // what you chose yourself is only replaced by one that may do that
+            Request::SetTheme { keep: true, .. } => Some(Capability::Everything),
+            Request::SetLook(_) | Request::SetTheme { .. } | Request::Hide { .. } | Request::Get { what: Topic::Look, .. } => Some(Capability::Look),
             Request::Film(_) => Some(Capability::Film),
             Request::AddPiece { .. } => Some(Capability::AddPieces),
             Request::Say { .. } => None,
             Request::Get { what: Topic::State, .. } => Some(Capability::Events),
             Request::Get { what: Topic::Library | Topic::Recordings, .. } => Some(Capability::ReadLibrary),
             Request::Get { what: Topic::Score, .. } => Some(Capability::ReadScore),
+            Request::Get { what: Topic::Commands | Topic::Settings | Topic::Extensions | Topic::Starters | Topic::Pianos | Topic::Picture, .. } => Some(Capability::Everything),
+            Request::Run { .. } | Request::Change { .. } | Request::AddFile { .. } | Request::DownloadPiano { .. } | Request::UseExtension { .. } => Some(Capability::Everything),
+            Request::EditPiece { .. } | Request::RemovePiece { .. } | Request::AddStarter { .. } | Request::Bookmark { .. } => Some(Capability::Everything),
+            Request::UseRecording { .. } | Request::Hear { .. } | Request::PressKeys { .. } => Some(Capability::Everything),
+            Request::Click { .. } | Request::Point { .. } | Request::Scroll { .. } | Request::Type { .. } | Request::PressKey { .. } => Some(Capability::Everything),
         }
     }
 }
@@ -320,17 +445,24 @@ impl Host {
             return Ok(());
         }
         let data = data_dir(&extension.id);
-        let mut child = command(&program.entry)
-            .current_dir(&extension.folder)
-            .env("SUBARASHI_DATA", &data)
-            // python would hold on to what it prints, and leave files behind
-            .env("PYTHONUNBUFFERED", "1")
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("couldn't start: {e}"))?;
+        let mut tried = Err(std::io::ErrorKind::NotFound.into());
+        for mut way in ways_to_run(&program.entry) {
+            way.current_dir(&extension.folder)
+                .env("SUBARASHI_DATA", &data)
+                // python would hold on to what it prints, leave files behind,
+                // and on Windows read and write in an alphabet of its own
+                .env("PYTHONUNBUFFERED", "1")
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .env("PYTHONUTF8", "1");
+            tried = way.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+            if !tried.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                break;
+            }
+        }
+        let mut child = tried.map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound if is_python(&program.entry) => "needs Python 3.8 or later, which is free at python.org".to_string(),
+            _ => format!("couldn't start: {e}"),
+        })?;
         let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
             return Err("couldn't be connected".into());
         };
@@ -479,22 +611,30 @@ impl Drop for Host {
     }
 }
 
-#[cfg(not(windows))]
-fn command(entry: &Path) -> Command {
-    Command::new(entry)
+fn is_python(entry: &Path) -> bool {
+    entry.extension().is_some_and(|e| e.eq_ignore_ascii_case("py"))
 }
 
-/// Windows doesn't read a script's first line; python's own launcher does
+/// how to run a program, the best way first
+#[cfg(not(windows))]
+fn ways_to_run(entry: &Path) -> Vec<Command> {
+    vec![Command::new(entry)]
+}
+
+/// Windows doesn't read a script's first line; python's own launcher does. Not
+/// every python brings it along
 #[cfg(windows)]
-fn command(entry: &Path) -> Command {
+fn ways_to_run(entry: &Path) -> Vec<Command> {
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
-    let mut command = if entry.extension().is_some_and(|e| e == "py") { Command::new("py") } else { Command::new(entry) };
-    if entry.extension().is_some_and(|e| e == "py") {
-        command.arg(entry);
+    let mut ways = if is_python(entry) { vec![Command::new("py"), Command::new("python")] } else { vec![Command::new(entry)] };
+    for way in &mut ways {
+        if is_python(entry) {
+            way.arg(entry);
+        }
+        way.creation_flags(NO_WINDOW);
     }
-    command.creation_flags(NO_WINDOW);
-    command
+    ways
 }
 
 /// the number on a request, and the request or what is wrong with it

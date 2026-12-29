@@ -13,6 +13,7 @@ The door is on the loopback address only, and what comes through must hold the
 key in door.json, which nobody but you can read. Needs Python 3.8 or later.
 """
 
+import base64
 import json
 import os
 import queue
@@ -32,7 +33,7 @@ HERE = Path(__file__).resolve().parent
 # the app, where nothing may be changed
 KEEP = Path(os.environ.get("SUBARASHI_DATA") or HERE)
 DOOR = Path(sys.argv[2]) if len(sys.argv) > 2 else KEEP / "door.json"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PATIENCE = 15
 
 
@@ -425,6 +426,26 @@ def write_on_music(notes):
     return "Written" if notes else "Wiped"
 
 
+def draw_on_notes(shapes):
+    score = None
+    for shape in shapes:
+        for spot in (shape.get(end) for end in ("from", "to", "at")):
+            if spot and "key" in spot:
+                key = spot.pop("key")
+                # 60.5 is between two keys
+                spot["pitch"] = key if isinstance(key, float) else pitch_of(key)
+            if spot and "bar" in spot:
+                score = score or score_of()
+                spot["at"] = bar_start(score, spot.pop("bar"))
+    player("draw", shapes=shapes)
+    return "Drawn" if shapes else "Wiped"
+
+
+def make_theme(page, keep=True, **colours):
+    player("set_theme", theme={"page": page, **colours}, keep=keep)
+    return "Done"
+
+
 def light_keys(keys, seconds=10):
     player("light_keys", keys=[pitch_of(key) for key in keys], seconds=seconds)
     return "Lit"
@@ -433,6 +454,146 @@ def light_keys(keys, seconds=10):
 def show_message(text):
     player("say", text=text)
     return "Shown"
+
+
+# ---- everything else the person can do ----
+
+WAITING = "The person is being asked on the screen, and only they can answer. Tell them, and try again once they have"
+
+
+def told(answer):
+    return WAITING if answer.get("waits_for_the_person") else "Done"
+
+
+def get_settings():
+    return player("get", what="settings")["settings"]
+
+
+def change_settings(settings):
+    player("change", settings=settings)
+    return [s for s in get_settings() if s["name"] in settings]
+
+
+def list_commands():
+    return [{"command": c["command"], "is": f"{c['menu']} > {c['name']}", "on": c["on"], "can_be_run_now": c["can"]} for c in player("get", what="commands")["commands"]]
+
+
+def run_command(command):
+    player("run", command=command)
+    return state()
+
+
+def edit_piece(piece, title=None, composer=None):
+    names = {key: value for key, value in (("title", title), ("composer", composer)) if value is not None}
+    player("edit_piece", piece=find_piece(piece)["piece"], **names)
+    return "Changed"
+
+
+def remove_piece(piece):
+    found = find_piece(piece)
+    player("remove_piece", piece=found["piece"])
+    return f"“{found['title']}” is removed. The command “undo” brings it back, for the next few seconds only"
+
+
+def starter_pieces(add=None):
+    pieces = player("get", what="starters")["pieces"]
+    if add is None:
+        return pieces
+    for piece in pieces:
+        if add in (piece["piece"], piece["title"]):
+            player("add_starter", piece=piece["piece"])
+            return f"“{piece['title']}” is in the library"
+    raise Trouble("There is no such piece to add. Leave out “add” to see them")
+
+
+def bookmark(bar=None, seconds=None, remove=False):
+    where = {key: value for key, value in (("bar", bar), ("at", seconds)) if value is not None}
+    player("bookmark", remove=remove, **where)
+    here = state()["piece"]
+    return {"bookmarks_at_seconds": round_all(find_piece(here)["bookmarks"])}
+
+
+def use_recording(number, action, piece=None):
+    player("use_recording", number=number, action=action, **({"piece": find_piece(piece)["piece"]} if piece else {}))
+    return "Done"
+
+
+def hear(what):
+    player("hear", what=what)
+    return "Done"
+
+
+def press_keys(keys, seconds=0.5, loudness=0.7):
+    player("press_keys", keys=[pitch_of(key) for key in keys], seconds=seconds, velocity=loudness)
+    return "Pressed"
+
+
+def play_notes(notes):
+    player("play_notes", notes=[{"pitch": pitch_of(n["pitch"]), "at": n.get("at", 0), "length": n.get("length", 0.5), "velocity": n.get("loudness", 0.7)} for n in notes])
+    return "Sounding"
+
+
+def list_extensions():
+    return player("get", what="extensions")["extensions"]
+
+
+def use_extension(extension, on=None, settings=None, action=None, choices=None, piece=None):
+    wants = {"on": on, "settings": settings, "action": action, "choices": choices, "piece": find_piece(piece)["piece"] if piece else None}
+    return told(player("use_extension", extension=extension, **{key: value for key, value in wants.items() if value is not None}))
+
+
+def add_file(path):
+    file = Path(path).expanduser()
+    answer = player("add_file", path=str(file))
+    return WAITING if answer.get("waits_for_the_person") else answer or "Added"
+
+
+def pianos(download=None, stop=None):
+    if download and stop:
+        raise Trouble("Download one or stop one, not both at once")
+    if download or stop:
+        player("download_piano", piano=download or stop, stop=bool(stop))
+    return player("get", what="pianos")["pianos"]
+
+
+class Picture:
+    """what the window looks like now"""
+
+    def __init__(self):
+        taken = player("get", what="picture")
+        self.size = f"{taken['width']} by {taken['height']}"
+        self.data = base64.b64encode(Path(taken["path"]).read_bytes()).decode()
+
+
+def look():
+    return Picture()
+
+
+def click(x, y, to_x=None, to_y=None):
+    if (to_x is None) != (to_y is None):
+        raise Trouble("Give both to_x and to_y, or neither")
+    player("click", x=x, y=y, **({} if to_x is None else {"to": [to_x, to_y]}))
+    return Picture()
+
+
+def point_at(x, y):
+    player("point", x=x, y=y)
+    return Picture()
+
+
+def scroll(x, y, down):
+    player("scroll", x=x, y=y, down=down)
+    return Picture()
+
+
+def type_text(text):
+    player("type", text=text)
+    return Picture()
+
+
+def press_key(key):
+    player("press_key", key=key)
+    return Picture()
 
 
 # ---- writing a midi file ----
@@ -518,7 +679,25 @@ NOTE = {
     "additionalProperties": False,
 }
 
+X = kind("number", "Points from the left of the window, as in the picture look gives", minimum=0)
+Y = kind("number", "Points from the top", minimum=0)
+COLOUR = kind("string", "Like #6cb6ff", pattern="^#[0-9a-fA-F]{6}$")
+SPOT = {
+    "type": "object",
+    "description": "A place over the falling notes. With bar or at, and key, it comes down with the notes; with x and y it stands still",
+    "properties": {
+        "bar": BAR,
+        "at": SECONDS,
+        "key": {"type": ["string", "number"], "description": "Like C4 or F#3, or its MIDI number"},
+        "x": kind("number", "0 is the left edge, 1 the right", minimum=0, maximum=1),
+        "y": kind("number", "0 is the top, 1 where the notes land", minimum=0, maximum=1),
+    },
+    "additionalProperties": False,
+}
+KEYS = {"type": "array", "items": {"type": ["string", "integer"], "description": "Like C4, F#3 or Bb5"}, "minItems": 1, "maxItems": 20}
+
 READS = {"readOnlyHint": True, "openWorldHint": False}
+DELETES = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}
 CHANGES = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
 
 # name: (what runs, what it does, its arguments, which of them it needs, hints)
@@ -573,6 +752,44 @@ TOOLS = {
         ["notes"],
         CHANGES,
     ),
+    "draw_on_notes": (
+        draw_on_notes,
+        "Draw shapes over the falling notes of the open piece: boxes, lines, dots and words. They replace the ones from before; an empty list wipes them.",
+        {"shapes": {"type": "array", "minItems": 0, "maxItems": 1000, "items": {
+            "type": "object",
+            "properties": {
+                "shape": one_of("What it is. A box and a line go from one place to another, a dot and text stand at one", "box", "line", "dot", "text"),
+                "from": SPOT,
+                "to": SPOT,
+                "at": SPOT,
+                "text": kind("string", "The words of a text", maxLength=120),
+                "colour": COLOUR,
+                "strength": kind("number", "How much covers what is behind it", minimum=0, maximum=1),
+                "edge": kind("number", "Of a box: draw only its outline, this many points wide"),
+                "round": kind("number", "Of a box: how round its corners are, in points"),
+                "width": kind("number", "Of a line, in points"),
+                "size": kind("number", "Of a dot or a text, in points"),
+            },
+            "required": ["shape"],
+            "additionalProperties": False,
+        }}},
+        ["shapes"],
+        CHANGES,
+    ),
+    "make_theme": (
+        make_theme,
+        "Dress the whole app in colours of your choosing. What you leave out is worked out from the page. It becomes the person's own theme, in place of the one they put together before, unless keep is false: then it goes when this extension is switched off. To choose a theme that is there already, or to go back, use change_settings with “theme”.",
+        {
+            "page": {**COLOUR, "description": "What everything lies on, very light or very dark, like #fbf6ec"},
+            "ink": {**COLOUR, "description": "Words and the main buttons"},
+            "accent": {**COLOUR, "description": "The bar that is played, and the keys that sound"},
+            "side": {**COLOUR, "description": "The bar at the side of Home"},
+            "panel": {**COLOUR, "description": "What stands out from the page a little"},
+            "keep": kind("boolean", "Make it the person's own theme. True unless you say otherwise"),
+        },
+        ["page"],
+        CHANGES,
+    ),
     "light_keys": (
         light_keys,
         "Light up keys on the keyboard, to show a chord or a hand position. An empty list puts them out.",
@@ -597,6 +814,7 @@ TOOLS = {
             "sheet_music": kind("boolean", "Show the sheet music"),
             "note_speed": kind("number", "How fast the notes fall, 1 is normal. The music keeps its own speed", minimum=0.5, maximum=2),
             "bar_lines": kind("boolean", "Faint lines behind the falling notes where bars begin"),
+            "octave_lines": kind("boolean", "Faint upright lines behind the falling notes where octaves begin"),
             "show_loudness": kind("boolean", "Paler notes where the music is quiet"),
             "note_labels": one_of("Written on the falling notes", *LABELS, "FingerHints"),
             "key_labels": one_of("Written on the keys", *LABELS, "Octaves"),
@@ -620,12 +838,91 @@ TOOLS = {
         CHANGES,
     ),
     "show_message": (show_message, "Show the person a short message in the player.", {"text": kind("string", "At most 200 characters", maxLength=200)}, ["text"], CHANGES),
+    # ---- everything else the person can do ----
+    "get_settings": (get_settings, "Every setting of the app: what it is for, what it is set to, and what it can be set to. Volume, piano sound, MIDI devices, labels, colours and all the rest.", {}, [], READS),
+    "change_settings": (
+        change_settings,
+        "Change any settings, by the names get_settings gives. Either all of them fit, or none is changed.",
+        {"settings": kind("object", "For example {\"volume\": 60, \"wallpaper\": \"Night\", \"metronome\": true}")},
+        ["settings"],
+        CHANGES,
+    ),
+    "list_commands": (list_commands, "Every command in the app's menus, whether it is switched on, and whether it can be run right now.", {}, [], READS),
+    "run_command": (run_command, "Run a command from the menus, by its id or its name: “record”, “undo”, “full_screen”, “loop_from”, “settings:look”.", {"command": kind("string", "As list_commands gives it")}, ["command"], CHANGES),
+    "edit_piece": (edit_piece, "Change the title or the composer of a piece.", {"piece": PIECE, "title": kind("string", "The new title"), "composer": kind("string", "The new composer")}, ["piece"], CHANGES),
+    "remove_piece": (remove_piece, "Remove a piece from the library, with its history and recordings. It can be undone for a few seconds only, so ask the person first.", {"piece": PIECE}, ["piece"], DELETES),
+    "starter_pieces": (starter_pieces, "Pieces that come with the app or an extension and aren't in the library yet. With add, puts one there.", {"add": kind("string", "The id or the title of the one to add")}, [], CHANGES),
+    "bookmark": (bookmark, "Mark a moment of the open piece, or take a mark away. Where the music is now, unless a bar or a time is given.", {"bar": BAR, "seconds": SECONDS, "remove": kind("boolean", "Take the mark there away")}, [], CHANGES),
+    "use_recording": (
+        use_recording,
+        "Play one of the person's recordings back beside the piece, make a piece of its own from it, or delete it. Deleting can't be undone, so ask the person first.",
+        {"number": kind("integer", "Its number in what recordings lists; 1 is the latest", minimum=1), "action": one_of("What to do with it", "play", "make_piece", "delete"), "piece": PIECE},
+        ["number", "action"],
+        DELETES,
+    ),
+    "hear": (hear, "While a recording plays back: hear only the person, the piece, or both. “nothing” puts the recording away.", {"what": one_of("What sounds", "you", "both", "piece", "nothing")}, ["what"], CHANGES),
+    "press_keys": (press_keys, "Press keys on the piano as the person does. It counts as their playing: it is graded and recorded. To only let them hear something, use play_notes.", {"keys": KEYS, "seconds": kind("number", "How long they are held; 0.5 if left out", minimum=0.05, maximum=60), "loudness": kind("number", "From 0 to 1", minimum=0, maximum=1)}, ["keys"], CHANGES),
+    "play_notes": (
+        play_notes,
+        "Let the person hear notes, without them counting as played: a chord, a scale, how a passage should sound. An empty list isn't possible; pause stops the music, not these.",
+        {"notes": {"type": "array", "minItems": 1, "maxItems": 500, "items": {
+            "type": "object",
+            "properties": {
+                "pitch": {"type": ["string", "integer"], "description": "Like C4, F#3 or Bb5, or a MIDI number"},
+                "at": kind("number", "Seconds from now", minimum=0, maximum=600),
+                "length": kind("number", "In seconds; 0.5 if left out", exclusiveMinimum=0),
+                "loudness": kind("number", "From 0 to 1", minimum=0, maximum=1),
+            },
+            "required": ["pitch"],
+            "additionalProperties": False,
+        }}},
+        ["notes"],
+        CHANGES,
+    ),
+    "list_extensions": (list_extensions, "The extensions there are, whether they are on, their settings, and the actions they offer, such as making a video.", {}, [], READS),
+    "use_extension": (
+        use_extension,
+        "Use another extension: run one of its actions, change its settings, or turn it on or off. Turning one on asks the person, on the screen.",
+        {
+            "extension": kind("string", "Its id"),
+            "action": kind("string", "The id of one of its actions"),
+            "choices": kind("object", "For the action, by their ids. What is left out stays as it was last"),
+            "piece": PIECE,
+            "settings": kind("object", "Settings of its own to change, by their ids"),
+            "on": kind("boolean", "Turn it on or off"),
+        },
+        ["extension"],
+        CHANGES,
+    ),
+    "add_file": (
+        add_file,
+        "Add a file on this computer by its path: music (.mid, .musicxml, .mxl), a piano sound (.sf2), a picture for the wallpaper (.png, .jpg), or an extension (.spext, or the folder of one you have written).",
+        {"path": kind("string", "The whole path")},
+        ["path"],
+        CHANGES,
+    ),
+    "pianos": (
+        pianos,
+        "Piano sounds that can be downloaded into the app: free recordings of real instruments. Without download it only lists them, with their size, who made them, and how far a download is. Once one is here the app plays with it. Some are hundreds of megabytes, so ask first.",
+        {"download": kind("string", "The name of the one to download"), "stop": kind("string", "The name of one to stop downloading")},
+        [],
+        {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    ),
+    "look": (look, "A picture of the window as the person sees it now.", {}, [], READS),
+    "click": (click, "Click in the window, or drag if to_x and to_y are given. Returns a picture of what came of it. For whatever no other tool does; look first to see where things are.", {"x": X, "y": Y, "to_x": X, "to_y": Y}, ["x", "y"], DELETES),
+    "point_at": (point_at, "Rest the mouse somewhere without clicking, to see a hint or what lights up.", {"x": X, "y": Y}, ["x", "y"], CHANGES),
+    "scroll": (scroll, "Scroll a list or a page in the window.", {"x": X, "y": Y, "down": kind("number", "How many points further down; below 0 for up")}, ["x", "y", "down"], CHANGES),
+    "type_text": (type_text, "Type into the field that was clicked.", {"text": kind("string", "What to type", maxLength=400)}, ["text"], CHANGES),
+    "press_key": (press_key, "Press a key of the computer's keyboard.", {"key": kind("string", "Space, Enter, Escape, Backspace, Left, Right, Comma, Period, a letter or a digit")}, ["key"], CHANGES),
 }
 
 ADVICE = (
     "Subarashi Player is a piano practice app on this computer: notes fall onto a keyboard, with sheet music above. "
     "Start with get_state or list_pieces. To set up practice of a hard spot: open_piece, loop_bars, then set_practice with a lower speed. "
-    "practice_history, recordings and the bars_that_go_wrong in list_pieces show what went badly; write_piece makes an exercise for it, and write_on_music leaves a remark where it belongs. The person sees and hears everything you do in the player."
+    "practice_history, recordings and the bars_that_go_wrong in list_pieces show what went badly; write_piece makes an exercise for it, and write_on_music leaves a remark where it belongs. "
+    "Everything the person can do here, you can do too: get_settings and change_settings reach every setting, list_commands and run_command every menu, use_extension the other extensions. "
+    "For anything left, look shows you the window and click, scroll, type_text and press_key use it. Only the person can agree to a program being turned on or removed. "
+    "The person sees and hears everything you do in the player, so say what you are about to do, and ask before you delete something."
 )
 
 
@@ -720,6 +1017,9 @@ class Server:
         try:
             check(given, described(name)["inputSchema"], name)
             result = TOOLS[name][0](**given)
+            if isinstance(result, Picture):
+                words = f"The window, {result.size} points"
+                return {"content": [{"type": "image", "data": result.data, "mimeType": "image/png"}, {"type": "text", "text": words}], "isError": False}
             text, wrong = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False), False
         except Trouble as why:
             text, wrong = str(why), True

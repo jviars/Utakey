@@ -14,19 +14,36 @@ use crate::extension::{self, kept_as, load_extensions, Action, Extension, Source
 use crate::film::{Film, Order, Progress, Shoot, Subject};
 use crate::host::{Ask, FilmRequest, Request, Topic, MOST_NOTES};
 use crate::midi::Score;
+use crate::pane::Pane;
 use crate::render::sheet_model::{engrave, Engraving};
 use crate::render::words::Fonts;
+use crate::render::theme::theme;
 use crate::settings::Settings;
+use crate::ui::Ui;
 
 impl App {
     // ---- extensions ----
 
     pub(super) fn start_extensions(&mut self) {
         for extension in self.extensions.clone() {
-            if extension.program.is_some() && self.settings.extensions_on.contains(&extension.id) {
+            if extension.program.is_none() || !self.settings.extensions_on.contains(&extension.id) {
+                continue;
+            }
+            if self.wants_more(&extension) {
+                // an update brought more than you agreed to: it waits for you
+                self.settings.extensions_on.retain(|on| *on != extension.id);
+                self.settings.agreed.entry(extension.id.clone()).or_default();
+                self.unsaved = true;
+                self.card = Some(Card::Allow { extension, then: None });
+            } else {
                 self.start_extension(&extension);
             }
         }
+    }
+
+    /// does it want to do more than what you agreed to when you turned it on?
+    pub fn wants_more(&self, extension: &Extension) -> bool {
+        extension.program.as_ref().is_some_and(|p| p.wants_more(self.settings.agreed.get(&extension.id)))
     }
 
     fn start_extension(&mut self, extension: &Extension) {
@@ -44,6 +61,8 @@ impl App {
     pub fn allow_extension(&mut self, extension: &Extension) {
         self.settings.extensions_on.retain(|on| *on != extension.id);
         self.settings.extensions_on.push(extension.id.clone());
+        let wants = extension.program.iter().flat_map(|p| p.wants()).collect();
+        self.settings.agreed.insert(extension.id.clone(), wants);
         self.settings.save();
         self.start_extension(extension);
     }
@@ -61,6 +80,13 @@ impl App {
         } else {
             self.card = Some(Card::Act { extension: extension.clone(), action: action.clone(), chosen, piece: piece.to_string() });
         }
+    }
+
+    /// the actions of running extensions that have a button in the player
+    pub fn in_the_bar(&self) -> Vec<(Extension, Action)> {
+        const MOST: usize = 5;
+        let running = self.extensions.iter().filter(|e| self.host.is_running(&e.id));
+        running.flat_map(|e| e.actions.iter().filter(|a| a.bar).map(|a| (e.clone(), a.clone()))).take(MOST).collect()
     }
 
     /// tell an integration to go ahead
@@ -106,6 +132,7 @@ impl App {
         }
         let own = format!("{}/", extension.id);
         self.settings.picked.retain(|key, _| !key.starts_with(&own));
+        self.settings.agreed.remove(&extension.id);
         self.reload_extensions(&extension.id);
         self.settings.save();
         self.say(format!("{} is removed", extension.name));
@@ -205,16 +232,13 @@ impl App {
     }
 
     /// copy an extension in and start using it at once
-    pub fn add_extension(&mut self, from: &Path) {
-        match extension::install(from) {
-            Err(why) => self.say(why),
-            Ok(id) => {
-                // what you agreed to was the program it had before
-                self.turn_off_extension(&id);
-                self.reload_extensions(&id);
-                self.introduce(&id);
-            }
-        }
+    pub fn add_extension(&mut self, from: &Path) -> Result<(), String> {
+        let id = extension::install(from)?;
+        // what you agreed to was the program it had before
+        self.turn_off_extension(&id);
+        self.reload_extensions(&id);
+        self.introduce(&id);
+        Ok(())
     }
 
     /// a new one is there: say what is wrong with it, what it brought, or ask
@@ -229,7 +253,8 @@ impl App {
     }
 
     /// do what the running extensions ask
-    pub fn serve_extensions(&mut self) {
+    pub fn serve_extensions(&mut self, pane: &mut Pane, ui: &mut Ui) {
+        self.finish_up();
         self.watch_folders();
         let (requests, news) = self.host.listen();
         if !news.is_empty() {
@@ -249,12 +274,17 @@ impl App {
             if !self.host.is_running(&by) {
                 continue;
             }
-            let answer = self.obey(&by, &id, what).unwrap_or_else(|why| {
+            let later = App::answers_later(&what);
+            if !matches!(what, Request::Get { .. }) {
+                self.stirred = miniquad::date::now();
+            }
+            let answer = self.obey(&by, &id, what, pane, ui).unwrap_or_else(|why| {
                 self.host.complain(&by, why.clone());
                 Some(json!({ "event": "error", "about": why }))
             });
             match answer {
                 Some(answer) => self.host.answer(&by, &id, answer),
+                None if later => {}
                 None if id.is_some() => self.host.answer(&by, &id, json!({ "event": "done" })),
                 None => {}
             }
@@ -262,8 +292,11 @@ impl App {
     }
 
     /// do one thing an extension asks. The answer is its own event, if it has one
-    fn obey(&mut self, by: &str, id: &Option<Value>, request: Request) -> Result<Option<Value>, String> {
+    fn obey(&mut self, by: &str, id: &Option<Value>, request: Request, pane: &mut Pane, ui: &mut Ui) -> Result<Option<Value>, String> {
         match request {
+            // for now, any that may change the look; for good, only one that may do all
+            Request::SetTheme { theme, keep } => self.wear_colours(by, theme, keep)?,
+            request if request.is_everything() => return self.obey_all(by, id, request, pane, ui),
             Request::Play if self.screen == Screen::Player => self.play(),
             Request::Play => self.open_piece(&self.library.current_id.clone())?,
             Request::Pause => self.pause(),
@@ -309,6 +342,8 @@ impl App {
                 let until = seconds.map(|s| miniquad::date::now() + s.clamp(0.0, 3600.0) as f64);
                 self.panels.light(by, keys, until);
             }
+            Request::Draw { shapes } => self.panels.draw(by, shapes)?,
+            Request::Hide { parts } => self.hide_parts(by, &parts)?,
             Request::PlayNotes { notes } => {
                 if notes.len() > MOST_NOTES {
                     return Err(format!("no more than {MOST_NOTES} notes at a time"));
@@ -377,6 +412,7 @@ impl App {
                 return Ok(Some(describe_takes(&piece)));
             }
             Request::Get { what, .. } => return Ok(Some(self.describe(what))),
+            _ => return Err("this isn't something that can be asked".into()),
         }
         Ok(None)
     }
@@ -398,7 +434,7 @@ impl App {
         let words = [
             same("shading"), same("darken"), same("blur"), same("note_style"), same("note_shape"), same("note_effect"), same("air_effect"),
             same("left_hand"), same("right_hand"), same("sheet_music"), same("note_labels"), same("key_labels"),
-            same("note_speed"), same("bar_lines"), same("show_loudness"),
+            same("note_speed"), same("bar_lines"), same("octave_lines"), same("show_loudness"),
         ];
         let darken = wants.get("darken").and_then(Value::as_f64);
         self.settings = with_words(&self.settings, wants, &words)?;
@@ -461,6 +497,8 @@ impl App {
                     "trouble_bars": from_one(p),
                     "transpose": p.transpose,
                     "loop": p.loop_region,
+                    "bookmarks": p.bookmarks,
+                    "yours": p.path.is_some(),
                 })).collect::<Vec<_>>(),
                 "practice_seconds": self.library.practice,
             }),
@@ -486,8 +524,11 @@ impl App {
                 "key_labels": look.key_labels,
                 "note_speed": look.note_speed,
                 "bar_lines": look.bar_lines,
+                "octave_lines": look.octave_lines,
                 "show_loudness": look.show_loudness,
             }),
+            // `everything.rs` answers these
+            _ => Value::Null,
         }
     }
 
@@ -510,7 +551,7 @@ impl App {
     /// a piece as a film shows it, looking the way the player looks now
     pub fn subject(&mut self, piece: &str) -> Result<Subject, String> {
         let (entry, score) = self.read_piece(piece)?;
-        Ok(Subject { score, title: entry.title, subtitle: entry.subtitle, look: self.settings.clone(), palette: self.palette(), paper: self.paper() })
+        Ok(Subject { score, title: entry.title, subtitle: entry.subtitle, look: self.settings.clone(), theme: theme(), palette: self.palette(), paper: self.paper() })
     }
 
     fn start_film(&mut self, by: &str, id: &Option<Value>, wants: FilmRequest) -> Result<Value, String> {

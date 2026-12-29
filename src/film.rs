@@ -20,13 +20,14 @@ use rustysynth::SoundFont;
 use crate::audio::{record, Take};
 use crate::midi::Score;
 use crate::render::gfx::{alpha, draw_into, smooth};
-use crate::render::palette::{Palette, INK, LINE, SOFT};
+use crate::render::palette::{Palette, SOFT};
 use crate::render::piano::PianoLayout;
 use crate::render::scene::{Scene, Show};
 use crate::render::sheet::{SheetLayout, SheetRenderer};
 use crate::render::sheet_model::engrave;
 use crate::render::wallpaper::Paper;
 use crate::render::words::{Fonts, Weight};
+use crate::render::theme::{theme, wear, Theme};
 use crate::settings::Settings;
 
 /// the shorter side of a film, in points, so a small film and a large one
@@ -109,6 +110,7 @@ pub struct Subject {
     pub title: String,
     pub subtitle: String,
     pub look: Settings,
+    pub theme: Theme,
     pub palette: Palette,
     pub paper: Option<Paper>,
 }
@@ -173,8 +175,15 @@ impl Film {
         Take { from, to: self.start + frames - TAIL, before: (-self.start).max(0.0), after: TAIL, hands: (self.subject.look.left_hand, self.subject.look.right_hand) }
     }
 
-    /// draw the next frame
+    /// draw the next frame, in what the app wore when it was asked for
     fn draw(&mut self, fonts: &Fonts) {
+        let worn = theme();
+        wear(self.subject.theme);
+        self.draw_frame(fonts);
+        wear(worn);
+    }
+
+    fn draw_frame(&mut self, fonts: &Fonts) {
         let clock = self.done as f32 / self.fps as f32;
         let t = self.start + clock;
         let size = vec2(self.target.texture.width(), self.target.texture.height()) / self.scale;
@@ -209,13 +218,13 @@ impl Film {
                 let margin = (size.x * 0.0334).clamp(20.0, 48.0);
                 let lift = TITLE * (1.0 - smooth(0.0, 1.0, titled));
                 if layout.is_none() {
-                    draw_rectangle(0.0, -lift, size.x, TITLE, WHITE);
-                    draw_rectangle(0.0, TITLE - lift - 1.0, size.x, 1.0, LINE);
+                    draw_rectangle(0.0, -lift, size.x, TITLE, theme().page);
+                    draw_rectangle(0.0, TITLE - lift - 1.0, size.x, 1.0, theme().line);
                 }
                 let name = fonts.fit(&subject.title, 30.0, Weight::Semi, size.x - margin * 2.0);
-                let end = margin + fonts.draw(&name, margin, 49.0 - lift, 30.0, Weight::Semi, INK) + 14.0;
+                let end = margin + fonts.draw(&name, margin, 49.0 - lift, 30.0, Weight::Semi, theme().ink) + 14.0;
                 if end + fonts.width(&subject.subtitle, 18.0, Weight::Regular) < size.x - margin {
-                    fonts.draw(&subject.subtitle, end, 49.0 - lift, 18.0, Weight::Regular, alpha(INK, SOFT));
+                    fonts.draw(&subject.subtitle, end, 49.0 - lift, 18.0, Weight::Regular, alpha(theme().ink, SOFT));
                 }
             }
         });

@@ -12,7 +12,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSApplication, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSMenu,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSMenu,
     NSMenuItem, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSUserDefaults};
@@ -33,6 +33,7 @@ thread_local! {
     static SHOWN: Cell<f64> = const { Cell::new(1.0) };
     /// from one coloured button to the next, as the system had it
     static APART: Cell<f64> = const { Cell::new(20.0) };
+    static DARK: Cell<bool> = const { Cell::new(false) };
     static DRESSED: Cell<bool> = const { Cell::new(false) };
     static PICKED: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
     /// what each line of the menus does; its tag is its place in here
@@ -58,6 +59,13 @@ define_class!(
         fn dress(&self, _: Option<&AnyObject>) {
             if let Some(window) = window() {
                 put_on(&window);
+            }
+        }
+
+        #[unsafe(method(shade:))]
+        fn shade(&self, _: Option<&AnyObject>) {
+            if let Some(window) = window() {
+                tint(&window);
             }
         }
     }
@@ -98,9 +106,7 @@ fn put_on(window: &NSWindow) {
     let size = window.contentView().map_or(window.frame().size, |v| v.frame().size);
     window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-    // the app is white whatever the rest of the Mac looks like
-    window.setAppearance(NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref());
-    window.setBackgroundColor(Some(&NSColor::whiteColor()));
+    tint(window);
     if let Some([first, second, _]) = buttons(window) {
         APART.set(second.frame().origin.x - first.frame().origin.x);
     }
@@ -114,6 +120,19 @@ fn put_on(window: &NSWindow) {
     DRESSED.set(true);
     place(window);
     move_by_the_top();
+}
+
+/// the app has a theme of its own, whatever the rest of the Mac looks like
+fn tint(window: &NSWindow) {
+    let dark = DARK.get();
+    window.setAppearance(NSAppearance::appearanceNamed(unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } }).as_deref());
+    window.setBackgroundColor(Some(&*if dark { NSColor::blackColor() } else { NSColor::whiteColor() }));
+}
+
+pub fn shade(dark: bool) {
+    if DARK.replace(dark) != dark && DRESSED.get() {
+        later(sel!(shade:));
+    }
 }
 
 fn buttons(window: &NSWindow) -> Option<[Retained<objc2_app_kit::NSButton>; 3]> {

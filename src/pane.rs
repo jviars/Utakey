@@ -6,20 +6,23 @@ mod extensions;
 
 use macroquad::prelude::*;
 
-use crate::app::{App, Screen};
+use crate::app::looks::PARTS;
+use crate::app::{piano_of, App, Screen};
 use crate::film::opaque;
 use crate::labels::LabelKind;
 use crate::library::fmt_duration;
+use crate::pianos::Piano;
 use crate::portrait::busiest_moment;
 use crate::practice::{HandChoice, PracticeMode};
-use crate::registry::{WallpaperDef, PAPER, YOUR_PICTURE};
+use crate::registry::{hex_color, WallpaperDef, PAPER, YOUR_PICTURE, YOUR_THEME};
 use crate::motion::{settle, towards, Backdrop, SLIDES};
-use crate::render::gfx::{alpha, draw_into, fade, mix, ring, round_off, Shape};
-use crate::render::palette::{CHOSEN, EDGE, LINE, PANEL, SIDE, SOFT};
+use crate::render::gfx::{alpha, disc, draw_into, fade, fill, mix, ring, round_off, Shape};
+use crate::render::palette::{LIME, SOFT};
 use crate::render::piano::PianoLayout;
 use crate::render::scene::{Scene, Show};
 use crate::render::sheet::SheetLayout;
 use crate::render::words::{Fonts, Weight};
+use crate::render::theme::{hex, theme, Colours, Theme};
 use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Shading};
 use crate::ui::{draw_icon, Face, Icon, Lights, Scroll, Ui};
 
@@ -46,7 +49,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Practice, Tab::Look, Tab::Sound, Tab::Keyboard, Tab::Extensions];
+    pub const ALL: [Tab; 5] = [Tab::Practice, Tab::Look, Tab::Sound, Tab::Keyboard, Tab::Extensions];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -255,8 +258,8 @@ impl Pane {
         let mut rect = self.rect(app, sw, sh);
         rect.y += ui.rise;
         let view = if docked {
-            draw_rectangle(rect.x, rect.y, rect.w, rect.h, WHITE);
-            draw_rectangle(rect.x, rect.y, 1.0, rect.h, LINE);
+            draw_rectangle(rect.x, rect.y, rect.w, rect.h, theme().page);
+            draw_rectangle(rect.x, rect.y, 1.0, rect.h, theme().line);
             self.tabs(ui, rect, &mut tab);
             Rect::new(rect.x + 1.0, rect.y + 50.0, rect.w - 1.0, rect.h - 50.0)
         } else {
@@ -296,7 +299,7 @@ impl Pane {
         if missing > 0.0 {
             // from under the name of the section, so over the picture as well
             let top = if docked { view.y } else { rect.y + 56.0 };
-            draw_rectangle(view.x, top, view.w, view.y + view.h - top, alpha(WHITE, missing));
+            draw_rectangle(view.x, top, view.w, view.y + view.h - top, alpha(theme().page, missing));
         }
         ui.on_layer(0);
         ui.asleep = false;
@@ -332,7 +335,7 @@ impl Pane {
             }
             left += w + gap;
         }
-        draw_rectangle(rect.x, rect.y + 46.0, rect.w, 1.0, LINE);
+        draw_rectangle(rect.x, rect.y + 46.0, rect.w, 1.0, theme().line);
     }
 
     /// The sections down the side and the name of the one you are in. Gives
@@ -342,13 +345,13 @@ impl Pane {
         let words = side >= LIST;
         // only its left corners are round
         ui_side(rect, side);
-        draw_rectangle(rect.x + side - 1.0, rect.y + 1.0, 1.0, rect.h - 2.0, LINE);
+        draw_rectangle(rect.x + side - 1.0, rect.y + 1.0, 1.0, rect.h - 2.0, theme().line);
         if words {
             ui.text("Settings", rect.x + 22.0, rect.y + 38.0, 17.0, Weight::Semi, 1.0);
         }
         let line = |i: f32| Rect::new(rect.x + 12.0, rect.y + 62.0 + i * 38.0, side - 24.0, 36.0);
         let (marked, _) = self.marked(ui, (*tab as usize as f32, 0.0));
-        Shape::new(line(marked), 9.0).fill(CHOSEN);
+        Shape::new(line(marked), 9.0).fill(theme().chosen);
         for (i, each) in Tab::ALL.into_iter().enumerate() {
             let line = line(i as f32);
             let on = each == *tab;
@@ -380,8 +383,8 @@ impl Pane {
             gl_use_material(&preview.copying);
             draw_texture_ex(&preview.target.texture, place.x, place.y, WHITE, DrawTextureParams { dest_size: Some(vec2(place.w, place.h)), source, flip_y: true, ..Default::default() });
             gl_use_default_material();
-            round_off(place, 14.0, WHITE);
-            Shape::new(place, 14.0).outline(1.0, EDGE);
+            round_off(place, 14.0, theme().page);
+            Shape::new(place, 14.0).outline(1.0, theme().edge);
             top += place.h + 10.0;
         }
         Rect::new(right.x, rect.y + top, right.w - 1.0, rect.h - top - 12.0)
@@ -394,8 +397,8 @@ fn side(w: f32) -> f32 {
 
 fn ui_side(rect: Rect, side: f32) {
     let r = Rect::new(rect.x + 1.0, rect.y + 1.0, side, rect.h - 2.0);
-    Shape::new(r, 19.0).fill(SIDE);
-    draw_rectangle(r.x + r.w - 20.0, r.y, 19.0, r.h, SIDE);
+    Shape::new(r, 19.0).fill(theme().side);
+    draw_rectangle(r.x + r.w - 20.0, r.y, 19.0, r.h, theme().side);
 }
 
 // ---- how a page is laid out ----
@@ -423,7 +426,7 @@ impl Page<'_> {
 
     fn rule(&mut self) {
         self.y += 6.0;
-        draw_rectangle(self.x, self.y.round(), self.w, 1.0, LINE);
+        draw_rectangle(self.x, self.y.round(), self.w, 1.0, theme().line);
         self.y += 12.0;
     }
 
@@ -481,8 +484,8 @@ impl Page<'_> {
     fn stepper(&mut self, label: &str, hint: &str, words: &str, value: i32, range: std::ops::RangeInclusive<i32>) -> Option<i32> {
         let rect = self.place(label, hint, 38.0);
         let shape = Shape::new(rect, 10.0);
-        shape.fill(WHITE);
-        shape.outline(1.0, EDGE);
+        shape.fill(theme().page);
+        shape.outline(1.0, theme().edge);
         self.ui.centred(words, rect.x + rect.w / 2.0, rect.y + 19.0, 14.0, Weight::Medium, 1.0);
         let mut to = None;
         for (x, sign, by) in [(rect.x, "−", -1), (rect.x + rect.w - 44.0, "+", 1)] {
@@ -653,7 +656,7 @@ fn bookmarks(app: &mut App, page: &mut Page) {
         let ui = &mut *page.ui;
         let hover = ui.hover(row);
         if hover > 0.0 {
-            Shape::new(row, 10.0).fill(fade(PANEL, hover));
+            Shape::new(row, 10.0).fill(fade(theme().panel, hover));
         }
         let line = row.y + 25.0;
         ui.text(&fmt_duration(mark), x, line, 14.0, Weight::Medium, 1.0);
@@ -696,6 +699,9 @@ fn new_loop(button: usize, now: Option<(usize, usize)>, here: usize, bars: usize
 // ---- the look ----
 
 fn look(app: &mut App, page: &mut Page) {
+    page.heading("Theme");
+    themes(app, page);
+    page.rule();
     let mut changed = page.switch("Sheet music", "The page above the falling notes.", &mut app.settings.sheet_music);
     changed |= page.switch("Hide the top bar while playing", "It comes back when you move the mouse. In full screen it always hides.", &mut app.settings.focus);
 
@@ -718,6 +724,7 @@ fn look(app: &mut App, page: &mut Page) {
     }
     changed |= page.switch("Paler when quiet", "Loud notes stand out from soft ones.", &mut look.show_loudness);
     changed |= page.switch("Lines between the bars", "", &mut look.bar_lines);
+    changed |= page.switch("Lines between the octaves", "The upright ones, from the keys to the top.", &mut look.octave_lines);
     let effects = [(NoteEffect::None, "None"), (NoteEffect::Ripples, "Ripples"), (NoteEffect::Petals, "Petals"), (NoteEffect::Dust, "Dust")];
     changed |= page.pick("When a note is played", "", &effects, &mut look.note_effect);
 
@@ -748,6 +755,7 @@ fn look(app: &mut App, page: &mut Page) {
     if changed {
         app.look_changed();
     }
+    parts(app, page);
 }
 
 /// which words to write, out of more than fit side by side
@@ -764,7 +772,7 @@ fn written(page: &mut Page, label: &str, kinds: &[LabelKind], value: &mut LabelK
 
 fn hand_colours(app: &mut App, page: &mut Page) -> bool {
     const STEP: f32 = 46.0;
-    let ground = app.wallpaper().palette;
+    let ground = app.ground();
     let pairs = app.registry.color_pairs.clone();
     let room = if page.wide() { (page.w * 0.54).round() } else { page.w };
     let columns = ((room + 8.0) / STEP) as usize;
@@ -795,6 +803,123 @@ fn hand_colours(app: &mut App, page: &mut Page) -> bool {
     changed
 }
 
+/// pages that suit: light ones first, then dark ones
+const PAGES: [&str; 8] = ["#ffffff", "#fbf6ec", "#f1f4f8", "#f0f4ec", "#fbf1f0", "#141416", "#10172a", "#0f1d18"];
+const ACCENTS: [&str; 8] = ["#cdff0b", "#ffc02e", "#ff8f5c", "#ff7aa8", "#a78bfa", "#6cb6ff", "#4ade9e", "#9aa0a8"];
+
+/// what the page and its controls are made of
+fn themes(app: &mut App, page: &mut Page) {
+    const GAP: f32 = 12.0;
+    let columns = if page.wide() { 5 } else { 3 };
+    let w = (page.w - GAP * (columns - 1) as f32) / columns as f32;
+    let (x, y) = (page.x, page.y + 2.0);
+    let own = app.settings.own_theme.as_ref().and_then(|own| own.theme().ok());
+    let mut all: Vec<(String, String, Option<Theme>)> = app.registry.themes.iter().map(|t| (t.id.clone(), t.name.clone(), Some(t.theme))).collect();
+    all.push((YOUR_THEME.into(), "Your own".into(), own));
+    for (i, (id, name, look)) in all.iter().enumerate() {
+        let rect = Rect::new(x + (i % columns) as f32 * (w + GAP), y + (i / columns) as f32 * 88.0, w, 76.0);
+        if theme_tile(page.ui, *look, rect, name, app.theme_id() == id) {
+            app.choose_theme(id);
+        }
+    }
+    page.y += all.len().div_ceil(columns) as f32 * 88.0 + 6.0;
+    if let (Some(by), _) = app.panels.changed_by() {
+        page.note(&format!("{} changes the colours for now. Choose one here to have yours back.", app.host.name(by)));
+    }
+    let Some(before) = app.own_colours().filter(|_| app.theme_id() == YOUR_THEME) else { return };
+    let mut own = before.clone();
+    // what was made for the old page may not be read on the new one
+    if colour_row(page, "Page", "Words follow by themselves, dark or light.", "own-page", &PAGES, &mut own.page) {
+        own = Colours { page: own.page, accent: own.accent, ..Default::default() };
+    }
+    let mut accent = own.accent.clone().unwrap_or_else(|| hex(LIME));
+    colour_row(page, "Here and now", "The bar you are in, and the keys that sound.", "own-accent", &ACCENTS, &mut accent);
+    own.accent = Some(accent);
+    if let Err(why) = own.theme() {
+        page.note(&format!("Not used yet: {why}."));
+    }
+    if own != before {
+        app.set_own_colours(own);
+    }
+}
+
+/// some colours to pick from, and a field for any other
+fn colour_row(page: &mut Page, label: &str, hint: &str, id: &str, some: &[&str], value: &mut String) -> bool {
+    const STEP: f32 = 34.0;
+    let room = if page.wide() { (page.w * 0.54).round() } else { page.w };
+    let columns = ((room / STEP) as usize).clamp(1, some.len());
+    let rows = some.len().div_ceil(columns) as f32;
+    let rect = page.place(label, hint, rows * STEP + 48.0);
+    let ui = &mut *page.ui;
+    let before = value.clone();
+    for (i, colour) in some.iter().enumerate() {
+        let (cx, cy) = (rect.x + 14.0 + (i % columns) as f32 * STEP, rect.y + 16.0 + (i / columns) as f32 * STEP);
+        disc(cx, cy, 10.5, hex_color(colour).unwrap_or(WHITE));
+        ring(cx, cy, 11.0, 1.0, ui.ink(0.22));
+        let around = Rect::new(cx - 16.0, cy - 16.0, 32.0, 32.0);
+        let ringed = ui.glow(around, Lights::Playing, value.eq_ignore_ascii_case(colour)).max(0.3 * ui.hover(around));
+        if ringed > 0.0 {
+            ring(cx, cy, 14.5, 1.5 + 0.5 * ringed, ui.ink(ringed));
+        }
+        if ui.clicked(around) {
+            *value = colour.to_string();
+        }
+    }
+    ui.text_field(id, Rect::new(rect.x, rect.y + rows * STEP + 6.0, 124.0f32.min(rect.w), 38.0), value, "#0f0f10", None);
+    value.truncate(value.char_indices().nth(9).map_or(value.len(), |(i, _)| i));
+    *value != before
+}
+
+/// the app in small: its page, a card, two lines of words and the moment
+fn theme_tile(ui: &mut Ui, look: Option<Theme>, rect: Rect, name: &str, chosen: bool) -> bool {
+    let face = Shape::new(Rect { h: rect.h - 24.0, ..rect }, 10.0);
+    let r = face.rect;
+    match look {
+        None => {
+            face.fill(theme().panel);
+            draw_icon(Icon::Plus, r.x + r.w / 2.0, r.y + r.h / 2.0, 18.0, ui.ink(1.0));
+        }
+        Some(look) => {
+            face.fill(look.page);
+            let x = r.x + 12.0;
+            fill(x, r.y + 13.0, r.w * 0.42, 6.0, 3.0, look.ink);
+            fill(x, r.y + 24.0, r.w * 0.3, 5.0, 2.5, look.idle);
+            fill(x, r.y + 34.0, r.w * 0.36, 5.0, 2.5, look.idle);
+            let last = r.x + r.w - 12.0;
+            fill(last - 24.0, r.y + 13.0, 8.0, 26.0, 3.0, look.accent);
+            fill(last - 11.0, r.y + 21.0, 8.0, 18.0, 3.0, look.ink);
+        }
+    }
+    let hover = ui.hover(rect);
+    face.outline(1.0, ui.ink(0.14 + 0.26 * hover));
+    let ringed = ui.glow(rect, Lights::Playing, chosen);
+    if ringed > 0.0 {
+        Shape::new(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), 13.0).outline(2.0, ui.ink(ringed));
+    }
+    let name = ui.fonts.fit(name, 13.0, Weight::Regular, rect.w + 6.0);
+    ui.centred(&name, rect.x + rect.w / 2.0, rect.y + rect.h - 7.0, 13.0, Weight::Regular, if chosen { 1.0 } else { SOFT });
+    ui.clicked(rect)
+}
+
+/// what there is to see on Home and in the player's top row
+fn parts(app: &mut App, page: &mut Page) {
+    for (heading, home) in [("What Home shows", true), ("What the player's top row shows", false)] {
+        page.rule();
+        page.heading(heading);
+        for part in PARTS.iter().filter(|p| p.home == home) {
+            let mut shown = app.shows(part.id);
+            if page.switch(part.name, "", &mut shown) {
+                app.show_part(part.id, shown);
+            }
+        }
+    }
+    let (_, hiding) = app.panels.changed_by();
+    if !hiding.is_empty() {
+        let names: Vec<&str> = hiding.iter().map(|by| app.host.name(by)).collect();
+        page.note(&format!("{} keeps some of these away for now. Switch them on here to have them back.", names.join(" and ")));
+    }
+}
+
 /// half of a circle, on the left (-1) or right (1) of its middle
 fn half_disc(cx: f32, cy: f32, r: f32, side: f32, color: Color) {
     let mut vertices = vec![Vertex::new(cx, cy, 0.0, 0.0, 0.0, color)];
@@ -812,9 +937,9 @@ fn wallpaper_tile(app: &mut App, ui: &mut Ui, def: Option<&WallpaperDef>, rect: 
     let chosen = def.is_some_and(|d| d.id == app.settings.wallpaper_id);
     match def.map(|def| app.wallpapers.small(def)) {
         Some(Some(paper)) => paper.paint(&face, WHITE),
-        Some(None) => face.fill(PANEL),
+        Some(None) => face.fill(theme().panel),
         None => {
-            face.fill(PANEL);
+            face.fill(theme().panel);
             draw_icon(Icon::Plus, face.rect.x + face.rect.w / 2.0, face.rect.y + face.rect.h / 2.0, 18.0, ui.ink(1.0));
         }
     }
@@ -861,7 +986,7 @@ fn wallpapers(app: &mut App, page: &mut Page) {
     }
     if choose {
         if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file() {
-            app.choose_picture(&path);
+            app.or_say(|app| app.choose_picture(&path));
         }
     }
 }
@@ -903,8 +1028,9 @@ fn sounds(app: &mut App, page: &mut Page) {
         let chosen = sound.id == app.settings.sound_id;
         let yours = sound.origin == "user";
         let from = app.extensions.iter().find(|e| e.id == sound.origin).map(|e| e.name.clone());
-        let row = Rect::new(page.x, page.y, page.w, 44.0);
-        let bin = Rect::new(row.x + row.w - 42.0, row.y + 3.0, 38.0, 38.0);
+        let credit = piano_of(&sound).map(Piano::credit).unwrap_or_default();
+        let row = Rect::new(page.x, page.y, page.w, row_height(&credit));
+        let bin = Rect::new(row.x + row.w - 42.0, row.y + row.h / 2.0 - 19.0, 38.0, 38.0);
         // taken first: it lies on the row
         let gone = yours && page.ui.clicked(bin);
         let state = match (chosen, app.sound_is_coming()) {
@@ -913,7 +1039,7 @@ fn sounds(app: &mut App, page: &mut Page) {
             _ => "",
         };
         let said = from.filter(|_| state.is_empty()).unwrap_or(state.to_string());
-        let pressed = choice_row(page, &sound.name, &said, chosen, if yours { 34.0 } else { 0.0 });
+        let pressed = tall_row(page, &sound.name, &credit, &said, chosen, if yours { 34.0 } else { 0.0 });
         if yours {
             let hover = page.ui.hover(bin);
             draw_icon(Icon::Bin, bin.x + 19.0, bin.y + 19.0, 16.0, page.ui.ink(SOFT + (1.0 - SOFT) * hover));
@@ -927,11 +1053,52 @@ fn sounds(app: &mut App, page: &mut Page) {
     }
     if page.buttons(&[(Some(Icon::Plus), "Add a SoundFont")]).is_some() {
         if let Some(file) = rfd::FileDialog::new().add_filter("SoundFonts", &["sf2"]).pick_file() {
-            app.add_sound(&file);
+            app.or_say(|app| app.add_sound(&file));
         }
     }
     page.y -= 4.0;
     page.note("Any .sf2 file with a piano in it. The app keeps a copy.");
+    more_pianos(app, page);
+}
+
+/// pianos that others have recorded and given away, to download
+fn more_pianos(app: &mut App, page: &mut Page) {
+    let offers: Vec<&'static Piano> = app.pianos_to_get().collect();
+    if offers.is_empty() {
+        return;
+    }
+    page.rule();
+    page.heading("More pianos");
+    page.note("Free, recorded by others and shared for everyone. Each is downloaded only if you want it.");
+    for piano in &offers {
+        let row = Rect::new(page.x, page.y, page.w, row_height("credit"));
+        let button = Rect::new(row.x + row.w - 42.0, row.y + row.h / 2.0 - 19.0, 38.0, 38.0);
+        let coming = app.downloading(piano).map(|d| d.progress());
+        // taken first: it lies on the row
+        let stop = coming.is_some() && page.ui.clicked(button);
+        let (said, credit) = match coming {
+            None => (piano.megabytes(), piano.credit()),
+            Some(Some(part)) => (format!("{:.0}%", (part * 100.0).floor()), String::new()),
+            Some(None) => ("Unpacking".into(), String::new()),
+        };
+        let pressed = tall_row(page, piano.name, if coming.is_some() { " " } else { &credit }, &said, false, 34.0);
+        let icon = if coming.is_some() { Icon::Close } else { Icon::Fetch };
+        let hover = page.ui.hover(if coming.is_some() { button } else { row });
+        draw_icon(icon, button.x + 19.0, button.y + 19.0, 16.0, page.ui.ink(SOFT + (1.0 - SOFT) * hover));
+        if let Some(part) = coming {
+            let track = Rect::new(row.x + 14.0, row.y + 41.0, row.w - 150.0, 4.0);
+            Shape::new(track, 2.0).fill(theme().edge);
+            Shape::new(Rect::new(track.x, track.y, (track.w * part.unwrap_or(1.0)).max(4.0), 4.0), 2.0).fill(page.ui.ink(1.0));
+        }
+        if stop {
+            app.stop_downloading(piano);
+        } else if pressed && coming.is_none() {
+            app.download_piano(piano);
+        }
+    }
+    if page.buttons(&[(Some(Icon::Outward), "Where they come from")]).is_some() {
+        extensions::visit(app, offers[0].page);
+    }
 }
 
 // ---- what you play on ----
@@ -987,17 +1154,27 @@ fn device_row(page: &mut Page, name: &str, connected: bool) -> bool {
 /// one of several to choose from, with a word at its end and `keep` free
 /// beyond that
 fn choice_row(page: &mut Page, name: &str, said: &str, chosen: bool, keep: f32) -> bool {
-    let row = Rect::new(page.x, page.y, page.w, 44.0);
-    page.y += 52.0;
+    tall_row(page, name, "", said, chosen, keep)
+}
+
+fn row_height(under: &str) -> f32 {
+    if under.is_empty() { 44.0 } else { 60.0 }
+}
+
+/// the same with a second line under its name
+fn tall_row(page: &mut Page, name: &str, under: &str, said: &str, chosen: bool, keep: f32) -> bool {
+    let row = Rect::new(page.x, page.y, page.w, row_height(under));
+    page.y += row.h + 8.0;
     let ui = &mut *page.ui;
     let shape = Shape::new(row, 11.0);
-    shape.fill(if chosen { CHOSEN } else { mix(WHITE, PANEL, ui.hover(row)) });
-    shape.outline(1.0, EDGE);
+    shape.fill(if chosen { theme().chosen } else { mix(theme().page, theme().panel, ui.hover(row)) });
+    shape.outline(1.0, theme().edge);
     let said = ui.fonts.fit(said, 13.0, Weight::Regular, row.w * 0.4);
     let taken = ui.fonts.width(&said, 13.0, Weight::Regular);
     let room = row.w - 28.0 - keep - if taken > 0.0 { taken + 14.0 } else { 0.0 };
-    ui.text(&ui.fonts.fit(name, 14.0, Weight::Medium, room), row.x + 14.0, row.y + 27.0, 14.0, Weight::Medium, 1.0);
-    ui.text_right(&said, row.x + row.w - 14.0 - keep, row.y + 27.0, 13.0, Weight::Regular, SOFT);
+    ui.text(&ui.fonts.fit(name, 14.0, Weight::Medium, room), row.x + 14.0, row.y + if under.is_empty() { 27.0 } else { 25.0 }, 14.0, Weight::Medium, 1.0);
+    ui.text(&ui.fonts.fit(under, 13.0, Weight::Regular, room), row.x + 14.0, row.y + 45.0, 13.0, Weight::Regular, SOFT);
+    ui.text_right(&said, row.x + row.w - 14.0 - keep, row.y + row.h / 2.0 + 5.0, 13.0, Weight::Regular, SOFT);
     ui.clicked(row)
 }
 

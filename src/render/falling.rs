@@ -5,9 +5,10 @@ use macroquad::prelude::*;
 use crate::labels::{label_for, LabelKind};
 use crate::midi::{Hand, Score};
 use crate::render::gfx::{alpha, fade, mix, rgb, shadow, smooth, Shape};
-use crate::render::palette::{is_pale, rich, Palette, INK, LIME, LIME_EDGE};
+use crate::render::palette::{is_pale, rich, Palette, JET};
 use crate::render::piano::{is_black, KeyLight, KeyLights, PianoLayout};
 use crate::render::words::{Fonts, Weight};
+use crate::render::theme::theme;
 use crate::settings::{NoteShape, NoteStyle};
 
 /// How the space above the keys maps time to height.
@@ -104,8 +105,8 @@ impl Bar<'_> {
     fn body(&self) -> Color {
         match (self.sounding, self.palette.one_colour()) {
             (false, _) => self.color,
-            (true, true) => LIME,
-            (true, false) if self.palette.is_light() => mix(self.color, INK, 0.25),
+            (true, true) => theme().accent,
+            (true, false) if self.palette.is_light() => mix(self.color, JET, 0.25),
             (true, false) => mix(self.color, WHITE, 0.42),
         }
     }
@@ -127,7 +128,7 @@ impl Bar<'_> {
                 if r.y > self.field.ceiling {
                     shadow(Rect::new(r.x, r.y + 5.0, r.w, r.h), RADIUS, 14.0, seen(Color::new(0.0, 0.0, 0.0, if self.palette.is_light() { 0.16 } else { 0.28 }), middle));
                 }
-                let (light, dark) = (mix(body, WHITE, 0.3), mix(body, INK, 0.18));
+                let (light, dark) = (mix(body, WHITE, 0.3), mix(body, JET, 0.18));
                 let bend = r.y + r.h * 0.38;
                 let heights = [veil[0], veil[1], veil[2], veil[3], veil[4], bend];
                 self.shape.fill_with(&heights, |y| {
@@ -143,7 +144,7 @@ impl Bar<'_> {
         }
         // lime alone is lost on white
         if self.sounding && self.palette.is_light() && self.palette.one_colour() {
-            self.shape.outline_with(1.5, &veil, |y| seen(LIME_EDGE, y));
+            self.shape.outline_with(1.5, &veil, |y| seen(theme().accent_edge, y));
         }
     }
 }
@@ -198,6 +199,8 @@ pub fn draw_falling(score: &Score, t: f32, field: &FallField, layout: &PianoLayo
             let color = match (blacks, n.hand) {
                 (false, _) => base,
                 _ if palette.is_light() => rich(base, 0.38, 0.6),
+                // black and white has no colour to make stronger
+                _ if palette.one_colour() => mix(base, JET, 0.2),
                 (true, Hand::L) => rich(base, 0.6, 0.42),
                 (true, Hand::R) => rich(base, 0.58, 0.45),
             };
@@ -237,7 +240,7 @@ pub fn draw_falling(score: &Score, t: f32, field: &FallField, layout: &PianoLayo
             let foot = bottom.min(line) - size * 0.45;
             if foot - size > top && size >= 7.0 {
                 let clear = bar.hollow || (look.style == NoteStyle::Glass && !palette.is_light());
-                let ink = if clear && !bar.sounding { palette.line() } else if is_pale(bar.body()) { INK } else { WHITE };
+                let ink = if clear && !bar.sounding { palette.line() } else if is_pale(bar.body()) { JET } else { WHITE };
                 fonts.centred(&text, rect.x + rect.w / 2.0, foot - size * 0.36, size, Weight::Medium, alpha(ink, 0.95 * field.seen(foot - size)));
             }
         }

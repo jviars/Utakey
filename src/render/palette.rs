@@ -1,33 +1,18 @@
-//! The colours everything is painted in. The page, its controls and the sheet
-//! music are black on white, always. Only the space the notes fall through
-//! takes its colours from the wallpaper: each brings its own darkest shade and
-//! two hand colours that read well on it.
+//! The colours of the notes. The page, its controls and the sheet music take
+//! theirs from the theme, in `theme.rs`. Only the space the notes fall through
+//! has its own, from the wallpaper: each brings its darkest shade and two hand
+//! colours that read well on it.
 
 use macroquad::prelude::Color;
 
 use crate::midi::Hand;
 use crate::render::gfx::{mix, rgb};
+use crate::render::theme::theme;
 
-/// words, and whatever else is black
-pub const INK: Color = rgb(0x0F0F10);
-/// black under the mouse
-pub const INK_LIT: Color = rgb(0x2B2B2E);
-/// cards that sit in the page
-pub const PANEL: Color = rgb(0xF5F5F6);
-/// the bar down the side of Home
-pub const SIDE: Color = rgb(0xFAFAFA);
-/// what is chosen, and what is under the mouse
-pub const CHOSEN: Color = rgb(0xEFEFF0);
-/// thin lines between things
-pub const LINE: Color = rgb(0xE9E9EB);
-/// the edge of a button or a field
-pub const EDGE: Color = rgb(0xDEDEE1);
-/// a bar with nothing in it yet
-pub const IDLE: Color = rgb(0xC9C9CE);
-/// here and now: the bar you are in, the keys that sound
+/// black, whatever the theme: the black keys, and words on something light
+pub const JET: Color = rgb(0x0F0F10);
+/// here and now, unless a theme has another colour for it
 pub const LIME: Color = rgb(0xCDFF0B);
-/// around lime on white, which would be hard to see without it
-pub const LIME_EDGE: Color = rgb(0x8FB500);
 /// words and lines on a dark wallpaper
 pub const CREAM: Color = rgb(0xFFF8EC);
 
@@ -61,7 +46,7 @@ impl Palette {
 
     /// what reads on the wallpaper
     pub fn line(&self) -> Color {
-        if self.is_light() { INK } else { CREAM }
+        if self.is_light() { JET } else { CREAM }
     }
 
     /// both hands in one colour are told apart by their shape: the left is
@@ -72,7 +57,7 @@ impl Palette {
 
     /// a note, or a key, while it sounds
     pub fn sounding(&self, hand: Hand) -> Color {
-        if self.one_colour() { LIME } else { self.hand(hand) }
+        if self.one_colour() { theme().accent } else { self.hand(hand) }
     }
 }
 
@@ -116,7 +101,7 @@ mod tests {
 
     #[test]
     fn greys_stay_grey() {
-        assert_eq!(rich(INK, 0.6, 1.0), INK);
+        assert_eq!(rich(JET, 0.6, 1.0), JET);
         assert_eq!(rich(CREAM, 0.6, 0.0), CREAM);
     }
 

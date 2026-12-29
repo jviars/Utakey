@@ -22,6 +22,13 @@ pub fn dress(row: f32) {
     }
 }
 
+/// what the system draws of the window goes with a page this dark
+pub fn shade(dark: bool) {
+    if !crate::harness::is_running() {
+        system::shade(dark);
+    }
+}
+
 /// how much of the left end of the top row the coloured buttons take, or 0
 pub fn lights() -> f32 {
     if crate::harness::is_running() {

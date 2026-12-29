@@ -11,9 +11,9 @@ use macroquad::prelude::*;
 use crate::library::PieceEntry;
 use crate::midi::{Hand, Score};
 use crate::render::gfx::{alpha, fill, rgb, smooth};
-use crate::render::palette::{CHOSEN, IDLE, INK};
 use crate::render::sheet::SheetRenderer;
 use crate::render::sheet_model::engrave;
+use crate::render::theme::theme;
 
 pub struct Portrait {
     pub wave: Wave,
@@ -50,7 +50,7 @@ impl Portrait {
 pub fn draw_orb(portrait: Option<&Portrait>, x: f32, y: f32, size: f32) {
     match portrait {
         Some(portrait) => portrait.draw_orb(x, y, size, 1.0),
-        None => fill(x, y, size, size, size / 2.0, CHOSEN),
+        None => fill(x, y, size, size, size / 2.0, theme().chosen),
     }
 }
 
@@ -196,7 +196,7 @@ impl Wave {
         for (i, height) in self.steps(count).into_iter().enumerate() {
             let wide = step * 0.5;
             let tall = (height * rect.h).max(wide);
-            let color = if (i as f32 + 0.5) / count as f32 <= played { INK } else { IDLE };
+            let color = if (i as f32 + 0.5) / count as f32 <= played { theme().ink } else { theme().idle };
             fill(rect.x + i as f32 * step, rect.y + (rect.h - tall) / 2.0, wide, tall, wide / 2.0, alpha(color, strength));
         }
     }

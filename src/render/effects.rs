@@ -8,8 +8,9 @@ use macroquad::prelude::*;
 
 use crate::midi::{Hand, Score};
 use crate::render::gfx::{alpha, mix, rgb, smooth, wash};
-use crate::render::palette::{Palette, LIME_EDGE};
+use crate::render::palette::Palette;
 use crate::render::piano::PianoLayout;
+use crate::render::theme::theme;
 use crate::settings::{AirEffect, NoteEffect};
 
 /// a tiny repeatable noise — particles must not flicker frame to frame
@@ -68,7 +69,7 @@ impl NoteEffects {
                 seed: self.count.wrapping_mul(977),
                 x: layout.centre(n.p),
                 size: (0.55 + n.d * 0.5).min(1.0) * (0.75 + n.v * 0.25),
-                color: if palette.is_light() && palette.one_colour() { LIME_EDGE } else { palette.sounding(n.hand) },
+                color: if palette.is_light() && palette.one_colour() { theme().accent_edge } else { palette.sounding(n.hand) },
             });
         }
         self.bursts.iter_mut().for_each(|b| b.age += dt);

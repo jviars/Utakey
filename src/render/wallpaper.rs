@@ -9,6 +9,7 @@ use macroquad::prelude::*;
 
 use crate::registry::{WallpaperDef, WallpaperSource};
 use crate::render::gfx::{alpha, cover, field, rgb, smooth, Shape};
+use crate::render::theme::theme;
 use crate::settings::Shading;
 
 /// a wallpaper ready to be painted into any shape
@@ -17,6 +18,8 @@ pub struct Paper {
     texture: Texture2D,
     /// a gradient takes on the shape of its frame; a picture is cropped to it
     stretches: bool,
+    /// white, to be tinted like the page
+    blank: bool,
 }
 
 impl Paper {
@@ -26,6 +29,7 @@ impl Paper {
         } else {
             cover(self.texture.width(), self.texture.height(), shape.rect.w, shape.rect.h)
         };
+        let tint = if self.blank { Color { a: tint.a, ..theme().page } } else { tint };
         shape.picture(&self.texture, source, tint);
     }
 }
@@ -72,7 +76,7 @@ impl Wallpapers {
             self.sharp = Some((def.id.clone(), read(&def.source)?));
         }
         let Some((_, picture)) = &self.sharp else { return Err("couldn't be read".into()) };
-        let paper = Paper { texture: if blur > 0.0 { blurred(picture, blur) } else { upload(picture) }, stretches: def.source.is_gradient() };
+        let paper = Paper { texture: if blur > 0.0 { blurred(picture, blur) } else { upload(picture) }, stretches: def.source.is_gradient(), blank: matches!(def.source, WallpaperSource::Paper) };
         self.made_this_frame = true;
         self.shown = Some((def.id.clone(), blur, paper.clone()));
         Ok(paper)
@@ -91,7 +95,7 @@ impl Wallpapers {
         let paper = read(&def.source).ok().map(|picture| {
             let scale = 400.0 / picture.width() as f32;
             let small = ::image::imageops::thumbnail(&picture, 400, ((picture.height() as f32 * scale) as u32).max(1));
-            Paper { texture: upload(&small), stretches: def.source.is_gradient() }
+            Paper { texture: upload(&small), stretches: def.source.is_gradient(), blank: matches!(def.source, WallpaperSource::Paper) }
         });
         self.small.insert(def.id.clone(), paper.clone());
         paper

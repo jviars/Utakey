@@ -1,12 +1,12 @@
 # Extensions
 
 An extension adds something to Subarashi Player: a wallpaper, a piano sound,
-pieces to play, or a program that listens to your playing, shows a panel, writes
-on the music or takes over the controls. It is a folder with an
+a theme, pieces to play, or a program that listens to your playing, shows a
+panel or a whole page, draws over the falling notes or takes over the controls. It is a folder with an
 `extension.toml` in it, passed on as one `.spext` file.
 
-- **Packs** bring wallpapers, hand colours, piano sounds and pieces. Nothing in
-  them runs.
+- **Packs** bring themes, wallpapers, hand colours, piano sounds and pieces.
+  Nothing in them runs.
 - **Integrations** are programs, in any language. They can bring all that a pack
   can as well.
 
@@ -70,7 +70,8 @@ You already have a folder? **Make one**, then **Choose a folder**.
 | `player.say(text)` | a short message at the bottom of the window |
 | `player.state()`, `score()`, `library()`, `recordings()` | how things stand |
 | `player.show_panel(title, blocks)`, `close_panel()` | a panel |
-| `player.label(text)`, `marks([...])`, `light(keys)` | on the music and the keys |
+| `player.label(text)`, `marks([...])`, `light(keys)`, `draw([...])` | on the music and the keys |
+| `player.wear(page, accent=...)`, `hide("week", ...)` | what the app looks like while it runs |
 | `player.play(notes)` | sound notes of its own |
 | `player.save(name, value)`, `load(name)` | keep something for next time |
 | `player.after(seconds, name)` | an event of your own, `timer`, in a while |
@@ -91,7 +92,7 @@ files, or with more than 512 MB in it once unpacked.
 
 | | |
 | --- | --- |
-| `examples/twilight-pack` | a pack: a wallpaper and hand colours |
+| `examples/twilight-pack` | a pack: a theme, a wallpaper and hand colours |
 | `examples/gentle-coach` | the least an integration can be, without `subarashi.py` |
 | `extensions/chord-names` | words over the music, a panel, a list of buttons |
 | `extensions/ear-training` | a game: sounds, keys to press, saved progress |
@@ -118,6 +119,19 @@ icon = "icon.png"         # square
 Any number of each, in a pack or an integration. Files lie in the same folder.
 
 ```toml
+[[themes]]
+name = "Dusk"
+page = "#151a2b"          # everything lies on this; light or dark
+# optional: what is left out is worked out from the page
+ink = "#f2efe9"           # words, and the buttons that matter most
+accent = "#e8b04b"        # the bar you are in, and the keys that sound
+side = "#1a2034"          # the bar at the side of Home
+panel = "#20273d"         # what stands out from the page a little
+chosen = "#2a3250"        # the line you are on
+line = "#262e47"          # between two parts
+edge = "#39425f"          # around a button
+idle = "#4b5475"          # what is switched off, or still to come
+
 [[wallpapers]]
 name = "Evening"
 file = "evening.png"      # png or jpeg
@@ -141,6 +155,9 @@ title = "Evening song"
 composer = "Me"
 file = "evening.mid"      # MIDI or MusicXML
 ```
+
+A theme that can't be read, with words too close to the page, is left out, and the
+page of the extension says so. Themes are chosen in Settings, under Look.
 
 Pieces wait on Home under **To start with** until you add them.
 
@@ -168,11 +185,12 @@ so look for other programs where they are usually installed too.
 | `library.read` | read your pieces, practice history and recordings |
 | `score.read` | read the notes of your pieces |
 | `library.add` | add MIDI and MusicXML files to the library |
-| `look.change` | read and change wallpaper, colours, effects and labels |
+| `look.change` | read and change wallpaper, colours, effects and labels, dress the app in a theme and put parts of it away |
 | `panel.show` | show panels |
-| `music.mark` | write on the music, light up keys |
+| `music.mark` | write on the music, draw over the falling notes, light up keys |
 | `sound.play` | play notes of its own |
 | `video.frames` | have the player film a piece for it |
+| `app.control` | use everything in the app that you can use: every menu, every setting, the window itself |
 | `network` | nothing in the player, but say so if it uses the internet: people are told |
 
 ### Settings
@@ -212,6 +230,8 @@ about = "piece"                 # in the menu of every piece. "player" puts it
                                 # in the player's; without it, it is on the
                                 # extension's page
 shortcut = "E"                  # with Shift and Command, or Control
+bar = true                      # a small button in the player's top row too
+icon = "outward"                # what is on that button
 hint = "A sentence on the card" # the rest is optional
 button = "Export"
 
@@ -227,7 +247,10 @@ With choices or a hint it opens a card first. Then the program hears:
 {"event": "action", "action": "export", "choices": {"size": "1080p"}, "piece": "bundled.canon", "title": "Canon in D", "composer": "Johann Pachelbel", "loop": [12, 20]}
 ```
 
-On a Mac, actions are in the menu bar as well, under **Extensions**.
+On a Mac, actions are in the menu bar as well, under **Extensions**. The icons
+there are to choose from: `tiles`, `home`, `folder`, `tune`, `sound`, `keys`,
+`practice`, `picture`, `play`, `tick`, `plus`, `search`, `pencil`, `chart`,
+`outward` and `fetch`.
 
 ## Talking to the player
 
@@ -317,8 +340,9 @@ about errors.
 
 You say what is in it and the player draws it, with the name of the extension on
 it. Send it again to change it. `place` is `player` (beside the music), `home`,
-`everywhere`, or `side`, a small card at the side of Home. Up to three at once
-if you name them: `"panel": "scores"`.
+`everywhere`, `side`, a small card at the side of Home, or `page`: a whole page,
+with a line of its own in the bar at the side of Home and an `icon` beside it
+if you name one. Up to three at once if you name them: `"panel": "scores"`.
 
 | `type` | With |
 | --- | --- |
@@ -352,6 +376,35 @@ stands above them until the next, `timeline` is on the line at the top. Each
 next request. All of it is wiped when another piece opens, so send it again after
 `song_loaded`.
 
+### Drawing over the notes
+
+```json
+{"do": "draw", "shapes": [{"shape": "box", "from": {"at": 60.5, "pitch": 60}, "to": {"at": 62.5, "pitch": 72}, "colour": "#6cb6ff", "strength": 0.2, "round": 10}, {"shape": "line", "from": {"at": 61, "pitch": 50}, "to": {"at": 63, "pitch": 60}, "width": 3}, {"shape": "dot", "at": {"at": 61, "pitch": 50}, "size": 7}, {"shape": "text", "at": {"x": 0.5, "y": 0.2}, "text": "Softly", "size": 22}]}
+{"do": "draw", "shapes": []}
+```
+
+Shapes over the space the notes fall through: a `box` (with an `edge` it is only
+an outline that wide), a `line`, a `dot` or `text`. A place is a moment, `at`, and
+a `pitch`, and then the shape comes down with the notes; or `x` and `y`, from 0 to
+1 across and down that space, and then it stands still. You can mix the two. A
+pitch of 60.5 lies between two keys. Without a `colour` it has the one of lines on
+the wallpaper. Each `draw` replaces the last one, with up to 1000 shapes, and all
+of them go when another piece opens.
+
+### The look of the app
+
+```json
+{"do": "set_theme", "theme": {"page": "#10172a", "accent": "#6cb6ff"}}
+{"do": "set_theme", "theme": null}
+{"do": "hide", "parts": ["names", "timeline"]}
+```
+
+`set_theme` dresses the whole app, with the same colours as a theme in the
+manifest. `hide` puts parts of it away: `card`, `search` and `week` on Home;
+`names`, `record` and `timeline` in the player's top row. Both last as long as the
+extension is on, and what the person chose comes back by itself. Settings says
+whose colours these are, and what the person chooses there always wins.
+
 ### Sounds
 
 ```json
@@ -381,6 +434,48 @@ The player films the piece looking the way the player looks now. Listen on
 from 240 to 4320 pixels each way, in even numbers, at 10 to 120 frames a second.
 `piece`, `title`, `sheet_music`, `from` and `to` are optional; without
 `sheet_music` it is there if the player shows it. See `extensions/video-export`.
+
+### Everything else
+
+With `app.control` an extension can do what the person at the computer can do.
+Ask for it only if that is what it is for: it is the first thing the player says
+about it. This is how `extensions/ai-agents` works.
+
+```json
+{"do": "get", "what": "commands"}
+{"do": "run", "command": "settings:look"}
+{"do": "get", "what": "settings"}
+{"do": "change", "settings": {"theme": "Dark", "octave_lines": false, "show_week": false}}
+{"do": "set_theme", "theme": {"page": "#fbf6ec"}, "keep": true}
+{"do": "edit_piece", "piece": "bundled.canon", "title": "Canon"}
+{"do": "remove_piece", "piece": "my-piece"}
+{"do": "get", "what": "starters"}
+{"do": "add_starter", "piece": "bundled.canon"}
+{"do": "bookmark", "bar": 12}
+{"do": "use_recording", "number": 1, "action": "play"}
+{"do": "hear", "what": "both"}
+{"do": "add_file", "path": "/full/path/to/upright.sf2"}
+{"do": "get", "what": "pianos"}
+{"do": "download_piano", "piano": "Kawai Upright"}
+{"do": "get", "what": "extensions"}
+{"do": "use_extension", "extension": "chord-names", "on": true}
+{"do": "press_keys", "keys": [60, 64, 67], "seconds": 0.5}
+{"do": "get", "what": "picture"}
+{"do": "click", "x": 720, "y": 450}
+{"do": "point", "x": 720, "y": 450}
+{"do": "scroll", "x": 720, "y": 450, "down": 200}
+{"do": "type", "text": "elise"}
+{"do": "press_key", "key": "Escape"}
+```
+
+`commands` are the lines of the menus and `settings` every setting with what it
+may be; `run` and `change` take their names. A theme with `keep` becomes the
+person's own, in place of the one they put together before. `picture` writes what is in the window
+to a file and says which. Places are in points from the top left of the window.
+
+Some things stay with the person: whether an extension may be switched on, the
+card that asks before something is removed for good, choosing files in the
+system's own window, and the clipboard.
 
 ## What stays the same
 

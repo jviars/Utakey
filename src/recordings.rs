@@ -7,8 +7,9 @@ use crate::app::recording::{keep, takes_of, Heard, Take};
 use crate::app::App;
 use crate::library::{describe_last_played, fmt_clock, fmt_duration};
 use crate::render::gfx::Shape;
-use crate::render::palette::{EDGE, LINE, SOFT};
+use crate::render::palette::SOFT;
 use crate::render::words::Weight;
+use crate::render::theme::theme;
 use crate::ui::{Face, Icon, Scroll, Ui};
 
 /// with the panels of extensions, never where those are
@@ -35,8 +36,8 @@ pub fn beside_the_notes(app: &mut App, ui: &mut Ui, air: Rect) {
     ui.on_layer(LAYER);
     ui.sheet_shadow(rect, 16.0);
     let shape = Shape::new(rect, 16.0);
-    shape.fill(WHITE);
-    shape.outline(1.0, EDGE);
+    shape.fill(theme().page);
+    shape.outline(1.0, theme().edge);
     let (x, inner) = (rect.x + 18.0, rect.w - 36.0);
     ui.text("Your recording", x, rect.y + 28.0, 14.0, Weight::Semi, 1.0);
     ui.text(&ui.fonts.fit(&words, 13.0, Weight::Regular, inner), x, rect.y + 50.0, 13.0, Weight::Regular, SOFT);
@@ -112,7 +113,7 @@ impl Takes {
         for (i, take) in self.takes.iter().enumerate() {
             let cy = y + ROW / 2.0;
             if i > 0 {
-                draw_rectangle(x, y, inner, 1.0, LINE);
+                draw_rectangle(x, y, inner, 1.0, theme().line);
             }
             if self.asking == Some(take.date) {
                 ui.text("Delete this recording?", x, cy + 5.0, 14.0, Weight::Regular, 1.0);

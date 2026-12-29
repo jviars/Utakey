@@ -1,21 +1,21 @@
 [extension]
 id = "ai-agents"
 name = "AI agents"
-version = "1.1.0"
+version = "1.2.0"
 kind = "integration"
-description = "Lets Claude Code and other agents play, teach and write music here."
+description = "Lets Claude Code and other agents do everything here that you can: play, teach, write music, change any setting."
 icon = "icon.png"
 author = "Subarashi Player"
 
 [integration]
 engine = "process"
 entry = "agents.py"
-capabilities = ["events.subscribe", "player.control", "library.read", "score.read", "library.add", "look.change", "music.mark"]
+capabilities = ["events.subscribe", "player.control", "library.read", "score.read", "library.add", "look.change", "music.mark", "sound.play", "app.control"]
 
 [[actions]]
 id = "claude"
 label = "Connect Claude Code"
-hint = "This copies a command. Paste it in a terminal once, and Claude Code can play, set up practice and write pieces for you whenever this app is open."
+hint = "This copies a command. Paste it in a terminal once, and Claude Code can use everything here for you whenever this app is open."
 button = "Copy command"
 
 [[actions]]

@@ -11,9 +11,10 @@ use crate::keys;
 use crate::landing::reached;
 use crate::library::{describe_last_played, fmt_hours_minutes, Attempt, PieceEntry};
 use crate::render::gfx::{disc, fill, stroke};
-use crate::render::palette::{EDGE, IDLE, INK, LINE, SOFT};
+use crate::render::palette::SOFT;
 use crate::recordings::Takes;
 use crate::render::words::Weight;
+use crate::render::theme::theme;
 use crate::ui::{Face, Ui};
 
 /// above everything else that floats
@@ -44,6 +45,12 @@ impl Card {
 /// is something in front of everything?
 pub fn showing(app: &App) -> bool {
     app.card.is_some() || app.shoot.is_some()
+}
+
+/// Is it asking whether a program may run, or go? Only you can answer that,
+/// never an extension on your behalf.
+pub fn asks_you(app: &App) -> bool {
+    matches!(app.card, Some(Card::Allow { .. } | Card::RemoveExtension(_)))
 }
 
 /// which of them it is, 0 for none
@@ -129,7 +136,7 @@ fn answer(ui: &mut Ui, card: Rect, no: &str, yes: &str) -> Option<bool> {
 /// gives the card back if it stays
 fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
     match card {
-        Card::Allow { extension, then } => match allow(ui, place, &extension) {
+        Card::Allow { extension, then } => match allow(ui, place, &extension, app.wants_more(&extension) && app.settings.agreed.contains_key(&extension.id)) {
             None => Some(Card::Allow { extension, then }),
             Some(yes) => {
                 if yes {
@@ -210,13 +217,15 @@ fn question(ui: &mut Ui, place: Place, title: &str, words: &str, no: &str, yes: 
     answer(ui, card, no, yes)
 }
 
-fn allow(ui: &mut Ui, place: Place, extension: &Extension) -> Option<bool> {
+/// `again`: you did before, but it can do more now
+fn allow(ui: &mut Ui, place: Place, extension: &Extension, again: bool) -> Option<bool> {
     let mut may: Vec<&str> = Vec::new();
     if let Some(program) = &extension.program {
         may.extend(program.capabilities.iter().map(|c| c.meaning()));
         may.extend(program.online.then_some("Use the internet"));
     }
     let warning = match extension.source {
+        _ if again => "It has been updated and can do more now than when you turned it on, so it asks again.",
         Source::Shipped => "It comes with the player and runs beside it as a program of its own. You can turn it off again at any time.",
         _ => "It runs its own program on this computer, able to do anything an app you open can do. Turn it on only if you trust where it came from.",
     };
@@ -369,7 +378,7 @@ fn progress(ui: &mut Ui, place: Place, piece: &PieceEntry) -> bool {
 fn passes(ui: &mut Ui, plot: Rect, passes: &[Attempt], words_at: (f32, f32)) {
     for share in [0.0, 0.5, 1.0] {
         let y = plot.y + plot.h * (1.0 - share);
-        draw_rectangle(plot.x, y.round(), plot.w, 1.0, LINE);
+        draw_rectangle(plot.x, y.round(), plot.w, 1.0, theme().line);
         ui.text_right(&percent(share), plot.x - 10.0, y + 5.0, 13.0, Weight::Regular, SOFT);
     }
     let last = passes.len() - 1;
@@ -383,15 +392,15 @@ fn passes(ui: &mut Ui, plot: Rect, passes: &[Attempt], words_at: (f32, f32)) {
     let pointed = ui.hovering(around).then(|| ((ui.mouse.x - from) / wide * last as f32).round().clamp(0.0, last as f32) as usize);
 
     if let Some(i) = pointed {
-        draw_rectangle(at(i).x.round(), plot.y, 1.0, plot.h, IDLE);
+        draw_rectangle(at(i).x.round(), plot.y, 1.0, plot.h, theme().idle);
     }
     let points: Vec<Vec2> = (0..=last).map(at).collect();
-    stroke(&points, false, 2.0, INK);
+    stroke(&points, false, 2.0, theme().ink);
     let shown = pointed.unwrap_or(last);
     for (i, p) in points.iter().enumerate() {
         let r = if i == shown { 5.5 } else { 4.0 };
-        disc(p.x, p.y, r + 2.0, WHITE);
-        disc(p.x, p.y, r, INK);
+        disc(p.x, p.y, r + 2.0, theme().page);
+        disc(p.x, p.y, r, theme().ink);
     }
 
     let now = miniquad::date::now();
@@ -425,8 +434,8 @@ fn filming(app: &mut App, ui: &mut Ui, place: Place) {
     ui.text("Making the video", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
     ui.text(&ui.fonts.fit(&name, 14.0, Weight::Regular, inner), x, card.y + 76.0, 14.0, Weight::Regular, SOFT);
     let y = card.y + 108.0;
-    fill(x, y, inner, 6.0, 3.0, EDGE);
-    fill(x, y, (inner * along).max(6.0), 6.0, 3.0, INK);
+    fill(x, y, inner, 6.0, 3.0, theme().edge);
+    fill(x, y, (inner * along).max(6.0), 6.0, 3.0, theme().ink);
     let words = match left {
         _ if along >= 1.0 => "Finishing".to_string(),
         None => "Getting ready".into(),

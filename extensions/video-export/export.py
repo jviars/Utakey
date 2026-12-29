@@ -49,7 +49,10 @@ class Stopped(Exception):
 def find_ffmpeg():
     found = shutil.which("ffmpeg", path=os.pathsep.join([os.environ.get("PATH", "")] + PLACES))
     if not found:
-        how = "In a terminal, run: brew install ffmpeg" if sys.platform == "darwin" else "Get it from ffmpeg.org"
+        how = {
+            "darwin": "In a terminal, run: brew install ffmpeg",
+            "win32": "In a terminal, run: winget install ffmpeg",
+        }.get(sys.platform, "In a terminal, run: sudo apt install ffmpeg")
         raise Stopped(f"This needs ffmpeg, a free program that writes video files. {how}")
     return found
 

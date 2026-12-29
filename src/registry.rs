@@ -9,7 +9,8 @@ use macroquad::prelude::Color;
 
 use crate::library::id_of;
 use crate::render::gfx::rgb;
-use crate::render::palette::{on_white, Palette};
+use crate::render::palette::{on_white, Palette, LIME};
+use crate::render::theme::Theme;
 
 #[derive(Clone)]
 pub enum WallpaperSource {
@@ -105,6 +106,15 @@ pub struct SoundDef {
     pub origin: String,
 }
 
+/// what the page and its controls are made of
+#[derive(Clone)]
+pub struct ThemeDef {
+    pub id: String,
+    pub name: String,
+    pub theme: Theme,
+    pub origin: String,
+}
+
 #[derive(Clone)]
 pub enum PieceSource {
     Bundled(&'static [u8]),
@@ -142,10 +152,14 @@ pub const OWN_SOUND: &str = "builtin.piano";
 /// the wallpaper and colours everything falls back to
 pub const PAPER: &str = "builtin.paper";
 pub const MATCH_WALLPAPER: &str = "builtin.match";
+pub const LIGHT: &str = "builtin.light";
+/// the id of the one you put together yourself
+pub const YOUR_THEME: &str = "user.theme";
 /// the id "Your picture" always has
 pub const YOUR_PICTURE: &str = "user.picture";
 
 pub struct Registry {
+    pub themes: Vec<ThemeDef>,
     pub wallpapers: Vec<WallpaperDef>,
     pub color_pairs: Vec<ColorPairDef>,
     pub sounds: Vec<SoundDef>,
@@ -163,7 +177,9 @@ pub fn hex_color(s: &str) -> Option<Color> {
 impl Registry {
     pub fn with_builtins() -> Self {
         let sound = SoundDef { id: OWN_SOUND.into(), name: "Built-in piano".into(), source: SoundSource::Bundled, origin: "builtin".into() };
-        let mut r = Registry { wallpapers: Vec::new(), color_pairs: Vec::new(), sounds: vec![sound], pieces: Vec::new() };
+        let theme = |id: &str, name: &str, theme| ThemeDef { id: id.into(), name: name.into(), theme, origin: "builtin".into() };
+        let themes = vec![theme(LIGHT, "Light", Theme::LIGHT), theme("builtin.dark", "Dark", Theme::of(rgb(0x141416), rgb(0xF4F4F5), LIME))];
+        let mut r = Registry { themes, wallpapers: Vec::new(), color_pairs: Vec::new(), sounds: vec![sound], pieces: Vec::new() };
 
         macro_rules! painting {
             ($file:literal) => {
@@ -240,6 +256,11 @@ impl Registry {
         self.color_pairs.iter().find(|c| c.id == id)
     }
 
+    pub fn add_theme(&mut self, def: ThemeDef) {
+        self.themes.retain(|t| t.id != def.id);
+        self.themes.push(def);
+    }
+
     pub fn add_wallpaper(&mut self, def: WallpaperDef) {
         // a later registration with the same id replaces the earlier one
         self.wallpapers.retain(|w| w.id != def.id);
@@ -258,6 +279,7 @@ impl Registry {
     /// drop everything the extensions brought
     pub fn only_ours(&mut self) {
         let ours = |origin: &str| origin == "builtin" || origin == "user";
+        self.themes.retain(|t| ours(&t.origin));
         self.wallpapers.retain(|w| ours(&w.origin));
         self.color_pairs.retain(|c| ours(&c.origin));
         self.sounds.retain(|s| ours(&s.origin));

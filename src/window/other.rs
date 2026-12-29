@@ -4,6 +4,8 @@ use crate::menubar::{Command, Menu};
 
 pub fn dress(_row: f32) {}
 
+pub fn shade(_dark: bool) {}
+
 pub fn lights() -> f32 {
     0.0
 }

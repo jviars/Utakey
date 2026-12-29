@@ -15,6 +15,8 @@
 //!   SUBARASHI_IMPORT=a.mid,b.mid  add files first
 //!   SUBARASHI_EXTENSION=folder    add an extension first
 //!   SUBARASHI_PANE=look           with Settings open at this section
+//!   SUBARASHI_PIANOS=http://127.0.0.1:8000,28544
+//!                                 pianos come from here and are this large
 //!   SUBARASHI_MODE=melody         melody, rhythm or recital
 //!   SUBARASHI_AUTOPILOT=1         play the notes melody mode waits for
 //!   SUBARASHI_INPUT="1=60+,2=60-" keys going down and up, by the clock; P is
@@ -47,6 +49,14 @@ fn var(name: &str) -> Option<String> {
 /// is the app running by itself, for a picture?
 pub fn is_running() -> bool {
     var("SHOT").is_some()
+}
+
+/// Where a test keeps the pianos to download, and how large they are there.
+/// Only ever on this computer
+pub fn pianos_from() -> Option<(String, u64)> {
+    let from = var("PIANOS").filter(|from| from.starts_with("http://127.0.0.1:"))?;
+    let (host, bytes) = from.split_once(',')?;
+    Some((host.into(), bytes.parse().ok()?))
 }
 
 /// the window size asked for
@@ -120,7 +130,9 @@ impl Harness {
             }
         }
         if let Some(folder) = var("EXTENSION") {
-            app.add_extension(std::path::Path::new(&folder));
+            if let Err(why) = app.add_extension(std::path::Path::new(&folder)) {
+                eprintln!("{why}");
+            }
         }
         if let Some(mode) = var("MODE") {
             app.settings.practice_mode = match mode.trim() {
@@ -329,21 +341,12 @@ fn read_typing(text: &str) -> Vec<(f32, Typing)> {
             continue;
         }
         let key = match what.trim_end_matches(['+', '-']) {
-            "Space" => KeyCode::Space,
-            "Escape" => KeyCode::Escape,
-            "Enter" => KeyCode::Enter,
-            "Left" => KeyCode::Left,
-            "Right" => KeyCode::Right,
-            "Backspace" => KeyCode::Backspace,
             "Cmd" => KeyCode::LeftSuper,
-            "Comma" => KeyCode::Comma,
-            "Period" => KeyCode::Period,
             "Shift" => KeyCode::LeftShift,
-            letter if letter.len() == 1 => match letter.chars().next().and_then(keys::of) {
+            name => match keys::called(name) {
                 Some(key) => key,
                 None => continue,
             },
-            _ => continue,
         };
         if !what.ends_with('-') {
             out.push((time, Typing::Down(key)));

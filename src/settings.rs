@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::extension::config_dir;
 use crate::labels::LabelKind;
 use crate::practice::{HandChoice, PracticeMode};
-use crate::registry::{MATCH_WALLPAPER, OWN_SOUND, PAPER};
+use crate::registry::{LIGHT, MATCH_WALLPAPER, OWN_SOUND, PAPER};
+use crate::render::theme::Colours;
 use crate::store;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +61,11 @@ pub struct Settings {
     pub note_style: NoteStyle,
     pub note_shape: NoteShape,
     pub color_pair_id: String,
+    /// what the page is made of; see `render/theme.rs`
+    pub theme_id: String,
+    pub own_theme: Option<Colours>,
+    /// parts of the app you have put away, by id; see `app/looks.rs`
+    pub hidden: Vec<String>,
     pub note_effect: NoteEffect,
     pub air_effect: AirEffect,
     pub left_hand: bool,
@@ -69,6 +75,8 @@ pub struct Settings {
     pub note_speed: f32,
     /// faint lines where the bars begin, behind the falling notes
     pub bar_lines: bool,
+    /// and faint upright ones where the octaves do
+    pub octave_lines: bool,
     /// soft notes are paler than loud ones
     pub show_loudness: bool,
     /// nothing but the notes and the keys while the music plays
@@ -106,6 +114,8 @@ pub struct Settings {
     pub picture: Option<std::path::PathBuf>,
     /// the integrations you have turned on, by id. No other ever runs
     pub extensions_on: Vec<String>,
+    /// what you agreed that each of them may do when you turned it on
+    pub agreed: std::collections::BTreeMap<String, Vec<String>>,
     /// what you last picked on their cards, as "extension/action/choice", and
     /// their own settings, as "extension//setting"
     pub picked: std::collections::BTreeMap<String, serde_json::Value>,
@@ -123,6 +133,9 @@ impl Default for Settings {
             note_style: NoteStyle::Solid,
             note_shape: NoteShape::Slanted,
             color_pair_id: MATCH_WALLPAPER.into(),
+            theme_id: LIGHT.into(),
+            own_theme: None,
+            hidden: Vec::new(),
             note_effect: NoteEffect::None,
             air_effect: AirEffect::None,
             left_hand: true,
@@ -130,6 +143,7 @@ impl Default for Settings {
             sheet_music: true,
             note_speed: 1.0,
             bar_lines: true,
+            octave_lines: true,
             show_loudness: true,
             focus: false,
             sidebar: true,
@@ -151,6 +165,7 @@ impl Default for Settings {
             max_loop_errors: 0,
             picture: None,
             extensions_on: Vec::new(),
+            agreed: Default::default(),
             picked: Default::default(),
             extension_folders: Vec::new(),
         }

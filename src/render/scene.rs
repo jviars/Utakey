@@ -6,11 +6,12 @@ use macroquad::prelude::*;
 use super::effects::{draw_air, make_puff, NoteEffects};
 use super::falling::{draw_bar_lines, draw_falling, draw_octaves, key_lights, FallField, NoteLook};
 use super::gfx::{alpha, wash, Shape};
-use super::palette::{Palette, LINE};
+use super::palette::Palette;
 use super::piano::{draw_keyboard, KeyLight, KeyWords, PianoLayout};
 use super::sheet::{SheetLayout, SheetRenderer};
 use super::wallpaper::{shade, Paper};
 use super::words::Fonts;
+use super::theme::theme;
 use crate::midi::Score;
 use crate::settings::{NoteStyle, Settings};
 
@@ -77,9 +78,9 @@ impl Scene {
     pub fn draw(&mut self, show: &Show, piano: &PianoLayout, sheet: Option<(&mut SheetRenderer, &SheetLayout)>) {
         let Show { palette, look, score, fonts, t, .. } = *show;
         let ceiling = sheet.as_ref().map_or(show.top, |(_, s)| s.area.y + s.area.h);
-        // only this space wears the wallpaper; all around it is white
+        // only this space wears the wallpaper; all around it is the page
         let air = Rect::new(0.0, ceiling, show.size.x, piano.top - ceiling);
-        clear_background(WHITE);
+        clear_background(theme().page);
         Shape::new(air, 0.0).fill(palette.ground);
         if let Some(paper) = &show.paper {
             paper.paint(&Shape::new(air, 0.0), WHITE);
@@ -96,7 +97,9 @@ impl Scene {
         }
 
         let field = show.field(piano, ceiling);
-        draw_octaves(piano, &field, &palette);
+        if look.octave_lines {
+            draw_octaves(piano, &field, &palette);
+        }
         if look.bar_lines {
             draw_bar_lines(show.bars, t, piano, &field, &palette);
         }
@@ -135,8 +138,8 @@ impl Scene {
 
         // the page, over the notes that haven't come down from it yet
         if ceiling > 0.0 {
-            draw_rectangle(0.0, 0.0, show.size.x, ceiling, WHITE);
-            draw_rectangle(0.0, ceiling - 1.0, show.size.x, 1.0, LINE);
+            draw_rectangle(0.0, 0.0, show.size.x, ceiling, theme().page);
+            draw_rectangle(0.0, ceiling - 1.0, show.size.x, 1.0, theme().line);
         }
         if let Some((pages, layout)) = sheet {
             pages.follow(t, layout, show.dt);

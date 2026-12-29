@@ -13,10 +13,11 @@ use crate::pane::Pane;
 use crate::portrait::draw_orb;
 use crate::progress::{bars_in_words, in_words, passages};
 use crate::render::gfx::{alpha, disc, fill, rgb};
-use crate::render::palette::{IDLE, INK, INK_LIT, LIME, LINE, PANEL, SOFT};
+use crate::render::palette::SOFT;
 use crate::render::piano::PianoLayout;
 use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
+use crate::render::theme::theme;
 use crate::ui::{draw_icon, Face, Icon, Lights, Ui, BUTTON};
 use crate::window;
 
@@ -100,8 +101,8 @@ impl Chrome {
             if ends && rect.w > 60.0 {
                 let hover = ui.hovering(cross);
                 let (cx, cy) = (cross.x + 16.0, cross.y + 16.0);
-                disc(cx, cy, 11.0, if hover { INK_LIT } else { INK });
-                draw_icon(Icon::Close, cx, cy, 12.0, WHITE);
+                disc(cx, cy, 11.0, if hover { theme().ink_lit } else { theme().ink });
+                draw_icon(Icon::Close, cx, cy, 12.0, theme().page);
                 // taken here, so the press doesn't also land on the music
                 if ui.pressed(cross) {
                     app.set_loop_region(None);
@@ -194,8 +195,8 @@ impl Chrome {
             return;
         }
         let row = ROW - self.lift;
-        draw_rectangle(0.0, -self.lift, sw, HEADER, WHITE);
-        draw_rectangle(0.0, HEADER - 1.0 - self.lift, sw, 1.0, LINE);
+        draw_rectangle(0.0, -self.lift, sw, HEADER, theme().page);
+        draw_rectangle(0.0, HEADER - 1.0 - self.lift, sw, 1.0, theme().line);
         // the coloured buttons of a Mac stand at the left end
         let lights = window::lights();
         let back = if lights > 0.0 { lights + 26.0 } else { 33.0 };
@@ -216,24 +217,27 @@ impl Chrome {
 
         // the names give way before the line you find your place on does
         let portrait = app.portrait(&id);
-        draw_orb(portrait.as_deref(), back + 27.0, row - 19.0, 38.0);
         let left = back + 77.0;
         let more = if app.plays_plainly() { app.song.subtitle.clone() } else { app.practice_words() };
         let wants = ui.fonts.width(&app.song.title, 16.0, Weight::Semi).max(ui.fonts.width(&more, 13.0, Weight::Regular));
         let room = (settings.x - left) * 0.34;
-        let names = wants.min(room).max(120f32.min(room));
+        let named = app.shows("names");
+        let names = if named { wants.min(room).max(120f32.min(room)) } else { 0.0 };
         let has_more = !more.is_empty();
-        ui.text(&ui.fonts.fit(&app.song.title, 16.0, Weight::Semi, names), left, row + if has_more { -2.0 } else { 5.5 }, 16.0, Weight::Semi, 1.0);
-        ui.text(&ui.fonts.fit(&more, 13.0, Weight::Regular, names), left, row + 16.5, 13.0, Weight::Regular, SOFT);
+        if named {
+            draw_orb(portrait.as_deref(), back + 27.0, row - 19.0, 38.0);
+            ui.text(&ui.fonts.fit(&app.song.title, 16.0, Weight::Semi, names), left, row + if has_more { -2.0 } else { 5.5 }, 16.0, Weight::Semi, 1.0);
+            ui.text(&ui.fonts.fit(&more, 13.0, Weight::Regular, names), left, row + 16.5, 13.0, Weight::Regular, SOFT);
+        }
 
-        let play = left + names + 28.0 + 21.0;
+        let play = if named { left + names + 28.0 } else { back + 30.0 } + 21.0;
         if ui.play_button(play, row, 21.0, app.is_playing()) {
             app.toggle_play();
         }
         let time_w = ui.fonts.width("00:00", 13.0, Weight::Regular);
         let mut from = play + 21.0 + 18.0;
         // beside it, to write down what you play; in the menu where it is tight
-        if sw > 900.0 {
+        if sw > 900.0 && (app.shows("record") || app.is_recording()) {
             let (at, recording) = (play + 21.0 + 24.0, app.is_recording());
             if recording {
                 disc(at, row, 12.0 + 1.5 * (ui.time * 3.0).sin(), alpha(TROUBLE, 0.22));
@@ -248,8 +252,20 @@ impl Chrome {
             }
             from += 40.0;
         }
+        // what extensions have put here
+        for (extension, action) in app.in_the_bar().into_iter().filter(|_| sw > 900.0) {
+            let at = from + 6.0;
+            if ui.icon(at, row, Icon::called(&action.icon).unwrap_or(Icon::Tiles)) {
+                let piece = app.song.piece_id.clone();
+                app.act(&extension, &action, &piece);
+            }
+            if ui.hovering(Rect::new(at - 17.0, row - 17.0, 34.0, 34.0)) {
+                self.said = Some((at, action.label.clone()));
+            }
+            from += 38.0;
+        }
         let track = Rect::new(from + time_w + 14.0, row - 17.0, settings.x - 22.0 - time_w - 14.0 - from - time_w - 14.0, 34.0);
-        if track.w > 60.0 {
+        if track.w > 60.0 && app.shows("timeline") {
             self.seek_line(app, ui, track, portrait.as_deref());
         }
     }
@@ -292,11 +308,11 @@ impl Chrome {
 
         if let Some((from, to)) = app.loop_region() {
             let (a, b) = (at(from), at(to));
-            fill(a, track.y - 5.0, (b - a).max(3.0), track.h + 10.0, 6.0, alpha(LIME, 0.55));
+            fill(a, track.y - 5.0, (b - a).max(3.0), track.h + 10.0, 6.0, alpha(theme().marker(), 0.55));
         }
         match portrait {
             Some(portrait) => portrait.wave.draw(track, 5.0, position / duration, 1.0),
-            None => fill(track.x, row - 1.0, track.w, 2.0, 1.0, IDLE),
+            None => fill(track.x, row - 1.0, track.w, 2.0, 1.0, theme().idle),
         }
         for (r, first, _) in &trouble {
             let lit = over.is_some_and(|(_, at, _)| at == *first);
@@ -306,21 +322,21 @@ impl Chrome {
         let mut said = over.map(|(r, first, last)| (r.x + r.w / 2.0, format!("Go over {}", bars_in_words(first, last))));
         for mark in app.panels.on_timeline() {
             let x = at(mark.at);
-            draw_rectangle(x.round() - 1.0, track.y + track.h + 4.0, 2.0, 6.0, alpha(INK, SOFT));
+            draw_rectangle(x.round() - 1.0, track.y + track.h + 4.0, 2.0, 6.0, alpha(theme().ink, SOFT));
             if said.is_none() && ui.hovering(Rect::new(x - 6.0, track.y + track.h + 1.0, 12.0, 14.0)) {
                 said = Some((x, mark.text.clone()));
             }
         }
         for mark in app.library.piece(&app.song.piece_id).iter().flat_map(|p| &p.bookmarks) {
-            disc(at(*mark), track.y + track.h + 7.0, 2.5, INK);
+            disc(at(*mark), track.y + track.h + 7.0, 2.5, theme().ink);
         }
         let x = at(position);
-        fill(x - 1.0, track.y - 4.0, 2.0, track.h + 8.0, 1.0, INK);
+        fill(x - 1.0, track.y - 4.0, 2.0, track.h + 8.0, 1.0, theme().ink);
         // something to take hold of, while you do or could
         let held = self.scrub.is_some();
         let knob = 4.0 * ui.hover(track) + 6.0 * ui.glow(track, Lights::Held, held);
         if knob > 0.5 {
-            disc(x, row, knob.min(6.0), INK);
+            disc(x, row, knob.min(6.0), theme().ink);
         }
 
         ui.text_right(&fmt_duration(position), track.x - 14.0, row + 4.7, 13.0, Weight::Medium, 1.0);
@@ -348,7 +364,7 @@ impl Chrome {
         ui.text(&mode, x, card.y + 46.0, 20.0, Weight::Semi, 1.0);
         // the grade on lime, the one loud thing here
         let badge = Rect::new(x, card.y + 72.0, 92.0, 92.0);
-        fill(badge.x, badge.y, badge.w, badge.h, 20.0, PANEL);
+        fill(badge.x, badge.y, badge.w, badge.h, 20.0, theme().panel);
         ui.centred(pass.grade(), badge.x + badge.w / 2.0, badge.y + badge.h / 2.0, 52.0, Weight::Semi, 1.0);
         let words = x + 114.0;
         ui.text(&format!("{:.0}% of the notes played", pass.accuracy() * 100.0), words, card.y + 101.0, 16.0, Weight::Semi, 1.0);
@@ -411,7 +427,7 @@ fn timing_chart(errors: &[f32], ui: &Ui, rect: Rect) {
     for (i, count) in counts.into_iter().enumerate() {
         let h = (count as f32 / most * rect.h).max(2.0);
         let close = i.abs_diff(BINS / 2) <= 2;
-        let color = if close && count > 0 { ui.ink(1.0) } else if count > 0 { IDLE } else { LINE };
+        let color = if close && count > 0 { ui.ink(1.0) } else if count > 0 { theme().idle } else { theme().line };
         fill(rect.x + i as f32 * step + 1.0, rect.y + rect.h - h, step - 2.0, h, 3.0, color);
     }
     let y = rect.y + rect.h + 20.0;

@@ -12,9 +12,10 @@ use miniquad::CursorIcon;
 
 use crate::keys;
 use crate::motion::{settle, towards};
-use crate::render::gfx::{alpha, clip, disc, fade, fill, mix, ring, rgb, rounded, shadow, stroke, Shape};
-use crate::render::palette::{CHOSEN, EDGE, INK, INK_LIT, PANEL, SOFT};
+use crate::render::gfx::{alpha, clip, disc, fade, fill, mix, ring, rounded, shadow, stroke, Shape};
+use crate::render::palette::SOFT;
 use crate::render::words::{Fonts, Weight};
+use crate::render::theme::theme;
 
 /// what the mouse is doing
 #[derive(Clone, Copy, Default)]
@@ -140,11 +141,36 @@ pub enum Icon {
     Bin,
     Chart,
     Outward,
+    /// an arrow into a tray
+    Fetch,
     /// four corners, for the whole screen
     Whole,
-    /// a window with a bar at its side
-    Side,
     Record,
+}
+
+impl Icon {
+    /// by the names extensions know them by
+    pub fn called(name: &str) -> Option<Icon> {
+        Some(match name {
+            "" | "tiles" => Icon::Tiles,
+            "home" => Icon::Home,
+            "folder" => Icon::Folder,
+            "tune" => Icon::Tune,
+            "sound" => Icon::Sound,
+            "keys" => Icon::Keys,
+            "practice" => Icon::Practice,
+            "picture" => Icon::Look,
+            "play" => Icon::Play,
+            "tick" => Icon::Tick,
+            "plus" => Icon::Plus,
+            "search" => Icon::Search,
+            "pencil" => Icon::Pencil,
+            "chart" => Icon::Chart,
+            "outward" => Icon::Outward,
+            "fetch" => Icon::Fetch,
+            _ => return None,
+        })
+    }
 }
 
 impl Ui {
@@ -304,7 +330,7 @@ impl Ui {
 
     /// black, or as much of it as `strength` says; `SOFT` for quieter words
     pub fn ink(&self, strength: f32) -> Color {
-        alpha(INK, strength * self.alpha)
+        alpha(theme().ink, strength * self.alpha)
     }
 
     /// any other colour, as seen as the rest of what is being drawn
@@ -382,17 +408,17 @@ impl Ui {
     fn face(&mut self, rect: Rect, chosen: bool, black: f32, radius: f32) -> Color {
         let (hover, held) = (self.hover(rect), self.held(rect));
         let shape = Shape::new(rect, radius);
-        let dark = if held { rgb(0x3D3D41) } else { mix(INK, INK_LIT, hover) };
+        let dark = if held { theme().ink_held } else { mix(theme().ink, theme().ink_lit, hover) };
         if black >= 1.0 {
             shape.fill(self.tone(dark));
-            return self.tone(WHITE);
+            return self.tone(theme().page);
         }
         shadow(Rect::new(rect.x, rect.y + 1.0, rect.w, rect.h), radius, 4.0, Color::new(0.0, 0.0, 0.0, 0.07 * self.alpha));
-        let light = if chosen || held { CHOSEN } else { mix(WHITE, PANEL, hover) };
+        let light = if chosen || held { theme().chosen } else { mix(theme().page, theme().panel, hover) };
         shape.fill(self.tone(mix(light, dark, black)));
-        shape.outline(1.0, self.tone(mix(EDGE, dark, black)));
+        shape.outline(1.0, self.tone(mix(theme().edge, dark, black)));
         // never between the two: half way it would be as grey as the button
-        self.tone(if black < 0.5 { INK } else { WHITE })
+        self.tone(if black < 0.5 { theme().ink } else { theme().page })
     }
 
     pub fn button_width(&self, icon: Option<Icon>, label: &str) -> f32 {
@@ -429,12 +455,28 @@ impl Ui {
 
     /// nothing but an icon, with no edge until the mouse is on it
     pub fn icon(&mut self, cx: f32, cy: f32, icon: Icon) -> bool {
+        self.small(cx, cy, |x, y, color| draw_icon(icon, x, y, 18.0, color))
+    }
+
+    /// Two chevrons that push something out of the way or pull it back. They
+    /// point left at `points` 1 and right at -1, and turn over in between.
+    pub fn chevrons(&mut self, cx: f32, cy: f32, points: f32) -> bool {
+        self.small(cx, cy, |x, y, color| {
+            for apart in [-2.8, 2.8] {
+                let (tip, ends) = (x + apart - 2.8 * points, x + apart + 2.8 * points);
+                stroke(&[vec2(ends, y - 5.6), vec2(tip, y), vec2(ends, y + 5.6)], false, 1.4, color);
+            }
+        })
+    }
+
+    /// something small to press, with a square around it under the mouse
+    fn small(&mut self, cx: f32, cy: f32, draw: impl FnOnce(f32, f32, Color)) -> bool {
         let rect = Rect::new((cx - 17.0).round(), (cy - 17.0).round(), 34.0, 34.0);
         let hover = self.hover(rect);
         if hover > 0.0 {
             Shape::new(rect, 9.0).fill(self.ink(if self.held(rect) { 0.12 } else { 0.07 * hover }));
         }
-        draw_icon(icon, rect.x + 17.0, rect.y + 17.0, 18.0, self.ink(SOFT + (1.0 - SOFT) * hover));
+        draw(rect.x + 17.0, rect.y + 17.0, self.ink(SOFT + (1.0 - SOFT) * hover));
         self.clicked(rect)
     }
 
@@ -443,11 +485,11 @@ impl Ui {
         let (hover, held) = (self.hover(rect), self.held(rect));
         // it gives a little under the finger
         let r = r * (1.0 - 0.06 * self.glow(rect, Lights::Held, held));
-        disc(cx, cy, r, self.tone(mix(INK, INK_LIT, hover)));
+        disc(cx, cy, r, self.tone(mix(theme().ink, theme().ink_lit, hover)));
         let playing = self.glow(rect, Lights::Playing, playing);
         for (icon, there) in [(Icon::Play, 1.0 - playing), (Icon::Pause, playing)] {
             if there > 0.0 {
-                draw_icon(icon, cx, cy, r * 0.78 * (0.6 + 0.4 * there), self.tone(alpha(WHITE, there * there)));
+                draw_icon(icon, cx, cy, r * 0.78 * (0.6 + 0.4 * there), self.tone(alpha(theme().page, there * there)));
             }
         }
         self.clicked(rect)
@@ -455,7 +497,7 @@ impl Ui {
 
     /// one of a few, side by side
     pub fn segments(&mut self, rect: Rect, options: &[&str], current: usize) -> Option<usize> {
-        Shape::new(rect, 10.0).fill(self.tone(CHOSEN));
+        Shape::new(rect, 10.0).fill(self.tone(theme().chosen));
         let w = (rect.w - 6.0) / options.len() as f32;
         let widest = options.iter().map(|o| self.fonts.width(o, 14.0, Weight::Medium)).fold(1.0, f32::max);
         let size = 14.0 * ((w - 8.0) / widest).min(1.0);
@@ -465,7 +507,8 @@ impl Ui {
         if current < options.len() {
             let cell = cell(at);
             shadow(Rect::new(cell.x, cell.y + 1.0, cell.w, cell.h), 8.0, 5.0, Color::new(0.0, 0.0, 0.0, 0.16 * self.alpha));
-            Shape::new(cell, 8.0).fill(self.tone(WHITE));
+            // in the dark it is what is nearer that is lighter
+            Shape::new(cell, 8.0).fill(self.tone(if theme().is_dark() { theme().idle } else { theme().page }));
         }
         let mut chosen = None;
         for (i, option) in options.iter().enumerate() {
@@ -519,10 +562,10 @@ impl Ui {
         let shape = Shape::new(track, 12.0);
         // on is black, off is white with a dark knob: never two greys
         let over = self.going_over(track, on as u8 as f32);
-        let (grey, hover) = (mix(WHITE, INK, 0.5), self.hover(rect));
-        shape.fill(self.tone(mix(mix(WHITE, PANEL, hover), INK, over)));
-        shape.outline(1.5, self.tone(mix(grey, INK, over)));
-        disc(track.x + 12.0 + 16.0 * over, cy, 7.0 + 2.0 * over, self.tone(mix(grey, WHITE, over)));
+        let (grey, hover) = (mix(theme().page, theme().ink, 0.5), self.hover(rect));
+        shape.fill(self.tone(mix(mix(theme().page, theme().panel, hover), theme().ink, over)));
+        shape.outline(1.5, self.tone(mix(grey, theme().ink, over)));
+        disc(track.x + 12.0 + 16.0 * over, cy, 7.0 + 2.0 * over, self.tone(mix(grey, theme().page, over)));
         let clicked = self.clicked(rect);
         if clicked {
             self.set = Some((track.point(), over, self.time));
@@ -551,7 +594,7 @@ impl Ui {
         let track = Rect::new(x + 9.0, cy - 2.0, w - 18.0, 4.0);
         let moved = self.drag(id, track, 12.0);
         let knob = track.x + track.w * moved.unwrap_or(value).clamp(0.0, 1.0);
-        Shape::new(Rect::new(x, track.y, w, 4.0), 2.0).fill(self.tone(EDGE));
+        Shape::new(Rect::new(x, track.y, w, 4.0), 2.0).fill(self.tone(theme().edge));
         Shape::new(Rect::new(x, track.y, knob - x, 4.0), 2.0).fill(self.ink(1.0));
         let held = self.active.as_deref() == Some(id);
         disc(knob, cy, 8.0 + 2.0 * self.glow(track, Lights::Held, held), self.ink(1.0));
@@ -572,8 +615,8 @@ impl Ui {
         }
         let focused = self.focus.as_deref() == Some(id);
         let shape = Shape::new(rect, 10.0);
-        shape.fill(self.tone(WHITE));
-        shape.outline(if focused { 1.5 } else { 1.0 }, if focused { self.ink(1.0) } else if hover { self.ink(0.3) } else { self.tone(EDGE) });
+        shape.fill(self.tone(theme().page));
+        shape.outline(if focused { 1.5 } else { 1.0 }, if focused { self.ink(1.0) } else if hover { self.ink(0.3) } else { self.tone(theme().edge) });
         if hover {
             self.cursor = CursorIcon::Text;
         }
@@ -630,8 +673,8 @@ impl Ui {
     pub fn tip(&self, text: &str, cx: f32, y: f32, sw: f32) {
         let w = self.fonts.width(text, 13.0, Weight::Medium) + 22.0;
         let x = (cx - w / 2.0).clamp(8.0, (sw - w - 8.0).max(8.0)).round();
-        fill(x, y, w, 28.0, 8.0, INK);
-        self.fonts.centred(text, x + w / 2.0, y + 14.0, 13.0, Weight::Medium, WHITE);
+        fill(x, y, w, 28.0, 8.0, theme().ink);
+        self.fonts.centred(text, x + w / 2.0, y + 14.0, 13.0, Weight::Medium, theme().page);
     }
 
     // ---- floating things ----
@@ -653,8 +696,8 @@ impl Ui {
         self.ground = Some(Ground { rect, radius, dims: std::mem::take(&mut self.dimmed) });
         self.sheet_shadow(rect, radius);
         let shape = Shape::new(rect, radius);
-        shape.fill(self.tone(WHITE));
-        shape.outline(1.0, self.tone(EDGE));
+        shape.fill(self.tone(theme().page));
+        shape.outline(1.0, self.tone(theme().edge));
     }
 
     /// where a short message goes, and its lines
@@ -686,14 +729,14 @@ impl Ui {
         fill(rect.x, rect.y, rect.w, rect.h, 12.0, self.ink(1.0));
         let beside = if button.is_empty() { 0.0 } else { self.fonts.width(button, 14.0, Weight::Semi) + 40.0 };
         for (i, line) in lines.iter().enumerate() {
-            self.fonts.centred(line, rect.x + (rect.w - beside) / 2.0, rect.y + 21.0 + i as f32 * 21.0, 14.0, Weight::Medium, self.tone(WHITE));
+            self.fonts.centred(line, rect.x + (rect.w - beside) / 2.0, rect.y + 21.0 + i as f32 * 21.0, 14.0, Weight::Medium, self.tone(theme().page));
         }
         let mut pressed = false;
         if !button.is_empty() {
             let place = Rect::new(rect.x + rect.w - beside + 4.0, rect.y + rect.h / 2.0 - 15.0, beside - 10.0, 30.0);
             let hover = self.hover(place);
-            fill(place.x, place.y, place.w, place.h, 8.0, self.tone(mix(INK_LIT, mix(INK_LIT, WHITE, 0.14), hover)));
-            self.fonts.centred(button, place.x + place.w / 2.0, place.y + 15.0, 14.0, Weight::Semi, self.tone(WHITE));
+            fill(place.x, place.y, place.w, place.h, 8.0, self.tone(mix(theme().ink_lit, mix(theme().ink_lit, theme().page, 0.14), hover)));
+            self.fonts.centred(button, place.x + place.w / 2.0, place.y + 15.0, 14.0, Weight::Semi, self.tone(theme().page));
             pressed = self.clicked(place);
         }
         self.alpha = 1.0;
@@ -840,9 +883,10 @@ pub fn draw_icon(icon: Icon, cx: f32, cy: f32, size: f32, color: Color) {
             path(&[(13.5, 4.5), (19.5, 4.5), (19.5, 10.5)], false, 0.0, 1.6, color);
             path(&[(19.0, 5.0), (11.5, 12.5)], false, 0.0, 1.6, color);
         }
-        Icon::Side => {
-            path(&[(3.5, 5.0), (20.5, 5.0), (20.5, 19.0), (3.5, 19.0)], true, 3.2, 1.6, color);
-            path(&[(9.5, 5.0), (9.5, 19.0)], false, 0.0, 1.6, color);
+        Icon::Fetch => {
+            path(&[(12.0, 4.5), (12.0, 15.0)], false, 0.0, 1.6, color);
+            path(&[(7.5, 10.8), (12.0, 15.3), (16.5, 10.8)], false, 0.0, 1.6, color);
+            path(&[(5.0, 19.5), (19.0, 19.5)], false, 0.0, 1.6, color);
         }
         Icon::Whole => {
             for (x, y) in [(5.0, 5.0), (19.0, 5.0), (19.0, 19.0), (5.0, 19.0)] {

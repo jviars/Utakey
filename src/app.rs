@@ -1,5 +1,7 @@
 //! The application state: song, playback, look, and how input moves it.
 
+mod everything;
+pub mod looks;
 pub mod recording;
 mod serving;
 mod sounding;
@@ -20,6 +22,7 @@ use crate::menu::{self, Menu};
 use crate::portrait::{colours_of, Portrait, Portraits};
 use crate::extension::{config_dir, load_extensions, Extension};
 use crate::film::Shoot;
+use crate::hand::Hand;
 use crate::host::Host;
 use crate::input::{Input, InputHub, MidiDeviceInfo};
 use crate::library::{day_key, Attempt, Library, PieceEntry, Removed};
@@ -29,12 +32,12 @@ use crate::musicxml::{self, is_musicxml, read_musicxml};
 use crate::panels::{Badges, Panels};
 use crate::practice::{timing_window, HandChoice, PassScore, Practice, PracticeMode, StampedNote};
 use crate::progress::{bars_in_words, Bars, Trainer};
-use crate::registry::{HandColours, PieceOffer, Registry, WallpaperDef, MATCH_WALLPAPER, OWN_SOUND, PAPER, YOUR_PICTURE};
-use crate::render::palette::Palette;
+use crate::registry::{PieceOffer, Registry, WallpaperDef, MATCH_WALLPAPER, OWN_SOUND, PAPER, YOUR_PICTURE};
 use crate::render::sheet::SheetRenderer;
 use crate::render::sheet_model::engrave;
 use crate::render::wallpaper::{open_picture, Paper, Wallpapers};
 use crate::settings::Settings;
+pub use sounding::piano_of;
 use sounding::Sounds;
 
 pub const CANON: &[u8] = include_bytes!("../assets/canon-mids/canon_per_3_violini_e_basso.mid");
@@ -120,6 +123,17 @@ pub struct App {
     /// how the folders somebody is writing extensions in last looked
     watched: HashMap<String, Option<SystemTime>>,
     watched_at: f64,
+    /// uses the window for an extension that may do so
+    pub hand: Hand,
+    /// keys an extension holds down as if you did, and until when
+    pressed_for_you: Vec<(u8, f64)>,
+    photos: Vec<everything::Photo>,
+    wardrobe: looks::Wardrobe,
+    /// the page of an extension that is open on Home in place of the pieces:
+    /// whose, and which
+    pub page: Option<(String, String)>,
+    /// when an extension last changed something
+    stirred: f64,
     /// what is being asked or shown on top of everything else
     pub card: Option<Card>,
     /// the small menu that is open
@@ -230,6 +244,12 @@ impl App {
             badges: Badges::default(),
             watched: HashMap::new(),
             watched_at: 0.0,
+            hand: Hand::default(),
+            pressed_for_you: Vec::new(),
+            photos: Vec::new(),
+            stirred: 0.0,
+            wardrobe: Default::default(),
+            page: None,
             card: None,
             menu: None,
             recorder: None,
@@ -271,6 +291,13 @@ impl App {
     }
 
     // ---- messages ----
+
+    /// do something, and tell you if it didn't work
+    pub fn or_say(&mut self, what: impl FnOnce(&mut App) -> Result<(), String>) {
+        if let Err(why) = what(self) {
+            self.say(why);
+        }
+    }
 
     pub fn say(&mut self, what: impl Into<String>) {
         self.tell(what, Reply::None);
@@ -325,12 +352,6 @@ impl App {
         self.registry.wallpaper(&self.settings.wallpaper_id).unwrap_or(&self.registry.wallpapers[0])
     }
 
-    /// the wallpaper's colours, with your own for the hands if you chose some
-    pub fn palette(&self) -> Palette {
-        let colours = self.registry.color_pair(&self.settings.color_pair_id).map_or(HandColours::FromWallpaper, |def| def.colours);
-        colours.on(self.wallpaper().palette)
-    }
-
     pub fn paper(&mut self) -> Option<Paper> {
         let def = self.wallpaper().clone();
         match self.wallpapers.full(&def, self.settings.blur) {
@@ -353,7 +374,7 @@ impl App {
 
     /// Use a picture of your own. The app keeps its own copy, so moving or
     /// deleting the original does no harm.
-    pub fn choose_picture(&mut self, from: &Path) {
+    pub fn choose_picture(&mut self, from: &Path) -> Result<(), String> {
         let kept = config_dir().join("picture.jpg");
         let made = open_picture(from).and_then(|picture| {
             let mut jpeg = Vec::new();
@@ -361,12 +382,13 @@ impl App {
             std::fs::write(&kept, jpeg).map_err(|e| e.to_string())
         });
         if made.is_err() {
-            return self.say(format!("“{}” couldn't be used as a wallpaper. PNG and JPEG pictures work", file_name(from)));
+            return Err(format!("“{}” couldn't be used as a wallpaper. PNG and JPEG pictures work", file_name(from)));
         }
         self.registry.add_wallpaper(your_picture(kept.clone()));
         self.wallpapers.forget(YOUR_PICTURE);
         self.settings.picture = Some(kept);
         self.choose_wallpaper(YOUR_PICTURE);
+        Ok(())
     }
 
     pub fn look_changed(&mut self) {

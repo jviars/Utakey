@@ -10,6 +10,7 @@ use rustysynth::SoundFont;
 
 use super::{file_name, title_from_filename, App};
 use crate::extension::config_dir;
+use crate::pianos::{self, Download, Piano};
 use crate::registry::{Registry, SoundDef, SoundSource, OWN_SOUND};
 
 type Read = Result<Arc<SoundFont>, String>;
@@ -22,11 +23,13 @@ pub(super) struct Sounds {
     pub now_id: String,
     /// a big one takes a while to read, so that is done on the side
     coming: Option<(String, Receiver<Read>)>,
+    /// pianos on their way here
+    pub downloads: Vec<Download>,
 }
 
 impl Sounds {
     pub fn new(bundled: Arc<SoundFont>) -> Self {
-        Sounds { now: bundled.clone(), bundled, now_id: OWN_SOUND.into(), coming: None }
+        Sounds { now: bundled.clone(), bundled, now_id: OWN_SOUND.into(), coming: None, downloads: Vec::new() }
     }
 }
 
@@ -39,12 +42,23 @@ fn your_sound(path: PathBuf) -> SoundDef {
     SoundDef { id, name: title_from_filename(&path), source: SoundSource::File(path), origin: "user".into() }
 }
 
-fn is_sound(path: &Path) -> bool {
+/// the id a downloaded piano has among the sounds
+fn sound_of(piano: &Piano) -> String {
+    format!("user.{}", piano.name)
+}
+
+/// the downloaded piano that a sound is, if it is one
+pub fn piano_of(sound: &SoundDef) -> Option<&'static Piano> {
+    pianos::PIANOS.iter().find(|p| sound.id == sound_of(p))
+}
+
+pub fn is_sound(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sf2"))
 }
 
 /// the SoundFonts you added before
 pub(super) fn find_yours(registry: &mut Registry) {
+    pianos::sweep(&yours());
     let mut files: Vec<PathBuf> = std::fs::read_dir(yours()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_sound(p)).collect();
     files.sort();
     files.into_iter().for_each(|file| registry.add_sound(your_sound(file)));
@@ -57,22 +71,21 @@ fn read(path: &Path) -> Read {
 
 impl App {
     /// a SoundFont of your own was chosen. The app keeps a copy of it
-    pub fn add_sound(&mut self, from: &Path) {
+    pub fn add_sound(&mut self, from: &Path) -> Result<(), String> {
         let name = file_name(from);
         if !is_sound(from) {
-            return self.say(format!("“{name}” isn't a SoundFont. Those end in .sf2"));
+            return Err(format!("“{name}” isn't a SoundFont. Those end in .sf2"));
         }
         let to = yours().join(&name);
         let kept = std::fs::create_dir_all(yours()).and_then(|()| if from == to { Ok(0) } else { std::fs::copy(from, &to) });
-        if let Err(why) = kept {
-            return self.say(format!("“{name}” couldn't be copied: {why}"));
-        }
+        kept.map_err(|why| format!("“{name}” couldn't be copied: {why}"))?;
         let sound = your_sound(to);
         self.settings.sound_id = sound.id.clone();
         // the same name may stand for another file now
         self.sounds.now_id.clear();
         self.registry.add_sound(sound);
         self.unsaved = true;
+        Ok(())
     }
 
     /// delete the app's copy of a SoundFont of yours
@@ -91,6 +104,44 @@ impl App {
         self.unsaved = true;
     }
 
+    /// the pianos to be had that aren't here yet
+    pub fn pianos_to_get(&self) -> impl Iterator<Item = &'static Piano> + '_ {
+        pianos::PIANOS.iter().filter(|p| self.registry.sound(&sound_of(p)).is_none())
+    }
+
+    pub fn downloading(&self, piano: &Piano) -> Option<&Download> {
+        self.sounds.downloads.iter().find(|d| d.piano.name == piano.name)
+    }
+
+    /// fetch a piano; it is played with as soon as it is here
+    pub fn download_piano(&mut self, piano: &'static Piano) {
+        if self.downloading(piano).is_none() {
+            self.sounds.downloads.push(Download::start(piano, yours()));
+        }
+    }
+
+    pub fn stop_downloading(&mut self, piano: &Piano) {
+        self.sounds.downloads.retain(|d| d.piano.name != piano.name);
+    }
+
+    fn follow_downloads(&mut self) {
+        let mut ended = Vec::new();
+        self.sounds.downloads.retain(|d| d.finished().map(|end| ended.push((d.piano, end))).is_none());
+        for (piano, end) in ended {
+            match end {
+                Ok(file) => {
+                    let sound = your_sound(file);
+                    self.settings.sound_id = sound.id.clone();
+                    self.sounds.now_id.clear();
+                    self.registry.add_sound(sound);
+                    self.unsaved = true;
+                    self.say(format!("“{}” is your piano now", piano.name));
+                }
+                Err(why) => self.say(format!("“{}” couldn't be downloaded: {why}", piano.name)),
+            }
+        }
+    }
+
     /// is the sound you chose still being read?
     pub fn sound_is_coming(&self) -> bool {
         self.settings.sound_id != self.sounds.now_id
@@ -98,6 +149,7 @@ impl App {
 
     /// once a frame: play with the sound the settings name
     pub(super) fn follow_sound(&mut self) {
+        self.follow_downloads();
         let wanted = self.settings.sound_id.clone();
         if wanted == self.sounds.now_id {
             self.sounds.coming = None;

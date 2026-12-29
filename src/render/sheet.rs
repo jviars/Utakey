@@ -13,9 +13,10 @@ use macroquad::prelude::*;
 
 use crate::midi::Hand;
 use crate::render::gfx::{alpha, clip_to, disc, fill, pixels_per_point, quad};
-use crate::render::palette::{INK, LIME, SOFT};
+use crate::render::palette::SOFT;
 use crate::render::sheet_model::{Dur, EngNote, Engraving};
 use crate::render::words::{glyph, Fonts, Weight};
+use crate::render::theme::theme;
 
 const BRACE: char = '\u{E000}';
 const G_CLEF: char = '\u{E050}';
@@ -337,24 +338,24 @@ impl SheetRenderer {
         // the front of the page, which stays put
         for (staff, clef) in self.clefs.iter().enumerate() {
             for line in 0..5 {
-                draw_rectangle(left, layout.y(staff, line as f32) - 0.5, layout.area.w, 1.0, alpha(INK, 0.55));
+                draw_rectangle(left, layout.y(staff, line as f32) - 0.5, layout.area.w, 1.0, alpha(theme().ink, 0.55));
             }
             let (sign, line) = if *clef == Clef::Treble { (G_CLEF, 1.0) } else { (F_CLEF, 3.0) };
-            glyph(music, sign, left + sp, layout.y(staff, line), em, INK);
+            glyph(music, sign, left + sp, layout.y(staff, line), em, theme().ink);
             let mut x = left + sp * 4.6;
             for height in clef.signature(self.eng.key_sig) {
-                glyph(music, accidental(self.eng.key_sig.signum() as i32), x, layout.y(staff, height), em, INK);
+                glyph(music, accidental(self.eng.key_sig.signum() as i32), x, layout.y(staff, height), em, theme().ink);
                 x += sp * 1.05;
             }
             let time_sig = self.eng.metres[(self.view.round() as usize).min(self.eng.bars - 1)].0;
             time_signature(music, time_sig, x + sp * if self.eng.time_sig.0 > 9 { 2.1 } else { 1.4 }, layout, staff);
         }
-        draw_rectangle(left, top - 0.5, 1.5, foot - top + 1.0, INK);
+        draw_rectangle(left, top - 0.5, 1.5, foot - top + 1.0, theme().ink);
         if staves == 2 {
             let tall = foot - top;
-            glyph(music, BRACE, left - 4.0 - tall * 0.08, foot, tall, INK);
+            glyph(music, BRACE, left - 4.0 - tall * 0.08, foot, tall, theme().ink);
         } else if staves > 2 {
-            draw_rectangle(left - sp, top - sp * 0.3, sp * 0.45, foot - top + sp * 0.6, INK);
+            draw_rectangle(left - sp, top - sp * 0.3, sp * 0.45, foot - top + sp * 0.6, theme().ink);
         }
 
         // the bars, sliding past the front when the page turns
@@ -365,22 +366,22 @@ impl SheetRenderer {
                 let place = self.spacing(bar, layout).x(self.eng.place_in_measure(bar, t));
                 let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w + place;
                 let wide = sp * 3.4;
-                fill(x - wide / 2.0, top - sp * 2.2, wide, foot - top + sp * 5.2, sp * 0.9, LIME);
+                fill(x - wide / 2.0, top - sp * 2.2, wide, foot - top + sp * 5.2, sp * 0.9, theme().marker());
             }
             let last = ((self.view + layout.bars_shown as f32).ceil() as usize).min(self.eng.bars);
             for bar in self.view as usize..last {
                 let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w;
                 let spacing = self.spacing(bar, layout);
                 if t.is_some() {
-                    fonts.draw(&(bar + 1).to_string(), x + 3.0, layout.area.y + 14.0, 12.0, Weight::Regular, alpha(INK, SOFT));
+                    fonts.draw(&(bar + 1).to_string(), x + 3.0, layout.area.y + 14.0, 12.0, Weight::Regular, alpha(theme().ink, SOFT));
                 }
                 if bar + 1 == self.eng.bars {
                     let end = x + layout.bar_w;
-                    draw_rectangle(end - sp * 1.3, top, 1.0, foot - top, INK);
-                    draw_rectangle(end - sp * 0.6, top, sp * 0.6, foot - top, INK);
+                    draw_rectangle(end - sp * 1.3, top, 1.0, foot - top, theme().ink);
+                    draw_rectangle(end - sp * 0.6, top, sp * 0.6, foot - top, theme().ink);
                 }
                 if bar > 0 {
-                    draw_rectangle(x - 0.5, top, 1.0, foot - top, alpha(INK, 0.8));
+                    draw_rectangle(x - 0.5, top, 1.0, foot - top, alpha(theme().ink, 0.8));
                 }
                 if self.says_metre(bar) {
                     for staff in 0..staves {
@@ -429,7 +430,7 @@ fn time_signature(music: &Font, (beats, unit): (u8, u8), middle: f32, layout: &S
         let digits: Vec<char> = number.to_string().chars().filter_map(|d| char::from_u32(TIME_DIGITS + d.to_digit(10)?)).collect();
         let start = middle - digits.len() as f32 * sp * 0.88;
         for (i, digit) in digits.iter().enumerate() {
-            glyph(music, *digit, start + i as f32 * sp * 1.76, layout.y(staff, line), sp * 4.0, INK);
+            glyph(music, *digit, start + i as f32 * sp * 1.76, layout.y(staff, line), sp * 4.0, theme().ink);
         }
     }
 }
@@ -447,7 +448,7 @@ struct Group<'a> {
 impl Group<'_> {
     fn ink(&self, chord: &Chord) -> Color {
         let plays = if chord.notes[0].hand == Hand::L { self.hands.0 } else { self.hands.1 };
-        alpha(INK, if plays { 1.0 } else { 0.35 })
+        alpha(theme().ink, if plays { 1.0 } else { 0.35 })
     }
 
     fn draw(&self, clef: Clef) {
