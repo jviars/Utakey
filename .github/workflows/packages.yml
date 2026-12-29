@@ -1,14 +1,12 @@
 # Tests the player on Windows and Debian, and builds what people download there.
 # The Mac app is built on a Mac, with packaging/make_macos_app.sh.
 #
-# It runs when the version or the packaging changes. The packages wait under
-# "Artifacts" on the page of the run; nothing is published by itself.
+# It runs only when started by hand. The packages wait under "Artifacts" on the
+# page of the run; nothing is published by itself.
 name: Packages
 
 on:
   workflow_dispatch:
-  push:
-    paths: [Cargo.toml, "packaging/**", .github/workflows/packages.yml]
 
 permissions:
   contents: read

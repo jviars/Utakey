@@ -150,9 +150,9 @@ corners as the icon, and with nothing behind it inside the app. Windows
 builds embed the icon in the exe automatically, and
 `sh packaging/make_macos_app.sh` produces a real `Subarashi Player.app`
 with the icon in the Dock and the extensions inside. On Windows,
-`sh packaging/make_windows_zip.sh` in Git Bash makes the zip, and on Debian
-`sh packaging/make_deb.sh` makes the package; GitHub does both whenever the version
-or the packaging changes (`.github/workflows/packages.yml`). Regenerate every icon from a new master with
+`sh packaging/make_windows_zip.sh` in Git Bash makes the zip (on a Mac too, with
+mingw-w64), and on Debian `sh packaging/make_deb.sh` makes the package. GitHub can
+do and test both when asked to (`.github/workflows/packages.yml`). Regenerate every icon from a new master with
 `python3 packaging/make_icons.py` (needs Pillow).
 
 Movement (`src/motion.rs`) follows the Mac's "Reduce motion" setting: with
