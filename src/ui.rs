@@ -283,3 +283,85 @@ pub fn segmented(ui: &mut Ui, rect: Rect, options: &[&str], current: usize) -> O
     }
     picked
 }
+
+/// a one-line text field with a pill outline. returns true when the text changed
+pub fn text_input(ui: &mut Ui, id: u64, rect: Rect, value: &mut String, placeholder: &str, size: u16) -> bool {
+    let hover = ui.hovering(rect);
+    let focused = ui.active == Some(id);
+
+    if ui.mouse_pressed {
+        if hover {
+            ui.active = Some(id);
+            ui.consume();
+        } else if focused {
+            ui.active = None;
+        }
+    }
+
+    let focused = ui.active == Some(id);
+    let mut changed = false;
+    if focused {
+        while let Some(c) = get_char_pressed() {
+            if c == '\x1b' {
+                ui.active = None;
+                continue;
+            }
+            if c >= ' ' && c != '\x7f' {
+                value.push(c);
+                changed = true;
+            }
+        }
+        if is_key_pressed(KeyCode::Backspace) {
+            value.pop();
+            changed = true;
+        }
+        if is_key_pressed(KeyCode::Escape) {
+            ui.active = None;
+        }
+    }
+
+    // pill
+    let edge = if focused { 0.45 } else if hover { 0.28 } else { 0.16 };
+    rr(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, Color::new(1.0, 1.0, 1.0, 0.05 * ui.alpha));
+    rr_line(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, 1.0, Color::new(1.0, 1.0, 1.0, edge * ui.alpha));
+
+    let font = ui.fonts.inter_light.clone();
+    let ty = rect.y + rect.h / 2.0 + size as f32 * 0.36;
+    if value.is_empty() && !focused {
+        text(ui, placeholder, rect.x + rect.h * 0.55, ty, size, &font, ui.ink(0.38));
+    } else {
+        text(ui, value, rect.x + rect.h * 0.55, ty, size, &font, ui.ink(0.85));
+        // caret, breathing with the ui clock
+        if focused && (ui.time * 1.6) % 2.0 < 1.1 {
+            let tw = measure(ui, value, size, &font);
+            let cx = rect.x + rect.h * 0.55 + tw + 2.0;
+            draw_line(cx, rect.y + rect.h * 0.28, cx, rect.y + rect.h * 0.72, 1.5, ui.ink(0.7));
+        }
+    }
+    changed
+}
+
+/// a small hand-drawn magnifier, for the search pill
+pub fn icon_search(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
+    let _ = ui;
+    let ring = r * 0.52;
+    draw_circle_lines(cx - r * 0.16, cy - r * 0.16, ring, r * 0.14, color);
+    let a = std::f32::consts::FRAC_PI_4;
+    let x0 = cx - r * 0.16 + a.cos() * ring;
+    let y0 = cy - r * 0.16 + a.sin() * ring;
+    draw_line(x0, y0, x0 + r * 0.42, y0 + r * 0.42, r * 0.14, color);
+}
+
+/// a house: the way back to the library
+pub fn icon_home(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
+    let _ = ui;
+    let s = r * 0.62;
+    let lw = r * 0.13;
+    // roof
+    draw_line(cx - s, cy - s * 0.1, cx, cy - s, lw, color);
+    draw_line(cx, cy - s, cx + s, cy - s * 0.1, lw, color);
+    // walls
+    draw_line(cx - s * 0.72, cy - s * 0.1, cx - s * 0.72, cy + s * 0.8, lw, color);
+    draw_line(cx + s * 0.72, cy - s * 0.1, cx + s * 0.72, cy + s * 0.8, lw, color);
+    draw_line(cx - s * 0.72, cy + s * 0.8, cx + s * 0.72, cy + s * 0.8, lw, color);
+}

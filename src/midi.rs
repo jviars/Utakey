@@ -334,12 +334,40 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         counts.iter().map(|(&k, &(s, c))| (k, s / c as f64)).collect();
     let global_mean = raw.iter().map(|n| n.pitch as f64).sum::<f64>() / raw.len() as f64;
 
+    // when the whole file is one part it is usually two hands written into
+    // the same stream: find the widest silent gap in the piano's middle
+    // region and split there. without a real gap the music is a single
+    // voice, and middle C is as good a fence as any
+    let single_split = if means.len() <= 1 {
+        let mut present = [false; 128];
+        for n in &raw {
+            present[n.pitch as usize] = true;
+        }
+        let mut best_gap = 0usize;
+        let mut best_at = 60u8;
+        let mut run = 0usize;
+        for p in 48..=72usize {
+            if present[p] {
+                if run > best_gap {
+                    best_gap = run;
+                    best_at = (p - run / 2) as u8;
+                }
+                run = 0;
+            } else {
+                run += 1;
+            }
+        }
+        Some(best_at)
+    } else {
+        None
+    };
+
     let hand_of = |n: &Raw| -> Hand {
         if let Some(split) = options.split {
             return if n.pitch >= split { Hand::R } else { Hand::L };
         }
-        if means.len() <= 1 {
-            return Hand::R;
+        if let Some(split) = single_split {
+            return if n.pitch >= split { Hand::R } else { Hand::L };
         }
         // a part belongs to the left hand when its centre of gravity is in the bass
         if means[&part_of(n)] < global_mean - 4.0 {
@@ -495,6 +523,27 @@ mod tests {
             vec![(0.0, 0.5, 72, 'R'), (0.5, 1.0, 48, 'L'), (1.5, 1.0, 74, 'R')],
             "{got:?}"
         );
+    }
+
+    #[test]
+    fn single_track_splits_into_two_hands() {
+        // a piano piece in one track: alberti bass around G2-D3 and a melody
+        // above middle C, with a wide silent gap between them
+        let mut events = Vec::new();
+        for i in 0..8u64 {
+            let bass = [43, 50, 47, 50][i as usize % 4];
+            events.push((i * 240, vec![0x90, bass, 90]));
+            events.push((i * 240 + 240, vec![0x80, bass, 0]));
+            let melody = [72, 76, 79, 76][i as usize % 4];
+            events.push((i * 240, vec![0x90, melody, 100]));
+            events.push((i * 240 + 240, vec![0x80, melody, 0]));
+        }
+        let data = midi(vec![track(events)], 480);
+        let score = read_midi(&data, &MidiOptions::default()).unwrap();
+        let low = score.notes.iter().find(|n| n.p == 43).unwrap();
+        let high = score.notes.iter().find(|n| n.p == 72).unwrap();
+        assert_eq!(low.hand, Hand::L, "bass notes belong to the left hand");
+        assert_eq!(high.hand, Hand::R, "melody notes belong to the right hand");
     }
 
     #[test]

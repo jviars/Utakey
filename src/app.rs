@@ -4,6 +4,7 @@ use macroquad::prelude::*;
 
 use crate::audio::AudioEngine;
 use crate::events::{AppEvent, EventBus};
+use crate::library::Library;
 use crate::midi::{read_midi, MidiOptions, Score};
 use crate::registry::{Registry, WallpaperSource};
 use crate::render::sheet::SheetRenderer;
@@ -15,6 +16,14 @@ pub struct Song {
     pub title: String,
     pub subtitle: String,
     pub score: Score,
+    /// which library entry this song is — progress records against it
+    pub piece_id: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Library,
+    Player,
 }
 
 pub struct App {
@@ -28,25 +37,45 @@ pub struct App {
     /// current wallpaper texture and what produced it
     wp_texture: Option<Texture2D>,
     wp_key: String,
+    wp_generated_at: f64,
     pub fall_seconds: f32,
+    pub screen: Screen,
+    pub library: Library,
+    /// seconds of practice not yet written to the library
+    practice_pending: f32,
+    last_practice_flush: f64,
 }
 
 impl App {
     pub fn new(audio: AudioEngine, bus: EventBus, sheet_font: macroquad::prelude::Font) -> Self {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
         let mut registry = Registry::with_builtins();
         let loaded = crate::extension::load_extensions(&mut registry);
         for ext in &loaded {
             eprintln!("extension {} ({}): {}", ext.name, ext.kind, ext.status.describe());
         }
 
+        // a wallpaper or colour pair that no longer exists — renamed in an
+        // update, or from an extension since removed — falls back quietly
+        if registry.wallpaper(&settings.wallpaper_id).is_none() {
+            settings.wallpaper_id = "builtin.moss".into();
+        }
+        if registry.color_pair(&settings.color_pair_id).is_none() {
+            settings.color_pair_id = "builtin.coral-gold".into();
+        }
+
+        let mut library = Library::load();
         let data: &[u8] = include_bytes!("../assets/canon-mids/canon_per_3_violini_e_basso.mid");
         let score = read_midi(data, &MidiOptions { split: settings.split }).expect("bundled canon must parse");
+        let bars = crate::render::sheet_model::engrave(&score).measure_times.len().saturating_sub(2);
+        library.measure("bundled.canon", score.duration, bars);
+        library.save();
         bus.emit_song_loaded("Canon in D", &score);
         let song = Song {
             title: "Canon in D".into(),
             subtitle: "Johann Pachelbel".into(),
             score,
+            piece_id: "bundled.canon".into(),
         };
         audio.set_song(&song.score);
         audio.set_volume(settings.volume);
@@ -62,8 +91,109 @@ impl App {
             song,
             wp_texture: None,
             wp_key: String::new(),
+            wp_generated_at: 0.0,
             fall_seconds: 2.8,
+            screen: Screen::Library,
+            library,
+            practice_pending: 0.0,
+            last_practice_flush: 0.0,
         }
+    }
+
+    /// open a library piece in the player, picking up where it left off
+    pub fn open_piece(&mut self, id: &str) -> bool {
+        let entry = match self.library.piece(id).cloned() {
+            Some(e) => e,
+            None => return false,
+        };
+        let (data, title, subtitle) = match &entry.path {
+            None => (
+                include_bytes!("../assets/canon-mids/canon_per_3_violini_e_basso.mid").to_vec(),
+                entry.title.clone(),
+                entry.subtitle.clone(),
+            ),
+            Some(path) => match std::fs::read(path) {
+                Ok(d) => (d, entry.title.clone(), entry.subtitle.clone()),
+                Err(_) => return false,
+            },
+        };
+        let score = match read_midi(&data, &MidiOptions { split: self.settings.split }) {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        if score.notes.is_empty() {
+            return false;
+        }
+        self.bus.emit_song_loaded(&title, &score);
+        self.song = Song { title, subtitle, score, piece_id: id.to_string() };
+        self.audio.set_song(&self.song.score);
+        if let Some(font) = self.sheet_font.clone() {
+            self.sheet = Some(SheetRenderer::new(font, engrave(&self.song.score)));
+        }
+        // a finished piece starts over; anything else picks up where it left off
+        let resume = if entry.finished() { 0.0 } else { entry.furthest_second.max(0.0) };
+        self.seek(resume);
+        let now = miniquad::date::now();
+        self.library.touch_played(id, now);
+        self.library.save();
+        self.screen = Screen::Player;
+        self.audio.play();
+        true
+    }
+
+    /// practise time accrues while the music plays; written out in sips
+    pub fn tick_practice(&mut self, dt: f32) {
+        if self.screen == Screen::Player && self.is_playing() {
+            self.practice_pending += dt;
+            // progress rides along: the furthest the music has ever reached
+            let t = self.position();
+            let bar = self
+                .sheet
+                .as_ref()
+                .map(|s| s.eng.measure_at(t))
+                .unwrap_or(0);
+            self.library.record_progress(&self.song.piece_id.clone(), t, bar);
+        }
+        let now = miniquad::date::now();
+        if self.practice_pending > 8.0 || (self.practice_pending > 0.0 && now - self.last_practice_flush > 20.0) {
+            self.library.record_practice(self.practice_pending, now);
+            self.practice_pending = 0.0;
+            self.last_practice_flush = now;
+            self.library.save();
+        }
+    }
+
+    /// everything pending, written out — on the way home, and on the way out
+    pub fn flush(&mut self) {
+        if self.practice_pending > 0.0 {
+            self.library.record_practice(self.practice_pending, miniquad::date::now());
+            self.practice_pending = 0.0;
+        }
+        self.library.save();
+        self.settings.save();
+    }
+
+    /// pause and go back to the library
+    pub fn go_home(&mut self) {
+        if self.is_playing() {
+            self.audio.pause();
+        }
+        self.flush();
+        self.screen = Screen::Library;
+    }
+
+    /// add a midi file to the library; returns the new piece id
+    pub fn import_midi(&mut self, path: &std::path::Path) -> Option<String> {
+        let data = std::fs::read(path).ok()?;
+        let score = read_midi(&data, &MidiOptions { split: self.settings.split }).ok()?;
+        if score.notes.is_empty() {
+            return None;
+        }
+        let bars = crate::render::sheet_model::engrave(&score).measure_times.len().saturating_sub(2);
+        let title = title_from_filename(path);
+        let id = self.library.add_file(path, &data, title, score.duration, bars, miniquad::date::now());
+        self.library.save();
+        Some(id)
     }
 
     pub fn position(&self) -> f32 {
@@ -101,6 +231,13 @@ impl App {
         if key == self.wp_key {
             return self.wp_texture.clone();
         }
+        // procedural generation costs real milliseconds; while a slider drags
+        // the key changes every frame, so pace regeneration to a breeze
+        let now = miniquad::date::now();
+        if now - self.wp_generated_at < 0.14 && !self.wp_key.is_empty() {
+            return self.wp_texture.clone();
+        }
+        self.wp_generated_at = now;
         let def = self.registry.wallpaper(&self.settings.wallpaper_id)?.clone();
         let texture = match &def.source {
             WallpaperSource::Procedural(kind) => {
@@ -159,13 +296,32 @@ impl App {
             .collect::<Vec<_>>()
             .join(" ");
         self.bus.emit_song_loaded(&title, &score);
-        self.song = Song { title, subtitle: "Your music".into(), score };
+        self.song = Song { title, subtitle: "Your music".into(), score, piece_id: String::new() };
         self.audio.set_song(&self.song.score);
         if let Some(font) = self.sheet_font.clone() {
             self.sheet = Some(SheetRenderer::new(font, engrave(&self.song.score)));
         }
         true
     }
+}
+
+/// "fuer_elise.mid" becomes "Fuer Elise"
+pub fn title_from_filename(path: &std::path::Path) -> String {
+    let title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().replace(['_', '-'], " "))
+        .unwrap_or_else(|| "Untitled".into());
+    title
+        .split_whitespace()
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Draw the wallpaper scaled to cover the window, then the dimming layer.

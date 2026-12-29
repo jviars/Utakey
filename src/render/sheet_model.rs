@@ -139,12 +139,25 @@ pub fn engrave(score: &Score) -> Engraving {
         .map(|m| score.tick_seconds(m as u64 * measure_ticks))
         .collect();
 
-    // one staff per source track, ordered highest mean pitch first —
-    // a string canon gets a little score, a two-hand piano piece a grand staff
+    // Staves. A multi-track file gives each track its own staff, ordered by
+    // mean pitch — a string canon becomes a little score. A single-track
+    // piano piece holds both hands in one stream, so there the hands divide
+    // into a grand staff instead.
     use std::collections::HashMap;
+    let track_count = score.notes.iter().map(|n| n.track).collect::<std::collections::HashSet<_>>().len();
+    let part_of = |n: &crate::midi::Note| -> usize {
+        if track_count > 1 {
+            n.track
+        } else {
+            match n.hand {
+                crate::midi::Hand::R => 1,
+                crate::midi::Hand::L => 0,
+            }
+        }
+    };
     let mut acc: HashMap<usize, (f64, usize)> = HashMap::new();
     for n in &score.notes {
-        let e = acc.entry(n.track).or_insert((0.0, 0));
+        let e = acc.entry(part_of(n)).or_insert((0.0, 0));
         e.0 += n.p as f64;
         e.1 += 1;
     }
@@ -172,7 +185,7 @@ pub fn engrave(score: &Score) -> Engraving {
         let alter = if raw_alter == key_alts[letter as usize] { 0 } else { raw_alter };
         let dur_ticks = n.tick_off.saturating_sub(n.tick_on).max(1);
         let (dur, dotted) = duration_of(dur_ticks, score.division);
-        let staff = staff_of.get(&n.track).copied().unwrap_or(0);
+        let staff = staff_of.get(&part_of(n)).copied().unwrap_or(0);
         notes.push(EngNote {
             staff,
             measure,
@@ -247,6 +260,27 @@ mod tests {
         assert_eq!(alts[6], -1, "B flat");
         assert_eq!(alts[2], -1, "E flat");
         assert_eq!(alts[0], 0);
+    }
+
+    #[test]
+    fn single_track_piano_gets_a_grand_staff() {
+        // take the canon and rewrite it as one track split by pitch —
+        // the shape a piano midi arrives in
+        let data = include_bytes!("../../assets/canon-mids/canon_per_3_violini_e_basso.mid");
+        let mut score = crate::midi::read_midi(data, &crate::midi::MidiOptions::default()).unwrap();
+        for n in &mut score.notes {
+            n.track = 0;
+            n.hand = if n.p >= 56 { crate::midi::Hand::R } else { crate::midi::Hand::L };
+        }
+        let eng = engrave(&score);
+        assert_eq!(eng.staff_mean_pitch.len(), 2, "treble and bass staves, got {:?}", eng.staff_mean_pitch);
+        assert!(eng.staff_mean_pitch[0] > eng.staff_mean_pitch[1], "treble above bass");
+        // notes sit on the staff their hand points to
+        for n in &eng.notes {
+            if n.hand == crate::midi::Hand::L {
+                assert_eq!(n.staff, 1, "left hand below");
+            }
+        }
     }
 
     #[test]

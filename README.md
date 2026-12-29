@@ -2,28 +2,39 @@
 
 A calm, elegant falling-notes piano player for macOS and Windows, written in Rust.
 
-A full 88-key piano sits along the bottom of the screen. Coloured bars, one for
-each note, fall towards the keys; when a bar reaches its key the key lights and
-the note sounds. Longer bars are longer notes. Above, the sheet music follows
-along in a small engraved score, colouring the notes already played and turning
-the page a bar early — click it anywhere to jump to that moment.
+The app opens into your library: the pieces you play, how far each one has
+travelled, and the week in practice. Drop a MIDI file anywhere in the window
+and it joins the shelf. Open a piece and you are in the room itself — a full
+88-key piano along the bottom, coloured bars falling towards the keys; when a
+bar reaches its key the key lights and the note sounds. Above, the sheet music
+follows along in a small engraved score, colouring the notes already played and
+turning the page a bar early — click it anywhere to jump to that moment.
 
 The controls fade away while the music plays and return when the mouse moves.
 The music comes first.
 
 ## Features
 
+- A library that remembers: progress per piece in bars and seconds, "last
+  played" in friendly words, practice minutes charted across the week
+- Add music by dropping a MIDI file anywhere, or choosing one — it is copied
+  into the library, so moving the original breaks nothing
+- Search your pieces; open one and continue where you left off
 - Full 88-key piano with key lighting, one falling bar per note
 - Each hand in its own colour; either hand can be turned off (sound and picture)
-- Play, pause, scrub anywhere; arrow keys nudge, space toggles
-- Engraved sheet music (Bravura/SMuFL): one staff per voice, follows the
-  playback, page turns a bar early, click-to-jump
-- Eight procedural wallpapers — or your own picture — with darken and blur
+- Play, pause, scrub anywhere; arrow keys nudge, space toggles, escape returns
+  to the library
+- Engraved sheet music (Bravura/SMuFL): a staff per voice in multi-track
+  files, a grand staff for single-track piano pieces; follows the playback,
+  page turns a bar early, click-to-jump
+- Single-track files get their hands split intelligently, at the widest
+  silent gap in the keyboard's middle
+- Eight procedural wallpapers — moss, misty hills, pines, still water, dunes,
+  afternoon, marbled ink, plain — or your own picture, with darken and blur
 - Note styles: solid, shaded, glass
 - Five colour pairs, deep green + coral and gold by default
 - Note effects: ripples, petals, dust — and weather: mist, rain, snow
 - SoundFont synthesis (bundled TimGM6mb), sample-accurate sequencing
-- Load your own MIDI files with the folder button — each voice gets its own staff
 - Extensions: theme packs (wallpapers and colour pairs) drop in today;
   integration extensions (AI support, uploaders, editor support) have their
   architecture — see `examples/README.md` and `src/extension.rs`

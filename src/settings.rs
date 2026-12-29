@@ -47,7 +47,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            wallpaper_id: "builtin.ambient".into(),
+            wallpaper_id: "builtin.moss".into(),
             darken: 0.25,
             blur: 0.0,
             note_style: NoteStyle::Shaded,

@@ -213,6 +213,12 @@ impl Chrome {
         let cx_gear = sw - pad - r;
         let cx_notes = sw - pad - r * 3.4;
         let cx_open = sw - pad - r * 5.8;
+        let cx_home = sw - pad - r * 8.2;
+
+        if ui::icon_button(ui, cx_home, row_cy, r, |ui, cx, cy, r, color| ui::icon_home(ui, cx, cy, r, color)) {
+            app.go_home();
+            return;
+        }
 
         if ui::icon_button(ui, cx_open, row_cy, r, |ui, cx, cy, r, color| ui::icon_folder(ui, cx, cy, r, color)) {
             if let Some(path) = rfd::FileDialog::new()

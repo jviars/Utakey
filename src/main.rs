@@ -1,7 +1,8 @@
 use macroquad::prelude::*;
 use std::sync::Arc;
 
-use subarashi_player::app::{draw_wallpaper, App};
+use subarashi_player::app::{draw_wallpaper, App, Screen};
+use subarashi_player::landing::Landing;
 use subarashi_player::audio::AudioEngine;
 use subarashi_player::chrome::Chrome;
 use subarashi_player::events::EventBus;
@@ -111,11 +112,36 @@ async fn main() {
         app.seek(seek);
     }
 
-    app.audio.play();
+    if std::env::var("SUBARASHI_PLAYER").is_ok() || shot.is_some() {
+        app.audio.play();
+    }
 
     if std::env::var("SUBARASHI_SETTINGS").is_ok() {
         chrome.settings_open = true;
         chrome.drawer_snap();
+    }
+
+    let mut landing = Landing::new();
+
+    // the harness can open straight into the player for scene screenshots
+    if std::env::var("SUBARASHI_PLAYER").is_ok() {
+        app.screen = Screen::Player;
+    }
+    // …or open one piece directly: SUBARASHI_OPEN=file.abcd1234
+    if let Ok(id) = std::env::var("SUBARASHI_OPEN") {
+        if !app.open_piece(id.trim()) {
+            eprintln!("no such piece {}", id);
+        }
+    }
+    // …or stock the library with a few files: SUBARASHI_IMPORT=a.mid,b.mid
+    if let Ok(list) = std::env::var("SUBARASHI_IMPORT") {
+        for path in list.split(',') {
+            let p = std::path::Path::new(path.trim());
+            match app.import_midi(p) {
+                Some(id) => eprintln!("imported {} as {}", path, id),
+                None => eprintln!("could not import {}", path),
+            }
+        }
     }
 
     let mut frame = 0;
@@ -123,32 +149,48 @@ async fn main() {
         let dt = get_frame_time().min(0.05);
         ui.begin(dt);
 
-        if is_key_pressed(KeyCode::Space) {
-            app.toggle_play();
-        }
-        let t = app.position();
-        if is_key_down(KeyCode::Right) {
-            app.seek(t + 0.08);
-        }
-        if is_key_down(KeyCode::Left) {
-            app.seek(t - 0.08);
-        }
-        if is_key_pressed(KeyCode::Escape) {
-            break;
-        }
-
         // hand mutes follow the settings every frame — cheap atomics
         let mask = (!app.settings.left_hand as u32) | ((!app.settings.right_hand as u32) << 1);
         app.audio.set_mute_mask(mask);
 
         let sw = screen_width();
         let sh = screen_height();
-        let piano = PianoLayout::new(sw, sh);
 
-        // scene first (at the scrubbed position when dragging), chrome on top
-        let scene_t = chrome.scene_position(&app);
-        paint_scene(&mut app, &mut note_fx, &puff, scene_t, sw, sh);
-        chrome.update_and_draw(&mut app, &mut ui, &piano, sw, sh);
+        match app.screen {
+            Screen::Library => {
+                // escape closes the search first, the app second
+                if is_key_pressed(KeyCode::Escape) && ui.active.is_none() {
+                    app.flush();
+                    break;
+                }
+                landing.update_and_draw(&mut app, &mut ui, sw, sh);
+            }
+            Screen::Player => {
+                if is_key_pressed(KeyCode::Space) {
+                    app.toggle_play();
+                }
+                let t = app.position();
+                if is_key_down(KeyCode::Right) {
+                    app.seek(t + 0.08);
+                }
+                if is_key_down(KeyCode::Left) {
+                    app.seek(t - 0.08);
+                }
+                if is_key_pressed(KeyCode::Escape) {
+                    app.go_home();
+                }
+
+                let piano = PianoLayout::new(sw, sh);
+
+                // scene first (at the scrubbed position when dragging), chrome on top
+                let scene_t = chrome.scene_position(&app);
+                paint_scene(&mut app, &mut note_fx, &puff, scene_t, sw, sh);
+                chrome.update_and_draw(&mut app, &mut ui, &piano, sw, sh);
+
+                // practice and progress accrue while the music plays
+                app.tick_practice(dt);
+            }
+        }
 
         frame += 1;
         if let Some(path) = &shot {
@@ -162,4 +204,5 @@ async fn main() {
 
         next_frame().await
     }
+    app.flush();
 }

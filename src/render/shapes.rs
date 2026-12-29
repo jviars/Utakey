@@ -31,7 +31,9 @@ fn perimeter(x: f32, y: f32, w: f32, h: f32, r: f32, seg: usize) -> Vec<(f32, f3
             pts.push((cx + r * a.cos(), cy + r * a.sin()));
         }
     }
-    pts.push((x, y));
+    // the top-left arc ends on the top edge at x+r; the loop closes along
+    // the rest of the top edge back to the start — no corner point in between,
+    // or the fan doubles back on itself and translucent fills show the seam
     pts.push((x + w / 2.0, y));
     pts
 }

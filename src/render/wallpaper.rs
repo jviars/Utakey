@@ -69,19 +69,19 @@ fn hex(v: u32) -> Rgb {
 /// `w`/`h` give the texture size so effects can be aspect-aware.
 fn paint(kind: ProcKind, u: f32, v: f32, aspect: f32) -> Rgb {
     match kind {
-        ProcKind::Ambient => ambient(u, v, aspect),
+        ProcKind::Moss => moss(u, v, aspect),
         ProcKind::Dunes => dunes(u, v, aspect),
         ProcKind::StillWater => still_water(u, v, aspect),
         ProcKind::Afternoon => afternoon(u, v, aspect),
         ProcKind::Pines => pines(u, v, aspect),
         ProcKind::MarbledInk => marbled_ink(u, v, aspect),
-        ProcKind::Slate => slate(u, v, aspect),
-        ProcKind::Ember => ember(u, v, aspect),
+        ProcKind::Plain => plain(u, v, aspect),
+        ProcKind::MistyHills => misty_hills(u, v, aspect),
     }
 }
 
 /// Deep green, calm and dark. A faint glow low in the frame, vignette, grain.
-fn ambient(u: f32, v: f32, _aspect: f32) -> Rgb {
+fn moss(u: f32, v: f32, _aspect: f32) -> Rgb {
     let top = hex(0x0b241c);
     let bottom = hex(0x16402e);
     let mut c = mix(top, bottom, v.powf(1.3));
@@ -173,61 +173,58 @@ fn afternoon(u: f32, v: f32, aspect: f32) -> Rgb {
     c
 }
 
-/// A pine forest in fog, ridge upon ridge fading away.
+/// spruce silhouette height above `base` along one row of trees —
+/// each cell holds one tree, triangular with a slightly rounded profile
+fn spruce_edge(x: f32, base: f32, cell_w: f32, height: f32, seed: u64) -> f32 {
+    let cell = (x / cell_w).floor();
+    let f = (x / cell_w) - cell;
+    // trees wander across their cells, so the row never becomes a fence
+    let lean = (noise2(cell, 3.0, seed) - 0.5) * 0.8;
+    // height varies wildly, and some cells hold only a sapling or a gap
+    let roll = noise2(cell, 7.0, seed);
+    let h = if roll < 0.18 {
+        height * 0.22 // a gap or a sapling — the rows behind show through
+    } else {
+        height * (0.45 + 0.75 * roll)
+    };
+    // width varies with height: tall trees spread wider
+    let halfw = 0.28 + 0.30 * noise2(cell, 11.0, seed);
+    let d = ((f - 0.5 - lean * 0.5).abs() / halfw).min(1.0);
+    let peak = (1.0 - d).powf(0.75);
+    base - peak * h
+}
+
+/// A forest in fog: row upon row of spruces, each nearer row darker,
+/// the furthest almost breath. The near trees are close to black.
 fn pines(u: f32, v: f32, aspect: f32) -> Rgb {
     let x = u * aspect;
-    let fog = hex(0xb9c4bb);
-    let mut c = mix(hex(0x9fafa6), hex(0x7e938a), v);
-    // distant mist brightening in the middle band
-    c = mix(c, fog, (-(v - 0.42).powi(2) * 6.0).exp() * 0.5);
+    // fog brightens toward the treeline and dims again at the very top
+    let mut c = mix(hex(0x61746a), hex(0xbcc8bd), v.powf(0.9));
+    c = mix(hex(0x5f7367), c, clamp01(v * 2.2 + 0.25));
 
-    // five rows of trees, far to near
+    // far to near: (baseline, tree height, cell width)
     let rows = [
-        (0.44, 0.030, hex(0x8fa39a), 0.55, 31u64),
-        (0.54, 0.042, hex(0x748e83), 0.75, 77),
-        (0.66, 0.055, hex(0x57746a), 1.0, 131),
-        (0.80, 0.070, hex(0x3c574d), 1.35, 197),
-        (0.98, 0.092, hex(0x27423a), 1.8, 251),
+        (0.56f32, 0.075f32, 0.030f32),
+        (0.68, 0.110, 0.055),
+        (0.82, 0.150, 0.090),
+        (0.99, 0.200, 0.150),
     ];
-    for &(base, size, color, scale, seed) in &rows {
-        // a row is a picket of little triangles over a filled treeline
-        let tree_line = base - size * 1.6 * fbm(x * 3.0 * scale + seed as f32, seed as f32, 2, seed);
-        if v >= tree_line {
-            // inside the forest band: individual trees as repeating spires
-            let spacing = size * 0.55;
-            let cell = (x / spacing).floor();
-            let cx = (cell + 0.5) * spacing + (noise2(cell as f32, 0.0, seed) - 0.5) * spacing * 0.6;
-            let th = size * (0.8 + 0.5 * noise2(cell as f32, 1.0, seed));
-            let halfw = th * 0.34;
-            // tree spire apex sits above the treeline baseline
-            let top = tree_line - th * (1.1 + 0.5 * noise2(cell as f32, 2.0, seed));
-            let foot = tree_line + th * 0.25;
-            let mut in_tree = false;
-            if v >= top && v <= foot {
-                let t = (v - top) / (foot - top);
-                // a pine silhouette: narrow at tip, widening in steps
-                let widen = t.powf(0.8) * (1.0 + 0.25 * (t * 9.0).sin().max(0.0));
-                if (x - cx).abs() < halfw * widen {
-                    in_tree = true;
-                }
-            }
-            if in_tree || v >= tree_line + th * 0.22 {
-                // depth haze: rows further up (farther) blend into the fog
-                let haze = (1.0 - v).clamp(0.0, 1.0) * 0.55;
-                let mut tc = mix(color, fog, haze * haze);
-                if v >= tree_line + th * 0.22 && !in_tree {
-                    // the solid undergrowth mass, slightly darker
-                    tc = mix(color, hex(0x1e332c), 0.35);
-                    tc = mix(tc, fog, haze * haze * 0.8);
-                }
-                c = tc;
-            }
+    for (i, &(base, th, cw)) in rows.iter().enumerate() {
+        let depth = i as f32 / (rows.len() - 1) as f32;
+        let seed = 900u64 + i as u64 * 61;
+        // the forest floor rolls gently beneath the trees
+        let ground = base + (fbm(x * 1.6 + i as f32 * 9.0, i as f32 * 4.0, 3, seed) - 0.5) * 0.05;
+        let edge = spruce_edge(x, ground, cw, th, seed).min(ground);
+        if v > edge {
+            // colour deepens with nearness: pale sage far away, near-black green close
+            let tree = mix(hex(0x8ea396), hex(0x101f18), depth.powf(1.35));
+            // fog pooling against the top edge of each row
+            let mist = clamp01(1.0 - (v - edge) * 14.0) * (1.0 - depth * 0.7) * 0.6;
+            c = mix(tree, hex(0xa8b8ac), mist);
         }
     }
     c
 }
-
-/// Ink marbled in deep water: indigo swirls with pale veins.
 fn marbled_ink(u: f32, v: f32, aspect: f32) -> Rgb {
     let x = u * aspect;
     // domain warping: bend the coordinate field twice
@@ -256,45 +253,42 @@ fn marbled_ink(u: f32, v: f32, aspect: f32) -> Rgb {
     c
 }
 
-/// Quiet cool grey, a soft horizon band of light.
-fn slate(u: f32, v: f32, aspect: f32) -> Rgb {
-    let x = u * aspect;
-    // layered stone: broad tonal drift, a pale vein wandering diagonally,
-    // and a fine grain over everything
-    let mut c = mix(hex(0x232b34), hex(0x39434e), v.powf(1.1));
-    let drift = fbm(x * 1.8, v * 1.8, 4, 601);
-    c = mix(c, hex(0x1a2129), clamp01((drift - 0.5) * 0.9));
-    c = mix(c, hex(0x495462), clamp01((drift - 0.55) * 0.5));
-    // veins: ridged noise pulled along a diagonal
-    let d = (x * 0.9 + v * 1.6) * 2.2;
-    let vein = (fbm(d, v * 3.0, 4, 877) - 0.5).abs();
-    let vein_l = clamp01(1.0 - vein * 9.0) * 0.30;
-    c = mix(c, hex(0x5c6875), vein_l);
-    let vein2 = (fbm(d * 0.6 + 4.0, v * 2.0 + 9.0, 4, 913) - 0.5).abs();
-    c = mix(c, hex(0x10161c), clamp01(1.0 - vein2 * 11.0) * 0.35);
-    // fine grain
-    let g = fbm(x * 34.0, v * 34.0, 2, 77);
-    c = mix(c, hex(0x2e3740), clamp01((g - 0.5) * 0.35));
-    // cool light settling from the top-left
-    let light = (-((u * 1.1 + v * 0.9) - 0.35).powi(2) * 2.6).exp() * 0.22;
-    c = mix(c, hex(0x55606c), light);
+/// Almost nothing at all: a breath of green-black, darker at the edges.
+/// For when the music wants no company.
+fn plain(u: f32, v: f32, _aspect: f32) -> Rgb {
+    let mut c = mix(hex(0x101814), hex(0x182019), v.powf(1.3));
+    let lift = (-((u - 0.5) * (u - 0.5) + (v - 0.42) * (v - 0.42)) * 2.2).exp() * 0.16;
+    c = mix(c, hex(0x232e26), lift);
     c
 }
 
-/// Near-dark warmth, embers glowing low in the frame.
-fn ember(u: f32, v: f32, aspect: f32) -> Rgb {
+/// Hills layered in mist: ridge after ridge receding, each paler than the
+/// one in front of it, the furthest almost dissolved into the sky.
+fn misty_hills(u: f32, v: f32, aspect: f32) -> Rgb {
     let x = u * aspect;
-    let _ = x;
-    let mut c = mix(hex(0x120b08), hex(0x241209), v.powf(1.5));
-    let dx = (u - 0.5) * 1.9;
-    let dy = (v - 1.02) * 1.7;
-    let glow = (-(dx * dx + dy * dy) * 2.6).exp();
-    c = mix(c, hex(0x74331a), glow * 0.65);
-    c = mix(c, hex(0xb36a2c), glow * glow * 0.5);
-    // sparse brighter flecks in the glow
-    let n = noise2((u * 160.0) as i32 as f32, (v * 160.0) as i32 as f32, 707);
-    let fleck = if n > 0.996 { (n - 0.996) * 250.0 * glow } else { 0.0 };
-    c = mix(c, hex(0xe8a34e), clamp01(fleck));
+    // the sky is quietest at the top and thickens toward the first ridge
+    let mut c = mix(hex(0x869c90), hex(0x9fb2a6), v.powf(0.8));
+    // far to near, so nearer ridges paint over further ones. the last ridge
+    // is low and wide enough that the foreground is always covered
+    let layers = [
+        (0.36f32, 0.045f32),
+        (0.48, 0.055),
+        (0.61, 0.065),
+        (0.74, 0.075),
+        (0.90, 0.085),
+    ];
+    for (layer, &(base, amp)) in layers.iter().enumerate() {
+        let f = layer as f32 / (layers.len() - 1) as f32;
+        let seed = 500u64 + layer as u64 * 77;
+        let shape = fbm(x * (1.15 + f * 0.3) + f * 11.7, f * 3.3, 4, seed) - 0.5;
+        let ridge = base - shape * 2.0 * amp;
+        if v > ridge {
+            let hill = mix(hex(0x7e948a), hex(0x15241d), f.powf(1.3));
+            // mist collects in a band just under each ridge line
+            let band = clamp01(1.0 - (v - ridge) * 8.0) * 0.5 * (1.0 - f * 0.55);
+            c = mix(hill, hex(0x90a499), band);
+        }
+    }
     c
 }
 

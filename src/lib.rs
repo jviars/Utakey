@@ -3,6 +3,8 @@ pub mod chrome;
 pub mod audio;
 pub mod events;
 pub mod extension;
+pub mod landing;
+pub mod library;
 pub mod midi;
 pub mod registry;
 pub mod render;

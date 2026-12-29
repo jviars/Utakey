@@ -7,26 +7,26 @@ use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ProcKind {
-    Ambient,
-    Dunes,
-    StillWater,
-    Afternoon,
+    Moss,
+    MistyHills,
     Pines,
+    StillWater,
+    Dunes,
+    Afternoon,
     MarbledInk,
-    Slate,
-    Ember,
+    Plain,
 }
 
 impl ProcKind {
     pub const ALL: [ProcKind; 8] = [
-        ProcKind::Ambient,
-        ProcKind::Dunes,
-        ProcKind::StillWater,
-        ProcKind::Afternoon,
+        ProcKind::Moss,
+        ProcKind::MistyHills,
         ProcKind::Pines,
+        ProcKind::StillWater,
+        ProcKind::Dunes,
+        ProcKind::Afternoon,
         ProcKind::MarbledInk,
-        ProcKind::Slate,
-        ProcKind::Ember,
+        ProcKind::Plain,
     ];
 }
 
@@ -94,14 +94,14 @@ impl Registry {
         let mut r = Registry { wallpapers: Vec::new(), color_pairs: Vec::new() };
 
         let names = [
-            (ProcKind::Ambient, "ambient", "Ambient"),
-            (ProcKind::Dunes, "dunes", "Dunes"),
-            (ProcKind::StillWater, "still-water", "Still water"),
-            (ProcKind::Afternoon, "afternoon", "Afternoon"),
+            (ProcKind::Moss, "moss", "Moss"),
+            (ProcKind::MistyHills, "misty-hills", "Misty hills"),
             (ProcKind::Pines, "pines", "Pines"),
+            (ProcKind::StillWater, "still-water", "Still water"),
+            (ProcKind::Dunes, "dunes", "Dunes"),
+            (ProcKind::Afternoon, "afternoon", "Afternoon"),
             (ProcKind::MarbledInk, "marbled-ink", "Marbled ink"),
-            (ProcKind::Slate, "slate", "Slate"),
-            (ProcKind::Ember, "ember", "Ember"),
+            (ProcKind::Plain, "plain", "Plain"),
         ];
         for (kind, slug, name) in names {
             r.wallpapers.push(WallpaperDef {

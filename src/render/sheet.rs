@@ -19,7 +19,7 @@ use crate::render::piano::hand_color;
 use crate::render::sheet_model::{Dur, EngNote, Engraving};
 
 const G_CLEF: char = '\u{E050}';
-const F_CLEF: char = '\u{E05E}';
+const F_CLEF: char = '\u{E062}';
 const HEAD_WHOLE: char = '\u{E0A2}';
 const HEAD_HALF: char = '\u{E0A3}';
 const HEAD_BLACK: char = '\u{E0A4}';
@@ -415,49 +415,11 @@ impl SheetRenderer {
             };
             self.glyph(head, x + ox, y, font_px, color);
 
-            // ledger lines
+            // ledger lines wherever the notehead reaches past the staff
             let lw = (sp * 0.16).max(1.0);
-            if pos <= -1.0 {
-                let mut p = -2.0f32;
-                while p >= pos - 0.01 {
-                    if p >= pos - 0.01 && p <= -2.0 + 0.01 {
-                        let ly = Self::sy(bottom, p, sp);
-                        draw_rectangle(x + ox - sp * 0.35, ly - lw / 2.0, head_w + sp * 0.7, lw, color);
-                    }
-                    p -= 2.0;
-                }
-                // closest half-line positions: ledger lines live on even positions
-                let mut q = pos.floor();
-                if (q as i32) % 2 != 0 {
-                    q -= 1.0;
-                }
-                let mut r = q;
-                while r >= pos - 0.5 {
-                    let ly = Self::sy(bottom, r, sp);
-                    draw_rectangle(x + ox - sp * 0.35, ly - lw / 2.0, head_w + sp * 0.7, lw, color);
-                    r -= 2.0;
-                }
-            }
-            if pos >= 5.0 {
-                let mut q = pos.ceil();
-                if (q as i32) % 2 != 0 {
-                    q += 1.0;
-                }
-                let mut r = q;
-                while r <= pos + 0.5 {
-                    if r >= 6.0 {
-                        let ly = Self::sy(bottom, r, sp);
-                        draw_rectangle(x + ox - sp * 0.35, ly - lw / 2.0, head_w + sp * 0.7, lw, color);
-                    }
-                    r += 2.0;
-                }
-                // ensure the line at or just below the note when it sits high
-                let mut r2 = 6.0f32;
-                while r2 <= pos + 0.5 {
-                    let ly = Self::sy(bottom, r2, sp);
-                    draw_rectangle(x + ox - sp * 0.35, ly - lw / 2.0, head_w + sp * 0.7, lw, color);
-                    r2 += 2.0;
-                }
+            for p in ledger_positions(pos) {
+                let ly = Self::sy(bottom, p, sp);
+                draw_rectangle(x + ox - sp * 0.35, ly - lw / 2.0, head_w + sp * 0.7, lw, color);
             }
         }
 
@@ -579,6 +541,26 @@ pub fn time_at_click(eng: &Engraving, window_start: usize, layout: &SheetLayout,
     Some(eng.time_in_measure(measure, frac / 0.94))
 }
 
+/// which ledger-line positions a notehead at `pos` needs, in staff spaces.
+/// lines continue their integer rhythm past the staff: a head centred on a
+/// line gets the line through it, a head in a space gets the line beside it
+pub fn ledger_positions(pos: f32) -> Vec<f32> {
+    let mut out = Vec::new();
+    // staff lines sit at integer positions 0..=4; the rhythm continues past
+    // the staff, and every integer line out to the note is drawn
+    let mut p = -1.0f32;
+    while p >= pos - 0.01 {
+        out.push(p);
+        p -= 1.0;
+    }
+    let mut p = 5.0f32;
+    while p <= pos + 0.01 {
+        out.push(p);
+        p += 1.0;
+    }
+    out
+}
+
 /// time positions -> horizontal fraction within the measure, engraving style:
 /// gaps proportional to time but with a floor so dense writing stays readable
 fn build_spacing(onsets: &[f32], measure_w: f32, sp: f32) -> Vec<(f32, f32)> {
@@ -683,6 +665,26 @@ mod tests {
         assert!((t - m2).abs() < 0.05);
 
         assert!(time_at_click(&eng, 0, &layout, 10.0).is_none());
+    }
+
+    #[test]
+    fn ledger_lines_follow_the_line_rhythm() {
+        // middle C under the treble staff: pos -1, one ledger through the head
+        assert_eq!(ledger_positions(-1.0), vec![-1.0]);
+        // the space just under that: the same ledger rests on the head
+        assert_eq!(ledger_positions(-1.5), vec![-1.0]);
+        // a line lower still: two ledgers
+        assert_eq!(ledger_positions(-2.0), vec![-1.0, -2.0]);
+        // just below the bottom line, in the space: nothing
+        assert!(ledger_positions(-0.5).is_empty());
+        assert!(ledger_positions(0.0).is_empty());
+        // above the staff: first ledger at 5, and only for notes reaching it
+        assert_eq!(ledger_positions(5.0), vec![5.0]);
+        assert!(ledger_positions(4.5).is_empty(), "the space just above the staff needs nothing");
+        assert_eq!(ledger_positions(5.5), vec![5.0], "the space beyond the first ledger");
+        assert!(ledger_positions(4.0).is_empty());
+        // high violin territory: several ledgers
+        assert_eq!(ledger_positions(7.0), vec![5.0, 6.0, 7.0]);
     }
 
     #[test]
