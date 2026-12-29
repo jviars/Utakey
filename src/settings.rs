@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::extension::config_dir;
 use crate::labels::LabelKind;
 use crate::practice::{HandChoice, PracticeMode};
-use crate::registry::{MATCH_WALLPAPER, PAPER};
+use crate::registry::{MATCH_WALLPAPER, OWN_SOUND, PAPER};
 use crate::store;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +65,19 @@ pub struct Settings {
     pub left_hand: bool,
     pub right_hand: bool,
     pub sheet_music: bool,
+    /// how fast the notes come down; the music goes no faster for it
+    pub note_speed: f32,
+    /// faint lines where the bars begin, behind the falling notes
+    pub bar_lines: bool,
+    /// soft notes are paler than loud ones
+    pub show_loudness: bool,
+    /// nothing but the notes and the keys while the music plays
+    pub focus: bool,
+    /// the list of places at the side of Home, rather than only its icons
+    pub sidebar: bool,
     pub volume: f32,
+    /// the piano sound; see `registry.rs`
+    pub sound_id: String,
     /// pitch that splits the hands for single-track files
     pub split: Option<u8>,
     /// how the piece is practised
@@ -73,6 +85,9 @@ pub struct Settings {
     pub hand_choice: HandChoice,
     /// how fast the music flows, 1.0 as written
     pub tempo: f32,
+    /// a loop starts slowly and speeds up as it goes well, from this speed on
+    pub trainer: bool,
+    pub trainer_from: f32,
     pub metronome: bool,
     /// a bar of clicks before the music starts
     pub count_in: bool,
@@ -91,8 +106,11 @@ pub struct Settings {
     pub picture: Option<std::path::PathBuf>,
     /// the integrations you have turned on, by id. No other ever runs
     pub extensions_on: Vec<String>,
-    /// what you last picked on their cards, as "extension/action/choice"
-    pub picked: std::collections::BTreeMap<String, String>,
+    /// what you last picked on their cards, as "extension/action/choice", and
+    /// their own settings, as "extension//setting"
+    pub picked: std::collections::BTreeMap<String, serde_json::Value>,
+    /// folders you are writing extensions in, used where they are
+    pub extension_folders: Vec<std::path::PathBuf>,
 }
 
 impl Default for Settings {
@@ -110,11 +128,19 @@ impl Default for Settings {
             left_hand: true,
             right_hand: true,
             sheet_music: true,
+            note_speed: 1.0,
+            bar_lines: true,
+            show_loudness: true,
+            focus: false,
+            sidebar: true,
             volume: 0.8,
+            sound_id: OWN_SOUND.into(),
             split: None,
             practice_mode: PracticeMode::Watch,
             hand_choice: HandChoice::Both,
             tempo: 1.0,
+            trainer: false,
+            trainer_from: 0.6,
             metronome: false,
             count_in: false,
             virtual_piano: true,
@@ -126,6 +152,7 @@ impl Default for Settings {
             picture: None,
             extensions_on: Vec::new(),
             picked: Default::default(),
+            extension_folders: Vec::new(),
         }
     }
 }

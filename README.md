@@ -4,7 +4,7 @@ A calm, elegant falling-notes piano player for macOS and Windows, written in Rus
 
 The app opens on Home: the piece you are in the middle of with the bar where
 you stopped, all the others and how far you have got in each, and the week in
-practice. Drop a MIDI file
+practice. Drop a MIDI or MusicXML file
 anywhere in the window and it joins them. Open a piece and there is a full
 88-key piano along the bottom, coloured bars falling towards the keys; when a
 bar reaches its key the key lights and the note sounds. Above, the sheet music
@@ -13,6 +13,10 @@ that sounds, turning the page a bar early — click it anywhere to jump there.
 
 Everything there is to set is in one place, Settings: on Home from the side, and
 beside the music while it plays, so what you change shows at once.
+
+It is made to be added to. [Extensions](#extensions) can follow what you play,
+show panels, write on the music, bring sounds, pieces and wallpapers, or hand the
+player over to an AI agent, and a new one starts with a click.
 
 ## Features
 
@@ -27,6 +31,12 @@ beside the music while it plays, so what you change shows at once.
   mouse on the keys themselves
 - Lighted-keyboard output: keys light on supported hardware for the notes
   the music is waiting for
+- Trouble spots: bars you often get wrong are marked under the timeline. Click
+  one and it goes round until it sits
+- Speed trainer: a loop starts slowly and gets faster each time you play it well
+- Record yourself, hear it back, and see your notes over those of the piece, with
+  the wrong ones in coral. A recording can become a piece of its own
+- Transpose any piece up to an octave up or down, sheet music included
 - Practice tooling: drag over bars in the sheet music to loop them (with
   auto-restart after a chosen number of mistakes), a bar counted in before the
   music, bookmarks within a piece, a metronome that follows the time
@@ -40,8 +50,13 @@ beside the music while it plays, so what you change shows at once.
   played" in friendly words, practice minutes charted across the week. The …
   beside a piece shows its best grade, the time put in and every graded pass,
   and renames or removes it
-- Add music by dropping a MIDI file anywhere, or choosing one — it is copied
-  into the library, so moving the original breaks nothing
+- Add music by dropping a file anywhere, or choosing one — it is copied into the
+  library, so moving the original breaks nothing. MIDI files, and MusicXML
+  (`.musicxml`, `.xml`, `.mxl`) as MuseScore, Finale, Sibelius and Dorico export
+  it, with its fingering, clefs and spelling. Repeats are played out; of a score
+  for piano and others only the piano part is opened
+- Four easy pieces to start with, on Home until you have some of your own
+- Removed a piece by mistake? Undo brings it back with its history
 - Search your pieces; open one and continue where you left off
 - Full 88-key piano with key lighting, one falling bar per note
 - Each hand in its own colour; either hand can be turned off (sound and picture)
@@ -59,16 +74,35 @@ beside the music while it plays, so what you change shows at once.
 - Falling notes with slanted ends, like the bars in the logo, or straight ones;
   solid, shaded or glass
 - Or pick the hand colours yourself
+- Notes fall as fast as you like without the music changing speed, paler where it
+  is quiet, with faint lines where bars begin
 - Note effects: ripples, petals, dust — and weather: mist, rain, snow
-- SoundFont synthesis (bundled TimGM6mb), sample-accurate sequencing
-- Extensions, passed on as one `.spext` file: theme packs add wallpapers and
-  colour pairs, integrations are programs in any language that follow and
-  control the player. Add them under Extensions in Settings; `examples/README.md`
-  shows how to write one
+- SoundFont synthesis (bundled TimGM6mb), sample-accurate sequencing. Load a
+  SoundFont of your own under Sound
+- Full screen, where the top bar steps aside while you play; on a Mac a menu bar
+  with everything in it, and a window whose controls sit beside its buttons
 
-## Two extensions of our own
+## Extensions
 
-Both are in `extensions/`, and both need Python 3.8 or later on the computer.
+An extension is a folder, passed on as one `.spext` file. **Packs** bring
+wallpapers, hand colours, piano sounds and pieces. **Integrations** are programs
+in any language that follow the music and your playing, and can show panels, write
+on the notes, light keys, play sounds, set up practice, and make films. Each has
+a page in the player with its settings, and says what it may do before it runs.
+
+To write one, open Extensions, press **Make one**, then **New extension**: you get
+one that works, in Python, that starts again whenever you save.
+[The guide](examples/README.md) explains everything there is.
+
+These come with the player, in `extensions/`, and are off until you switch them
+on. They need Python 3.8 or later on the computer.
+
+- **Chord names** writes the name of each chord over the falling notes, names what
+  you hold down, and lists the chords of a piece.
+- **Ear training** plays intervals, chords and melodies to recognise. What you
+  miss comes back.
+- **Daily goal** keeps count of today's minutes on Home, and suggests the passage
+  most worth another look.
 
 - **Video export** turns a piece, or only its loop, into an MP4 that looks the
   way the player looks: 1080p, 1440p, 4K or tall, at 30 or 60 frames a second,
@@ -77,8 +111,8 @@ Both are in `extensions/`, and both need Python 3.8 or later on the computer.
   Windows and Linux).
 - **AI agents** lets Claude Code, or any agent that speaks the Model Context
   Protocol, use the player while it is open: play, jump, loop bars, set up
-  practice, read the score and your history, change the look, add pieces and
-  write new ones. Turn it on, then choose **Connect Claude Code** or **Connect
+  practice, read the score, your history and your recordings, leave remarks on the
+  music, change the look, add pieces and write new ones. Turn it on, then choose **Connect Claude Code** or **Connect
   another agent** beneath it. It listens only on this computer, and
   only to who has the key it keeps in its own folder.
 
@@ -93,16 +127,18 @@ The logo in `assets/branding` is the app's face: on a white tile with round
 corners as the icon, and with nothing behind it inside the app. Windows
 builds embed the icon in the exe automatically, and
 `sh packaging/make_macos_app.sh` produces a real `Subarashi Player.app`
-with the icon in the Dock. Regenerate every icon from a new master with
+with the icon in the Dock and the extensions inside. On Windows, put the
+`extensions` folder beside the exe. Regenerate every icon from a new master with
 `python3 packaging/make_icons.py` (needs Pillow).
 
 Movement (`src/motion.rs`) follows the Mac's "Reduce motion" setting: with
 it on, everything goes where it goes at once.
 
 `sh packaging/make_spext.sh extensions/video-export` packs an extension's
-folder into one `.spext` file, in `packaging/dist/`.
+folder into one `.spext` file, in `packaging/dist/`, as **Pack it** does on the
+page of one you are writing.
 
-Everything needed is bundled: the Canon in D, the soundfont, the music and
+Everything needed is bundled: the Canon in D, the pieces to start with, the soundfont, the music and
 interface fonts. Rust 1.87+ on macOS or Windows; no other dependencies.
 
 Settings live beside your other app settings (`~/Library/Application

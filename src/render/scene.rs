@@ -4,18 +4,18 @@
 use macroquad::prelude::*;
 
 use super::effects::{draw_air, make_puff, NoteEffects};
-use super::falling::{draw_falling, draw_octaves, key_lights, FallField, NoteLook};
-use super::gfx::{alpha, Shape};
+use super::falling::{draw_bar_lines, draw_falling, draw_octaves, key_lights, FallField, NoteLook};
+use super::gfx::{alpha, wash, Shape};
 use super::palette::{Palette, LINE};
 use super::piano::{draw_keyboard, KeyLight, KeyWords, PianoLayout};
 use super::sheet::{SheetLayout, SheetRenderer};
 use super::wallpaper::{shade, Paper};
 use super::words::Fonts;
 use crate::midi::Score;
-use crate::settings::Settings;
+use crate::settings::{NoteStyle, Settings};
 
-/// how long a note takes to fall, in seconds
-pub const FALL_SECONDS: f32 = 3.6;
+/// how long a note takes to fall, in seconds, unless you want it otherwise
+const FALL_SECONDS: f32 = 3.6;
 
 /// everything one frame shows
 pub struct Show<'a> {
@@ -28,6 +28,8 @@ pub struct Show<'a> {
     pub darken: f32,
     pub look: &'a Settings,
     pub score: &'a Score,
+    /// when its bars begin
+    pub bars: &'a [f32],
     pub fonts: &'a Fonts,
     /// where the music is
     pub t: f32,
@@ -39,6 +41,24 @@ pub struct Show<'a> {
     pub expected: &'a [u8],
     /// where the page ends and the notes begin, when there is no sheet music
     pub top: f32,
+    /// a recording of yours, to see beside the piece
+    pub yours: Option<Yours<'a>>,
+}
+
+/// What you played lies over the piece, which is faint; or while you listen to
+/// the piece, the other way round.
+pub struct Yours<'a> {
+    pub score: &'a Score,
+    /// which of its notes the piece hasn't got
+    pub wrong: &'a [bool],
+    pub in_front: bool,
+}
+
+impl Show<'_> {
+    /// where the notes are at any moment, coming from beneath `ceiling`
+    pub fn field(&self, piano: &PianoLayout, ceiling: f32) -> FallField {
+        FallField::new(piano, FALL_SECONDS / self.look.note_speed.clamp(0.5, 2.0), ceiling)
+    }
 }
 
 /// what the picture remembers from one frame to the next
@@ -68,13 +88,37 @@ impl Scene {
             paper.paint(&Shape::new(air, 0.0), alpha(WHITE, *left));
         }
         shade(air, look.shading, show.darken, palette.ground);
+        if show.paper.is_some() {
+            // the picture gives way where the notes land and are read
+            let h = (air.h * 0.34).min(260.0);
+            let (none, some) = (alpha(palette.ground, 0.0), alpha(palette.ground, if palette.is_light() { 0.5 } else { 0.62 }));
+            wash(Rect::new(air.x, piano.top - h, air.w, h), [none, none, some, some]);
+        }
 
-        let field = FallField::new(piano, FALL_SECONDS, ceiling);
+        let field = show.field(piano, ceiling);
         draw_octaves(piano, &field, &palette);
+        if look.bar_lines {
+            draw_bar_lines(show.bars, t, piano, &field, &palette);
+        }
         let hands = (look.left_hand, look.right_hand);
         draw_air(look.air_effect, show.clock, air, palette.is_light(), &self.puff);
         let words = Some((look.note_labels, fonts));
-        draw_falling(score, t, &field, piano, &NoteLook { palette, style: look.note_style, shape: look.note_shape, hands, words });
+        let notes = NoteLook { palette, style: look.note_style, shape: look.note_shape, hands, words, loudness: look.show_loudness, faint: false, wrong: &[] };
+        let faint = NoteLook { style: NoteStyle::Solid, words: None, loudness: false, faint: true, ..notes };
+        // whatever sounds is in front, and lights the keys
+        let score = match &show.yours {
+            None => score,
+            Some(yours) if yours.in_front => {
+                draw_falling(score, t, &field, piano, &faint);
+                yours.score
+            }
+            Some(yours) => {
+                draw_falling(yours.score, t, &field, piano, &NoteLook { wrong: yours.wrong, ..faint });
+                score
+            }
+        };
+        let wrong = show.yours.as_ref().filter(|yours| yours.in_front).map_or(&[][..], |yours| yours.wrong);
+        draw_falling(score, t, &field, piano, &NoteLook { wrong, ..notes });
         self.effects.draw(score, t, piano, &palette, look.note_effect, hands, show.dt, &self.puff);
 
         let mut lights = key_lights(score, t, hands);

@@ -3,6 +3,9 @@ id = "video-export"
 name = "Video export"
 version = "1.1.0"
 kind = "integration"
+description = "Makes a video of a piece, picture and sound, just as you see it."
+icon = "icon.png"
+author = "Subarashi Player"
 
 [integration]
 engine = "process"

@@ -18,6 +18,12 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/subarashi-player "$APP/Contents/MacOS/subarashi-player"
 cp assets/branding/icon.icns "$APP/Contents/Resources/icon.icns"
 
+# the extensions that come with the player, without what Python leaves behind
+mkdir -p "$APP/Contents/Resources/extensions"
+for folder in extensions/*/; do
+	(cd extensions && tar -c --exclude '__pycache__' --exclude '.*' "$(basename "$folder")") | tar -x -C "$APP/Contents/Resources/extensions"
+done
+
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -46,5 +52,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+# signed as a whole, extensions included, though by nobody in particular
+codesign --force --sign - "$APP"
 
 echo "built $APP"

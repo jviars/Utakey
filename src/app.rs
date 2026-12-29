@@ -1,39 +1,49 @@
 //! The application state: song, playback, look, and how input moves it.
 
+pub mod recording;
+mod serving;
+mod sounding;
+
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use macroquad::prelude::*;
 use rustysynth::SoundFont;
-use serde_json::{json, Map, Value};
 
 use crate::audio::{AudioEngine, Lead};
 use crate::events::{AppEvent, EventBus};
 use crate::cards::Card;
 use crate::menu::{self, Menu};
 use crate::portrait::{colours_of, Portrait, Portraits};
-use crate::extension::{self, config_dir, load_extensions, Action, Extension};
-use crate::film::{Film, Order, Progress, Shoot, Subject};
-use crate::host::{Ask, FilmRequest, Host, Request, Topic};
+use crate::extension::{config_dir, load_extensions, Extension};
+use crate::film::Shoot;
+use crate::host::Host;
 use crate::input::{Input, InputHub, MidiDeviceInfo};
-use crate::library::{Attempt, Library, PieceEntry};
+use crate::library::{day_key, Attempt, Library, PieceEntry, Removed};
 use crate::lights::KeyLights;
 use crate::midi::{read_midi, MidiOptions, Score};
+use crate::musicxml::{self, is_musicxml, read_musicxml};
+use crate::panels::{Badges, Panels};
 use crate::practice::{timing_window, HandChoice, PassScore, Practice, PracticeMode, StampedNote};
-use crate::registry::{HandColours, Registry, WallpaperDef, MATCH_WALLPAPER, PAPER, YOUR_PICTURE};
+use crate::progress::{bars_in_words, Bars, Trainer};
+use crate::registry::{HandColours, PieceOffer, Registry, WallpaperDef, MATCH_WALLPAPER, OWN_SOUND, PAPER, YOUR_PICTURE};
 use crate::render::palette::Palette;
 use crate::render::sheet::SheetRenderer;
-use crate::render::sheet_model::{engrave, Engraving};
+use crate::render::sheet_model::engrave;
 use crate::render::wallpaper::{open_picture, Paper, Wallpapers};
-use crate::render::words::Fonts;
 use crate::settings::Settings;
+use sounding::Sounds;
 
 pub const CANON: &[u8] = include_bytes!("../assets/canon-mids/canon_per_3_violini_e_basso.mid");
 
 /// Melody practice can wait forever; the practice clock gives up on you after
 /// this many seconds without a note.
 const PATIENCE: f32 = 60.0;
+/// how long you have to take back that a piece was removed, in seconds
+const SECOND_THOUGHTS: f32 = 9.0;
 
 pub struct Song {
     pub title: String,
@@ -43,7 +53,7 @@ pub struct Song {
     pub piece_id: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Library,
     Player,
@@ -57,6 +67,41 @@ pub struct Devices {
     asked_at: Option<f64>,
 }
 
+/// something the player should know
+struct Notice {
+    text: String,
+    at: f64,
+    reply: Reply,
+}
+
+/// the button beside a message
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Reply {
+    None,
+    /// have back what was just removed
+    Undo,
+    /// play what was just recorded
+    Listen,
+}
+
+impl Reply {
+    pub fn name(self) -> &'static str {
+        match self {
+            Reply::None => "",
+            Reply::Undo => "Undo",
+            Reply::Listen => "Listen",
+        }
+    }
+}
+
+/// a notice as it shows right now
+pub struct Telling<'a> {
+    pub text: &'a str,
+    /// how long it has been there, and how much longer it stays
+    pub when: (f32, f32),
+    pub reply: Reply,
+}
+
 pub struct App {
     pub sheet: SheetRenderer,
     pub settings: Settings,
@@ -68,17 +113,30 @@ pub struct App {
     pub extensions: Vec<Extension>,
     /// runs the integrations that are on
     pub host: Host,
+    /// what they put in the window
+    pub panels: Panels,
+    /// the small pictures they are known by
+    pub badges: Badges,
+    /// how the folders somebody is writing extensions in last looked
+    watched: HashMap<String, Option<SystemTime>>,
+    watched_at: f64,
     /// what is being asked or shown on top of everything else
     pub card: Option<Card>,
     /// the small menu that is open
     pub menu: Option<Menu>,
+    /// what you play is being written down
+    recorder: Option<recording::Recorder>,
+    /// a recording that lies over the piece
+    pub comparing: Option<recording::Comparing>,
+    /// the window fills the screen
+    pub full_screen: bool,
     /// the order pieces are listed in on Home
     pub order: menu::Order,
     pub portraits: Portraits,
     /// the film being made
     pub shoot: Option<Shoot>,
     pub audio: AudioEngine,
-    sound_font: Arc<SoundFont>,
+    sounds: Sounds,
     pub song: Song,
     pub screen: Screen,
     pub library: Library,
@@ -99,6 +157,10 @@ pub struct App {
     pub input: InputHub,
     /// the practice state machine: modes, waiting, scoring
     pub practice: Practice,
+    /// how the bars you are playing are going
+    bars: Bars,
+    /// makes the loop faster as it goes well, while there is one
+    pub trainer: Option<Trainer>,
     /// lighted-keyboard output
     pub lights: KeyLights,
     pub devices: Devices,
@@ -108,8 +170,9 @@ pub struct App {
     pub mouse_key: Option<u8>,
     /// the attempt currently on the results card, if one is showing
     pub results: Option<(PassScore, String)>,
-    /// something the player should know, and when it was said
-    notice: Option<(String, f64)>,
+    notice: Option<Notice>,
+    /// the piece that was removed last, and when, while you can still have it back
+    removed: Option<(Removed, f64)>,
 }
 
 /// a wallpaper or colour pair that no longer exists, replaced in an update or
@@ -122,10 +185,13 @@ fn fall_back(registry: &Registry, settings: &mut Settings) {
     if registry.color_pair(&settings.color_pair_id).is_none() {
         settings.color_pair_id = Registry::renamed_pair(&settings.color_pair_id).unwrap_or(MATCH_WALLPAPER).into();
     }
+    if registry.sound(&settings.sound_id).is_none() {
+        settings.sound_id = OWN_SOUND.into();
+    }
 }
 
 fn read_score(data: &[u8], settings: &Settings) -> Result<Score, String> {
-    let score = read_midi(data, &MidiOptions { split: settings.split })?;
+    let score = if is_musicxml(data) { read_musicxml(data)? } else { read_midi(data, &MidiOptions { split: settings.split })? };
     if score.notes.is_empty() {
         return Err("has no notes in it".into());
     }
@@ -139,12 +205,14 @@ impl App {
         if let Some(picture) = settings.picture.clone().filter(|p| p.exists()) {
             registry.add_wallpaper(your_picture(picture));
         }
-        let extensions = load_extensions(&mut registry);
+        sounding::find_yours(&mut registry);
+        let extensions = load_extensions(&mut registry, &settings.extension_folders);
 
         fall_back(&registry, &mut settings);
 
         let mut library = Library::load();
-        let score = read_score(CANON, &settings).expect("bundled canon must parse");
+        let by = library.piece("bundled.canon").map_or(0, |p| p.transpose);
+        let score = read_score(CANON, &settings).and_then(|score| score.transposed(by)).expect("bundled canon must parse");
         let sheet = SheetRenderer::new(engrave(&score));
         library.measure("bundled.canon", score.duration, sheet.eng.bars);
         audio.set_song(&score);
@@ -158,12 +226,19 @@ impl App {
             host: Host::new(&bus),
             bus,
             extensions,
+            panels: Panels::default(),
+            badges: Badges::default(),
+            watched: HashMap::new(),
+            watched_at: 0.0,
             card: None,
             menu: None,
+            recorder: None,
+            comparing: None,
+            full_screen: false,
             order: menu::Order::default(),
             portraits: Portraits::default(),
             shoot: None,
-            sound_font,
+            sounds: Sounds::new(sound_font),
             song: Song { title: "Canon in D".into(), subtitle: "Johann Pachelbel".into(), score, piece_id: "bundled.canon".into() },
             screen: Screen::Library,
             library,
@@ -176,12 +251,15 @@ impl App {
             waited: 0.0,
             input: InputHub::new(),
             practice: Practice::new(),
+            bars: Bars::default(),
+            trainer: None,
             lights: KeyLights::new(),
             devices: Devices::default(),
             base_octave: 4,
             mouse_key: None,
             results: None,
             notice: None,
+            removed: None,
             settings,
             audio,
         };
@@ -195,14 +273,50 @@ impl App {
     // ---- messages ----
 
     pub fn say(&mut self, what: impl Into<String>) {
-        self.notice = Some((what.into(), miniquad::date::now()));
+        self.tell(what, Reply::None);
     }
 
-    /// the message to show, how long it has been there and how long it stays
-    pub fn notice(&self) -> Option<(&str, (f32, f32))> {
-        let (what, at) = self.notice.as_ref()?;
+    fn tell(&mut self, what: impl Into<String>, reply: Reply) {
+        self.notice = Some(Notice { text: what.into(), at: miniquad::date::now(), reply });
+    }
+
+    /// the button beside the message was pressed
+    pub fn answer_notice(&mut self) {
+        match self.notice.take().map(|n| n.reply) {
+            Some(Reply::Undo) => self.undo_remove(),
+            Some(Reply::Listen) if self.screen == Screen::Player => self.listen_to_last(),
+            _ => {}
+        }
+    }
+
+    /// the message to show, if there is one
+    pub fn notice(&self) -> Option<Telling<'_>> {
+        let Notice { text, at, reply } = self.notice.as_ref()?;
         let age = (miniquad::date::now() - at) as f32;
-        (age < 5.5).then_some((what.as_str(), (age, 5.5 - age)))
+        let stays = if *reply == Reply::None { 5.5 } else { SECOND_THOUGHTS };
+        let reply = match reply {
+            Reply::Undo if self.removed.is_none() => Reply::None,
+            Reply::Listen if self.screen != Screen::Player => Reply::None,
+            reply => *reply,
+        };
+        (age < stays).then_some(Telling { text, when: (age, stays - age), reply })
+    }
+
+    // ---- the window ----
+
+    pub fn toggle_full_screen(&mut self) {
+        self.full_screen ^= true;
+        // a picture is taken in a window of a certain size
+        if !crate::harness::is_running() {
+            miniquad::window::set_fullscreen(self.full_screen);
+        }
+    }
+
+    /// Once a frame: on a Mac there are other ways in and out of full screen.
+    pub fn follow_window(&mut self) {
+        if let Some(fills) = crate::window::fills_screen() {
+            self.full_screen = fills;
+        }
     }
 
     // ---- the look ----
@@ -260,344 +374,6 @@ impl App {
         self.bus.emit(&AppEvent::ThemeChanged);
     }
 
-    // ---- extensions ----
-
-    fn start_extensions(&mut self) {
-        for extension in self.extensions.clone() {
-            if extension.program.is_some() && self.settings.extensions_on.contains(&extension.id) {
-                self.start_extension(&extension);
-            }
-        }
-    }
-
-    fn start_extension(&mut self, extension: &Extension) {
-        match self.host.start(extension) {
-            Ok(()) => self.host.tell(&extension.id, self.describe(Topic::State)),
-            Err(why) => self.say(format!("{} {why}", extension.name)),
-        }
-    }
-
-    /// you said yes to an integration
-    pub fn allow_extension(&mut self, extension: &Extension) {
-        self.settings.extensions_on.push(extension.id.clone());
-        self.settings.save();
-        self.start_extension(extension);
-    }
-
-    /// Press the button of an action. What there is to choose comes on a card
-    /// first, and before that the question whether it may run at all.
-    pub fn act(&mut self, extension: &Extension, action: &Action, piece: &str) {
-        if !self.host.is_running(&extension.id) {
-            self.card = Some(Card::Allow { extension: extension.clone(), then: Some((action.clone(), piece.to_string())) });
-            return;
-        }
-        let last = |choice: &extension::Choice| {
-            let picked = self.settings.picked.get(&format!("{}/{}/{}", extension.id, action.id, choice.id));
-            choice.options.iter().position(|o| Some(o) == picked).unwrap_or(0)
-        };
-        let chosen: Vec<usize> = action.choices.iter().map(last).collect();
-        if action.choices.is_empty() && action.hint.is_empty() {
-            self.perform(extension, action, &chosen, piece);
-        } else {
-            self.card = Some(Card::Act { extension: extension.clone(), action: action.clone(), chosen, piece: piece.to_string() });
-        }
-    }
-
-    /// tell an integration to go ahead
-    pub fn perform(&mut self, extension: &Extension, action: &Action, chosen: &[usize], piece: &str) {
-        let mut choices = Map::new();
-        for (choice, option) in action.choices.iter().zip(chosen) {
-            let option = &choice.options[*option];
-            choices.insert(choice.id.clone(), json!(option));
-            self.settings.picked.insert(format!("{}/{}/{}", extension.id, action.id, choice.id), option.clone());
-        }
-        self.unsaved = true;
-        let mut event = json!({ "event": "action", "action": action.id, "choices": choices });
-        if let Some(entry) = self.library.piece(piece).filter(|_| action.is_for_a_piece()) {
-            event["piece"] = json!(entry.id);
-            event["title"] = json!(entry.title);
-            event["composer"] = json!(entry.subtitle);
-            event["loop"] = json!(entry.loop_region);
-        }
-        self.host.tell(&extension.id, event);
-    }
-
-    /// take an extension away, with everything it brought
-    pub fn remove_extension(&mut self, extension: &Extension) {
-        self.turn_off_extension(&extension.id);
-        if let Err(why) = extension::remove(extension) {
-            return self.say(why);
-        }
-        let own = format!("{}/", extension.id);
-        self.settings.picked.retain(|key, _| !key.starts_with(&own));
-        self.reload_extensions(&extension.id);
-        self.settings.save();
-        self.say(format!("{} is removed", extension.name));
-    }
-
-    /// read them all again after one of them changed or went
-    fn reload_extensions(&mut self, changed: &str) {
-        // pictures may have changed under the same name
-        let theirs: Vec<String> = self.registry.wallpapers.iter().filter(|w| w.origin == changed).map(|w| w.id.clone()).collect();
-        theirs.iter().for_each(|w| self.wallpapers.forget(w));
-        self.registry.remove_origin(changed);
-        self.extensions = load_extensions(&mut self.registry);
-        fall_back(&self.registry, &mut self.settings);
-        self.look_changed();
-    }
-
-    pub fn turn_off_extension(&mut self, id: &str) {
-        self.host.stop(id);
-        self.settings.extensions_on.retain(|on| on != id);
-        self.settings.save();
-    }
-
-    /// copy an extension in and start using it at once
-    pub fn add_extension(&mut self, from: &Path) {
-        match extension::install(from) {
-            Err(why) => self.say(why),
-            Ok(id) => {
-                // what you agreed to was the program it had before
-                self.turn_off_extension(&id);
-                self.reload_extensions(&id);
-                let Some(new) = self.extensions.iter().find(|e| e.id == id).cloned() else { return };
-                match new.problems.first() {
-                    Some(why) => self.say(format!("{}: {why}", new.name)),
-                    None if new.program.is_some() => self.card = Some(Card::Allow { extension: new, then: None }),
-                    None => self.say(format!("{} is ready: {}", new.name, new.brings)),
-                }
-            }
-        }
-    }
-
-    /// do what the running extensions ask
-    pub fn serve_extensions(&mut self) {
-        let (requests, news) = self.host.listen();
-        if !news.is_empty() {
-            // one that stopped by itself stays off until you turn it on again
-            let host = &self.host;
-            self.settings.extensions_on.retain(|id| host.is_running(id));
-            self.unsaved = true;
-        }
-        for line in news {
-            self.say(line);
-        }
-        for Ask { by, id, what } in requests {
-            let answer = self.obey(&by, &id, what).unwrap_or_else(|why| Some(json!({ "event": "error", "about": why })));
-            match answer {
-                Some(answer) => self.host.answer(&by, &id, answer),
-                None if id.is_some() => self.host.answer(&by, &id, json!({ "event": "done" })),
-                None => {}
-            }
-        }
-    }
-
-    /// do one thing an extension asks. The answer is its own event, if it has one
-    fn obey(&mut self, by: &str, id: &Option<Value>, request: Request) -> Result<Option<Value>, String> {
-        match request {
-            Request::Play if self.screen == Screen::Player => self.play(),
-            Request::Play => self.open_piece(&self.library.current_id.clone())?,
-            Request::Pause => self.pause(),
-            Request::Seek { to } => self.seek(to),
-            Request::Open { piece, paused } => {
-                if self.screen == Screen::Player && self.song.piece_id != piece {
-                    self.leave_piece();
-                }
-                self.open_piece(&piece)?;
-                if paused {
-                    self.pause();
-                }
-            }
-            Request::SetSpeed { percent } => {
-                self.settings.tempo = (percent / 100.0).clamp(0.25, 1.5);
-                self.audio.set_tempo(self.settings.tempo);
-                self.unsaved = true;
-            }
-            Request::SetLoop { from, to } => {
-                let from = from.clamp(0.0, (self.song.score.duration - 0.5).max(0.0));
-                self.set_loop_region(Some((from, to.min(self.song.score.duration).max(from + 0.5))));
-            }
-            Request::ClearLoop => self.set_loop_region(None),
-            Request::SetPractice(wants) => {
-                let words = [("mode", "practice_mode"), ("hands", "hand_choice"), ("metronome", "metronome"), ("count_in", "count_in"), ("mistakes", "max_loop_errors")];
-                self.settings = with_words(&self.settings, wants, &words)?;
-                self.apply_practice_setup();
-                self.unsaved = true;
-            }
-            Request::SetLook(wants) => self.set_look(wants)?,
-            Request::AddPiece { path, title, composer } => {
-                let known: Vec<String> = self.library.pieces.iter().map(|p| p.id.clone()).collect();
-                let piece = self.import_midi(&path)?;
-                // a piece you already had keeps the name you gave it
-                if !known.contains(&piece) {
-                    self.library.rename(&piece, title.as_deref(), composer.as_deref());
-                    self.library.save();
-                }
-                return Ok(Some(json!({ "event": "piece_added", "piece": piece })));
-            }
-            Request::Film(film) => return self.start_film(by, id, film).map(Some),
-            // always signed, so it can't pass for the player's own words
-            Request::Say { text } => {
-                let text: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
-                self.say(format!("{}: {text}", self.host.name(by)));
-            }
-            Request::Get { what: Topic::Score, piece: Some(piece) } if piece != self.song.piece_id => {
-                let (entry, score) = self.read_piece(&piece)?;
-                return Ok(Some(describe_score(&entry.id, &entry.title, &score, &engrave(&score))));
-            }
-            Request::Get { what, .. } => return Ok(Some(self.describe(what))),
-        }
-        Ok(None)
-    }
-
-    fn set_look(&mut self, mut wants: Map<String, Value>) -> Result<(), String> {
-        // these two go by id or by name
-        let mut take = |key: &str| wants.remove(key).and_then(|v| v.as_str().map(str::to_lowercase));
-        let is = |wanted: &str, id: &str, name: &str| wanted == id.to_lowercase() || wanted == name.to_lowercase();
-        let (wallpaper, pair) = (take("wallpaper"), take("hand_colours"));
-        let wallpaper = match wallpaper {
-            Some(wanted) => Some(self.registry.wallpapers.iter().find(|w| is(&wanted, &w.id, &w.name)).map(|w| w.id.clone()).ok_or("there is no wallpaper called that")?),
-            None => None,
-        };
-        let pair = match pair {
-            Some(wanted) => Some(self.registry.color_pairs.iter().find(|c| is(&wanted, &c.id, &c.name)).map(|c| c.id.clone()).ok_or("there are no hand colours called that")?),
-            None => None,
-        };
-        let same = |key: &'static str| (key, key);
-        let words = [
-            same("shading"), same("darken"), same("blur"), same("note_style"), same("note_shape"), same("note_effect"), same("air_effect"),
-            same("left_hand"), same("right_hand"), same("sheet_music"), same("note_labels"), same("key_labels"),
-        ];
-        let darken = wants.get("darken").and_then(Value::as_f64);
-        self.settings = with_words(&self.settings, wants, &words)?;
-        if let Some(wallpaper) = wallpaper {
-            self.choose_wallpaper(&wallpaper);
-        }
-        if let Some(pair) = pair {
-            self.settings.color_pair_id = pair;
-        }
-        // a new wallpaper brings a darkness of its own; one asked for wins
-        self.settings.darken = darken.map_or(self.settings.darken, |d| d as f32).clamp(0.0, 0.8);
-        self.settings.blur = self.settings.blur.clamp(0.0, 1.0);
-        self.look_changed();
-        Ok(())
-    }
-
-    /// the player as an extension sees it
-    fn describe(&self, what: Topic) -> Value {
-        let (song, look, eng) = (&self.song, &self.settings, &self.sheet.eng);
-        match what {
-            Topic::State => json!({
-                "event": "state",
-                "screen": if self.screen == Screen::Player { "player" } else { "home" },
-                "piece": song.piece_id,
-                "title": song.title,
-                "composer": song.subtitle,
-                "position": self.position(),
-                "duration": song.score.duration,
-                "bar": eng.measure_at(self.position() + 0.01) + 1,
-                "bars": eng.bars,
-                "playing": self.running,
-                "speed": look.tempo * 100.0,
-                "mode": format!("{:?}", look.practice_mode).to_lowercase(),
-                "hands": format!("{:?}", look.hand_choice).to_lowercase(),
-                "metronome": look.metronome,
-                "count_in": look.count_in,
-                "loop": self.loop_region(),
-                "loop_bars": self.looped_bars().map(|(a, b)| [a + 1, b + 1]),
-            }),
-            Topic::Library => json!({
-                "event": "library",
-                "pieces": self.library.pieces.iter().map(|p| json!({
-                    "piece": p.id,
-                    "title": p.title,
-                    "composer": p.subtitle,
-                    "duration": p.duration,
-                    "bars": p.total_bars,
-                    "reached": p.furthest_second,
-                    "last_played": p.last_played,
-                    "attempts": p.attempts,
-                    "practice_seconds": p.practice,
-                    "loop": p.loop_region,
-                })).collect::<Vec<_>>(),
-                "practice_seconds": self.library.practice,
-            }),
-            Topic::Score => describe_score(&song.piece_id, &song.title, &song.score, eng),
-            Topic::Look => json!({
-                "event": "look",
-                "wallpaper": self.wallpaper().name,
-                "wallpapers": self.registry.wallpapers.iter().map(|w| &w.name).collect::<Vec<_>>(),
-                "hand_colours": self.registry.color_pair(&look.color_pair_id).map(|c| &c.name),
-                "all_hand_colours": self.registry.color_pairs.iter().map(|c| &c.name).collect::<Vec<_>>(),
-                "shading": look.shading,
-                "darken": look.darken,
-                "blur": look.blur,
-                "note_style": look.note_style,
-                "note_shape": look.note_shape,
-                "note_effect": look.note_effect,
-                "air_effect": look.air_effect,
-                "left_hand": look.left_hand,
-                "right_hand": look.right_hand,
-                "sheet_music": look.sheet_music,
-                "note_labels": look.note_labels,
-                "key_labels": look.key_labels,
-            }),
-        }
-    }
-
-    /// tell whoever follows them about the notes that began up to `to`
-    fn announce_notes(&mut self, to: f32) {
-        let from = std::mem::replace(&mut self.announced, to);
-        if self.host.follows_notes() && self.running && to > from && to - from < 0.5 {
-            for n in self.song.score.notes.iter().filter(|n| n.t > from && n.t <= to) {
-                self.bus.emit(&AppEvent::NoteOn { pitch: n.p, velocity: n.v, hand: n.hand });
-            }
-        }
-    }
-
-    // ---- films ----
-
-    /// a piece as a film shows it, looking the way the player looks now
-    pub fn subject(&mut self, piece: &str) -> Result<Subject, String> {
-        let (entry, score) = self.read_piece(piece)?;
-        Ok(Subject { score, title: entry.title, subtitle: entry.subtitle, look: self.settings.clone(), palette: self.palette(), paper: self.paper() })
-    }
-
-    fn start_film(&mut self, by: &str, id: &Option<Value>, wants: FilmRequest) -> Result<Value, String> {
-        if self.shoot.is_some() {
-            return Err("another film is being made".into());
-        }
-        let piece = wants.piece.unwrap_or_else(|| self.song.piece_id.clone());
-        let part = wants.from.zip(wants.to);
-        let order = Order { width: wants.width, height: wants.height, fps: wants.fps, title: wants.title, sheet_music: wants.sheet_music, part };
-        let film = Film::new(self.subject(&piece)?, &order)?;
-        self.pause();
-        let answer = json!({ "event": "film_started", "frames": film.frames, "seconds": film.frames as f32 / wants.fps as f32 });
-        self.shoot = Some(Shoot::start(by.to_string(), id.clone(), film, wants.port, self.sound_font.clone()));
-        Ok(answer)
-    }
-
-    /// draw the next frames of the film, if one is being made
-    pub fn go_on_filming(&mut self, fonts: &Fonts) {
-        let Some(shoot) = &mut self.shoot else { return };
-        let end = if self.host.is_running(&shoot.by) { shoot.go_on(fonts) } else { Progress::Failed("the program that wanted it has stopped".into()) };
-        match end {
-            Progress::Going => {}
-            Progress::Done => self.end_film(json!({ "event": "film_done" })),
-            Progress::Failed(why) => self.end_film(json!({ "event": "error", "about": why })),
-        }
-    }
-
-    pub fn stop_filming(&mut self) {
-        self.end_film(json!({ "event": "error", "about": "stopped by you" }));
-    }
-
-    fn end_film(&mut self, news: Value) {
-        if let Some(shoot) = self.shoot.take() {
-            self.host.answer(&shoot.by, &shoot.id, news);
-        }
-    }
-
     // ---- devices ----
 
     /// connect the midi devices the settings remember, or the first one
@@ -634,23 +410,49 @@ impl App {
     /// song: the assignment of your notes, what the sequencer strikes,
     /// how fast time flows, whether the metronome ticks
     pub fn apply_practice_setup(&mut self) {
-        self.practice.mode = self.settings.practice_mode;
+        // to choose how to practise is to be done with listening
+        if self.comparing.as_ref().is_some_and(|c| c.mode != self.settings.practice_mode) {
+            self.comparing = None;
+        }
+        self.practice.mode = self.mode();
         self.practice.hands = self.settings.hand_choice;
         self.practice.max_loop_errors = self.settings.max_loop_errors;
         self.practice.assign(&self.song.score);
-        let auto = if self.settings.practice_mode == PracticeMode::Watch { (true, true) } else { self.settings.hand_choice.auto_hands() };
-        self.audio.set_auto_hands(&self.song.score, auto);
-        self.audio.set_tempo(self.settings.tempo);
+        self.sound_out();
         self.audio.set_metronome(self.settings.metronome);
         self.audio.set_hold_frame(u64::MAX);
         self.apply_loop();
         self.practice.mark_played_until(self.position());
     }
 
+    /// how fast the music goes right now: as fast as you chose, or as fast as
+    /// the trainer lets it
+    pub fn speed(&self) -> f32 {
+        self.trainer.map_or(self.settings.tempo, |trainer| trainer.speed)
+    }
+
+    /// you chose another speed
+    pub fn speed_changed(&mut self) {
+        self.set_up_trainer(false);
+    }
+
+    /// The trainer is there while a loop is. A new one begins slowly; `afresh`
+    /// is false when it is the same loop as before, which goes on as fast as
+    /// it was.
+    pub fn set_up_trainer(&mut self, afresh: bool) {
+        let goal = self.settings.tempo;
+        self.trainer = match self.trainer {
+            _ if !self.settings.trainer || self.loop_region().is_none() => None,
+            Some(old) if !afresh => Some(Trainer { speed: old.speed.min(goal), goal }),
+            _ => Some(Trainer::new(self.settings.trainer_from, goal)),
+        };
+        self.audio.set_tempo(self.speed());
+    }
+
     /// the clicks before the music starts from `t`, if you want them. Melody
     /// practice waits for you anyway
     fn lead(&self, t: f32) -> Option<Lead> {
-        if !self.settings.count_in || self.settings.practice_mode == PracticeMode::Melody {
+        if !self.settings.count_in || self.mode() == PracticeMode::Melody {
             return None;
         }
         let eng = &self.sheet.eng;
@@ -677,12 +479,14 @@ impl App {
     /// the loop turns by itself, in the sound. Where you are graded and want
     /// clicks, you get them each time round
     pub fn apply_loop(&mut self) {
-        let region = self.loop_region();
+        // a recording is played from end to end
+        let region = self.loop_region().filter(|_| self.comparing.is_none());
         self.audio.set_loop(region, region.and_then(|(from, _)| self.loop_lead(from)));
+        self.set_up_trainer(false);
     }
 
     fn loop_lead(&self, from: f32) -> Option<Lead> {
-        self.lead(from).filter(|_| self.settings.practice_mode == PracticeMode::Rhythm)
+        self.lead(from).filter(|_| self.mode() == PracticeMode::Rhythm)
     }
 
     /// keys from every source, stamped in song time and sent where they
@@ -701,13 +505,18 @@ impl App {
         // with a bar counted first, nothing before the turn is meant for after it
         let turning = self.loop_region().filter(|(from, to)| self.is_playing() && lead == 0.0 && at <= *to && self.loop_lead(*from).is_none());
         for event in events {
+            self.sound_and_tell(event);
+            // what is played while a bar is counted isn't part of it yet
+            let early = lead > timing_window(self.mode());
+            if let Some(recorder) = self.recorder.as_mut().filter(|_| !early || !matches!(event, Input::Key(note) if note.on)) {
+                recorder.hear(event, at.max(0.0));
+            }
             match event {
-                Input::Pedal(down) => self.audio.pedal(down),
+                Input::Pedal(_) => {}
                 Input::Key(note) => {
-                    self.audio.live_note(note.on, note.pitch, note.vel);
                     // what you play during the count is only heard, up to
                     // where it could be meant for the first beat
-                    if note.on && lead > timing_window(self.settings.practice_mode) {
+                    if note.on && early {
                         continue;
                     }
                     let event = StampedNote { note, at };
@@ -717,6 +526,30 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// what you play is heard at once, and followed by whoever asked to
+    fn sound_and_tell(&mut self, event: Input) {
+        match event {
+            Input::Pedal(down) => self.audio.pedal(down),
+            Input::Key(note) => self.audio.live_note(note.on, note.pitch, note.vel),
+        }
+        if self.host.follows_keys() {
+            self.bus.emit(&match event {
+                Input::Pedal(down) => AppEvent::Pedal { down: down >= 64 },
+                Input::Key(note) if note.on => AppEvent::KeyDown { pitch: note.pitch, velocity: note.vel as f32 / 127.0 },
+                Input::Key(note) => AppEvent::KeyUp { pitch: note.pitch },
+            });
+        }
+    }
+
+    /// On Home there is no music to play along with. The piano is only heard
+    /// while an extension shows something there to play with.
+    pub fn listen_at_home(&mut self) {
+        let events = self.input.drain();
+        if self.panels.any(Screen::Library) {
+            events.into_iter().for_each(|event| self.sound_and_tell(event));
         }
     }
 
@@ -734,13 +567,21 @@ impl App {
     pub fn update_practice(&mut self) {
         self.notice_lap();
         let position = self.position();
-        let mode = self.settings.practice_mode;
+        let mode = self.mode();
 
         // melody practice decides how far the music may flow; the other modes
         // answer `None`
         let hold = self.practice.melody_hold_seconds(position, self.is_playing());
         self.audio.set_hold_frame(hold.map_or(u64::MAX, |t| self.audio.frame_of(t)));
         self.practice.expire_passed(position);
+        if mode.scored() {
+            self.settle_bars(position, false);
+        }
+
+        // a recording is over before the piece is
+        if self.running && self.comparing.as_ref().is_some_and(|c| position >= c.take.to) {
+            self.pause();
+        }
 
         // the music stops itself at the very end, so being there while it is
         // meant to be going is what "finished" looks like
@@ -760,11 +601,40 @@ impl App {
         }
 
         // the lighted hardware follows your next notes
-        let lit = match mode {
+        let mut lit = match mode {
             PracticeMode::Melody => self.practice.expected_pitches(self.position()),
             _ => self.practice.upcoming_pitches(self.position(), 1.4),
         };
+        lit.extend(self.panels.lit(miniquad::date::now()));
         self.lights.set_desired(&lit);
+    }
+
+    /// Put what was judged with the bars it belongs to. Those the music has
+    /// left behind are over, or `all` of them when it is about to jump: then
+    /// how they went is kept with the piece.
+    fn settle_bars(&mut self, now: f32, all: bool) {
+        let eng = &self.sheet.eng;
+        for (t, verdict) in self.practice.take_judged() {
+            self.bars.note(eng.measure_at(t + 0.01), verdict);
+        }
+        let over = if all { usize::MAX } else { eng.measure_at((now - 0.25).max(0.0)) };
+        for (bar, tally) in self.bars.done_before(over) {
+            let wanted = self.practice.wanted_between(eng.time_in_measure(bar, 0.0), eng.time_in_measure(bar, 1.0));
+            // one you only came into halfway proves nothing by being right
+            let whole = (tally.hits + tally.misses) as usize >= wanted;
+            if tally.trouble() || whole {
+                self.library.record_bar(&self.song.piece_id, bar, tally.misses + tally.extras);
+            }
+            if whole {
+                self.bus.emit(&AppEvent::BarPlayed { bar: bar + 1, hits: tally.hits, misses: tally.misses, extras: tally.extras });
+            }
+        }
+    }
+
+    /// loop the bars that went wrong, of one passage
+    pub fn work_on(&mut self, from: usize, to: usize) {
+        self.loop_bars(Some((from, to)));
+        self.say(format!("Going over {}", bars_in_words(from, to)));
     }
 
     /// Has the loop gone round? To be asked before the position is read: see
@@ -774,8 +644,20 @@ impl App {
         if std::mem::replace(&mut self.laps, laps) == laps {
             return;
         }
-        let Some((from, _)) = self.loop_region() else { return };
+        let Some((from, to)) = self.loop_region() else { return };
+        self.finish_recording_at(to);
         self.view = self.position();
+        // how it went has to be asked before the next lap begins
+        let lap = self.practice.end_lap(to);
+        self.settle_bars(to, true);
+        let clean = lap.as_ref().map(PassScore::clean);
+        self.bus.emit(&AppEvent::Lap { from, to, accuracy: lap.map(|l| l.accuracy()), clean, speed: self.speed() * 100.0 });
+        if self.trainer.as_mut().is_some_and(|trainer| trainer.lap(clean)) {
+            self.audio.set_tempo(self.speed());
+            if self.trainer.is_some_and(|trainer| trainer.there()) {
+                self.say("The loop is up to speed");
+            }
+        }
         self.practice.go_round(from);
         self.bus.emit(&AppEvent::Seek { to: from });
     }
@@ -783,9 +665,10 @@ impl App {
     /// bank the pass in progress, write it to the piece's history, and
     /// put the results card up
     fn finish_attempt(&mut self) {
+        self.settle_bars(self.position(), true);
         self.practice.finish_pass();
         let Some(pass) = self.practice.finished.take().filter(|pass| pass.judged() > 0) else { return };
-        let mode = self.settings.practice_mode;
+        let mode = self.mode();
         let attempt = Attempt {
             date: miniquad::date::now(),
             mode: match mode {
@@ -805,7 +688,7 @@ impl App {
             grade: attempt.grade.clone(),
             accuracy: attempt.accuracy,
             timing_ms: attempt.timing_ms,
-            speed: self.settings.tempo * 100.0,
+            speed: self.speed() * 100.0,
         });
         self.library.record_attempt(&self.song.piece_id, attempt);
         self.library.save();
@@ -821,6 +704,8 @@ impl App {
         self.library.set_loop(&self.song.piece_id, region);
         self.library.save();
         self.apply_loop();
+        self.set_up_trainer(true);
+        self.bus.emit(&AppEvent::LoopChanged { from: region.map(|r| r.0), to: region.map(|r| r.1) });
         // from anywhere else, go there
         if let Some((from, to)) = region.filter(|(from, to)| !(*from - 0.01..*to).contains(&self.position())) {
             debug_assert!(from < to);
@@ -842,6 +727,12 @@ impl App {
 
     /// how you practise, in a few words
     pub fn practice_words(&self) -> String {
+        if self.is_recording() {
+            return "Recording".into();
+        }
+        if self.comparing.is_some() {
+            return "Listening to your recording".into();
+        }
         let s = &self.settings;
         let hands = match (s.practice_mode, s.hand_choice, s.left_hand, s.right_hand) {
             (PracticeMode::Watch, _, true, false) => "left hand",
@@ -851,8 +742,8 @@ impl App {
             (_, HandChoice::Right, ..) => "right hand",
         };
         let mut words = if s.practice_mode == PracticeMode::Watch { hands.to_string() } else { format!("{}, {hands}", s.practice_mode.name()) };
-        if s.tempo != 1.0 {
-            words += &format!(", {:.0}% speed", s.tempo * 100.0);
+        if self.speed() != 1.0 {
+            words += &format!(", {:.0}% speed", self.speed() * 100.0);
         } else if s.practice_mode == PracticeMode::Watch {
             words += ", full speed";
         }
@@ -863,7 +754,7 @@ impl App {
     /// does the music just play, all of it, as fast as it was written?
     pub fn plays_plainly(&self) -> bool {
         let s = &self.settings;
-        s.practice_mode == PracticeMode::Watch && s.tempo == 1.0 && s.left_hand && s.right_hand
+        !self.is_recording() && self.comparing.is_none() && s.practice_mode == PracticeMode::Watch && self.speed() == 1.0 && s.left_hand && s.right_hand
     }
 
     // ---- the library ----
@@ -875,7 +766,45 @@ impl App {
             Some(path) => std::fs::read(path).map_err(|_| "is missing its file. Add it again to repair it".into()).and_then(|data| read_score(&data, &self.settings)),
         }
         .map_err(|why| format!("“{}” {why}", entry.title))?;
+        let score = score.transposed(entry.transpose)?;
         Ok((entry, score))
+    }
+
+    /// how many half steps higher than written the open piece is played
+    pub fn transposed(&self) -> i8 {
+        self.library.piece(&self.song.piece_id).map_or(0, |p| p.transpose)
+    }
+
+    /// Play a piece this many half steps higher than it was written, from now
+    /// on. The picture, the sound, the sheet music and what practice wants from
+    /// you all follow.
+    pub fn transpose(&mut self, piece: &str, by: i8) -> Result<(), String> {
+        let before = self.library.piece(piece).ok_or("That piece isn't in the library")?.transpose;
+        if before == by {
+            return Ok(());
+        }
+        self.finish_recording();
+        let set = |app: &mut App, by| app.library.piece_mut(piece).into_iter().for_each(|p| p.transpose = by);
+        set(self, by);
+        let read = self.read_piece(piece);
+        if read.is_err() {
+            set(self, before);
+        }
+        let (entry, score) = read?;
+        self.library.save();
+        self.portraits.forget(piece);
+        if self.song.piece_id == piece {
+            let (at, running) = (self.position(), std::mem::take(&mut self.running));
+            self.release_keys();
+            self.hold(entry, score);
+            self.seek(at);
+            if running {
+                self.running = true;
+                self.audio.play(None);
+            }
+            self.bus.emit(&AppEvent::Transposed { piece: piece.into(), by });
+        }
+        Ok(())
     }
 
     /// What stands for a piece in a list. `None` while it is still to be made,
@@ -898,6 +827,7 @@ impl App {
 
         self.release_keys();
         self.results = None;
+        self.panels.forget_music();
         self.bus.emit_song_loaded(id, &entry.title, &score);
         self.hold(entry, score);
         self.library.touch_played(id, miniquad::date::now());
@@ -913,8 +843,13 @@ impl App {
         self.library.measure(&entry.id, score.duration, self.sheet.eng.bars);
         let at = entry.resume().0;
         self.song = Song { title: entry.title, subtitle: entry.subtitle, score, piece_id: entry.id };
+        self.bars.clear();
+        self.trainer = None;
+        self.recorder = None;
+        self.comparing = None;
         self.audio.set_song(&self.song.score);
         self.apply_practice_setup();
+        self.practice.take_judged();
         self.seek(at);
     }
 
@@ -934,10 +869,14 @@ impl App {
     }
 
     /// take a piece out of the library, with its history and the app's own
-    /// copy of the file
+    /// copy of the file. For a little while it can be had back
     pub fn remove_piece(&mut self, id: &str) {
-        match self.library.remove(id) {
-            Ok(title) => {
+        self.forget_removed();
+        match self.library.take_out(id) {
+            Ok(removed) => {
+                let title = removed.entry.title.clone();
+                let now = miniquad::date::now();
+                self.removed = Some((removed, now));
                 self.library.save();
                 self.portraits.forget(id);
                 // the player always holds some piece, and this one is gone
@@ -946,24 +885,73 @@ impl App {
                         self.hold(entry, score);
                     }
                 }
-                self.say(format!("“{title}” is removed"));
+                self.tell(format!("“{title}” is removed"), Reply::Undo);
             }
             Err(why) => self.say(why),
         }
     }
 
-    /// add a midi file to the library; returns its id there, or why not
-    pub fn import_midi(&mut self, path: &Path) -> Result<String, String> {
+    /// the piece that was just removed is back, as if nothing had happened
+    pub fn undo_remove(&mut self) {
+        let Some((removed, _)) = self.removed.take() else { return };
+        let title = removed.entry.title.clone();
+        self.library.put_back(removed);
+        self.library.save();
+        self.say(format!("“{title}” is back"));
+    }
+
+    /// nobody wanted it back: its file can go
+    fn forget_removed(&mut self) {
+        if let Some((removed, _)) = self.removed.take() {
+            self.library.delete_file(&removed.entry);
+            if self.library.piece(&removed.entry.id).is_none() {
+                recording::forget(&removed.entry.id);
+            }
+        }
+    }
+
+    /// pieces that come with the app or an extension and aren't yours yet
+    pub fn offers(&self) -> impl Iterator<Item = &PieceOffer> {
+        self.registry.pieces.iter().filter(|offer| self.library.piece(&offer.id).is_none())
+    }
+
+    pub fn add_offer(&mut self, offer: &PieceOffer) {
+        let added = offer.read().and_then(|data| self.import_bytes(&data, &offer.title, offer.title.clone()));
+        match added {
+            Ok(id) => {
+                self.library.rename(&id, None, Some(&offer.composer));
+                self.library.save();
+                self.say(format!("“{}” is in your library", offer.title));
+            }
+            Err(why) => self.say(why),
+        }
+    }
+
+    /// add a file of music to the library; returns its id there, or why not
+    pub fn import_music(&mut self, path: &Path) -> Result<String, String> {
         let name = file_name(path);
         let data = std::fs::read(path).map_err(|_| format!("“{name}” couldn't be read"))?;
-        let score = read_score(&data, &self.settings).map_err(|why| {
+        let count = self.library.pieces.len();
+        let id = self.import_bytes(&data, &name, title_from_filename(path))?;
+        // notation says what it is and who wrote it, which beats its file name.
+        // A piece that was here before keeps the names you gave it
+        if self.library.pieces.len() > count && is_musicxml(&data) {
+            let names = musicxml::names(&data);
+            self.library.rename(&id, names.title.as_deref(), names.composer.as_deref());
+            self.library.save();
+        }
+        Ok(id)
+    }
+
+    fn import_bytes(&mut self, data: &[u8], name: &str, title: String) -> Result<String, String> {
+        let score = read_score(data, &self.settings).map_err(|why| {
             // what the reader found wrong is of no use to a pianist
-            if why.starts_with("has") { format!("“{name}” {why}") } else { format!("“{name}” isn't a MIDI file this app can read") }
+            if ["has ", "is "].iter().any(|start| why.starts_with(start)) { format!("“{name}” {why}") } else { format!("“{name}” isn't music this app can read") }
         })?;
         let bars = engrave(&score).bars;
         let id = self
             .library
-            .add_file(&data, title_from_filename(path), score.duration, bars, miniquad::date::now())
+            .add_file(data, title, score.duration, bars, miniquad::date::now())
             .map_err(|why| format!("“{name}” {why}"))?;
         self.library.save();
         // its file may have been missing until now
@@ -973,7 +961,7 @@ impl App {
 
     /// add a file and start playing it, for when a piece is already open
     pub fn import_and_open(&mut self, path: &Path) {
-        match self.import_midi(path) {
+        match self.import_music(path) {
             Ok(id) if id == self.song.piece_id => {}
             Ok(id) => {
                 self.leave_piece();
@@ -996,15 +984,31 @@ impl App {
         }
         let now = miniquad::date::now();
         if self.practice_pending > 8.0 || (self.practice_pending > 0.0 && now - self.last_practice_flush > 20.0) {
-            self.library.record_practice(&self.song.piece_id, std::mem::take(&mut self.practice_pending), now);
+            self.bank_practice();
             self.last_practice_flush = now;
             self.library.save();
         }
     }
 
+    fn bank_practice(&mut self) {
+        let (seconds, now) = (std::mem::take(&mut self.practice_pending), miniquad::date::now());
+        if seconds > 0.0 {
+            self.library.record_practice(&self.song.piece_id, seconds, now);
+            self.bus.emit(&AppEvent::Practised { seconds, today: self.library.today(now), day: day_key(now) });
+        }
+    }
+
+    /// once a frame, whatever shows: what only time can settle
+    pub fn tidy_up(&mut self) {
+        if self.removed.as_ref().is_some_and(|(_, at)| miniquad::date::now() - at > SECOND_THOUGHTS as f64) {
+            self.forget_removed();
+        }
+        self.follow_sound();
+    }
+
     /// everything pending, written out — on the way home, and on the way out
     pub fn flush(&mut self) {
-        self.library.record_practice(&self.song.piece_id, std::mem::take(&mut self.practice_pending), miniquad::date::now());
+        self.bank_practice();
         self.library.save();
         self.settings.save();
         self.unsaved = false;
@@ -1012,8 +1016,9 @@ impl App {
 
     /// stop, and keep the score of a pass that got somewhere
     fn leave_piece(&mut self) {
+        self.stop_comparing();
         self.pause();
-        if self.settings.practice_mode.scored() && self.practice.pass.judged() >= 8 {
+        if self.mode().scored() && self.practice.pass.judged() >= 8 {
             self.finish_attempt();
         }
         self.results = None;
@@ -1025,7 +1030,9 @@ impl App {
 
     pub fn go_home(&mut self) {
         self.leave_piece();
+        self.panels.forget_music();
         self.screen = Screen::Library;
+        self.bus.emit(&AppEvent::WentHome);
     }
 
     pub fn quit(&mut self) {
@@ -1033,6 +1040,7 @@ impl App {
             self.leave_piece();
         }
         self.flush();
+        self.forget_removed();
         self.shoot = None;
         self.bus.emit(&AppEvent::Shutdown);
         self.host.stop_all();
@@ -1058,12 +1066,16 @@ impl App {
         if still || drift.abs() > 0.08 {
             self.view = sounding;
         } else {
-            self.view += dt * self.settings.tempo + drift * 0.1;
+            self.view += dt * self.speed() + drift * 0.1;
         }
         self.view
     }
 
     pub fn play(&mut self) {
+        // a recording starts again where it began
+        if let Some(from) = self.comparing.as_ref().filter(|c| self.position() >= c.take.to - 0.05).map(|c| c.take.from) {
+            self.seek(from);
+        }
         // at the very end, start again
         let end = self.song.score.duration - 0.5;
         if self.position() >= end {
@@ -1076,6 +1088,7 @@ impl App {
 
     pub fn pause(&mut self) {
         if self.running {
+            self.finish_recording();
             self.running = false;
             self.audio.pause();
             self.bus.emit(&AppEvent::Pause { at: self.position() });
@@ -1094,9 +1107,13 @@ impl App {
     /// you land, whichever control you used.
     pub fn seek(&mut self, to: f32) {
         let to = to.clamp(0.0, self.song.score.duration);
+        self.finish_recording();
+        if self.mode().scored() {
+            self.settle_bars(self.position(), true);
+        }
         self.audio.seek(to);
         self.view = to;
-        if self.settings.practice_mode.scored() {
+        if self.mode().scored() {
             self.practice.reset_pass();
             self.practice.mark_played_until(to);
         }
@@ -1105,44 +1122,6 @@ impl App {
         }
         self.bus.emit(&AppEvent::Seek { to });
     }
-}
-
-fn describe_score(piece: &str, title: &str, score: &Score, eng: &Engraving) -> Value {
-    json!({
-        "event": "score",
-        "piece": piece,
-        "title": title,
-        "key_signature": score.key_sig,
-        "time_signature": [score.time_sig.0 as u32, 1u32 << score.time_sig.1.min(6)],
-        "duration": score.duration,
-        "bars": (0..eng.bars).map(|bar| eng.time_in_measure(bar, 0.0)).collect::<Vec<_>>(),
-        "notes": score.notes.iter().map(|n| json!({ "at": n.t, "length": n.d, "pitch": n.p, "velocity": n.v, "hand": n.hand })).collect::<Vec<_>>(),
-    })
-}
-
-/// The settings with some of them changed by name: `words` pairs what an
-/// extension calls each one with its name here. Anything else is refused.
-fn with_words(settings: &Settings, wants: Map<String, Value>, words: &[(&str, &str)]) -> Result<Settings, String> {
-    let mut all = serde_json::to_value(settings).map_err(|e| e.to_string())?;
-    // the number of the request travels with it
-    for (key, value) in wants.into_iter().filter(|(key, _)| key != "id" && key != "do") {
-        let Some((_, name)) = words.iter().find(|(word, _)| *word == key) else {
-            let known: Vec<&str> = words.iter().map(|w| w.0).collect();
-            return Err(format!("“{key}” can't be set here, only {}", known.join(", ")));
-        };
-        // the names of choices are written with a capital, but nobody has to know
-        all[*name] = match value {
-            Value::String(text) => {
-                let mut letters = text.chars();
-                json!(letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default())
-            }
-            other => other,
-        };
-        if let Err(why) = serde_json::from_value::<Settings>(all.clone()) {
-            return Err(format!("{key}: {why}"));
-        }
-    }
-    serde_json::from_value(all).map_err(|e| e.to_string())
 }
 
 /// a wallpaper entry for the picture you chose
@@ -1170,18 +1149,6 @@ pub fn title_from_filename(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn settings_change_by_name() {
-        let words = [("mode", "practice_mode"), ("air_effect", "air_effect"), ("metronome", "metronome")];
-        let wants = |text: &str| serde_json::from_str::<Map<String, Value>>(text).unwrap();
-        let settings = with_words(&Settings::default(), wants(r#"{"id":3,"mode":"melody","air_effect":"Snow","metronome":true}"#), &words).unwrap();
-        assert!(settings.practice_mode == PracticeMode::Melody && settings.air_effect == crate::settings::AirEffect::Snow && settings.metronome);
-        let refused = |text: &str| with_words(&Settings::default(), wants(text), &words).err().unwrap();
-        assert!(refused(r#"{"extensions_on":["x"]}"#).contains("can't be set here"));
-        assert!(refused(r#"{"mode":"dance"}"#).contains("Rhythm"), "the answer says what there is");
-        assert!(refused(r#"{"metronome":"yes"}"#).starts_with("metronome"));
-    }
 
     #[test]
     fn file_names_become_titles() {

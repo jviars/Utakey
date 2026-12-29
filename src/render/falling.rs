@@ -4,7 +4,7 @@ use macroquad::prelude::*;
 
 use crate::labels::{label_for, LabelKind};
 use crate::midi::{Hand, Score};
-use crate::render::gfx::{alpha, fade, mix, shadow, smooth, Shape};
+use crate::render::gfx::{alpha, fade, mix, rgb, shadow, smooth, Shape};
 use crate::render::palette::{is_pale, rich, Palette, INK, LIME, LIME_EDGE};
 use crate::render::piano::{is_black, KeyLight, KeyLights, PianoLayout};
 use crate::render::words::{Fonts, Weight};
@@ -32,7 +32,7 @@ impl FallField {
     }
 
     /// how much of a note shows at a height
-    fn seen(&self, y: f32) -> f32 {
+    pub fn seen(&self, y: f32) -> f32 {
         smooth(self.ceiling + self.veil.0, self.ceiling + self.veil.1, y)
     }
 }
@@ -44,6 +44,42 @@ pub fn draw_octaves(layout: &PianoLayout, field: &FallField, palette: &Palette) 
         let line = alpha(palette.line(), if palette.is_light() { 0.07 } else { 0.09 });
         Shape::new(rect, 0.0).fill_with(&stops(field), |y| fade(line, field.seen(y)));
     }
+}
+
+/// a faint line across where each bar begins, coming down with the notes
+pub fn draw_bar_lines(bars: &[f32], t: f32, layout: &PianoLayout, field: &FallField, palette: &Palette) {
+    let line = alpha(palette.line(), if palette.is_light() { 0.10 } else { 0.13 });
+    let first = bars.partition_point(|bar| *bar < t);
+    for bar in &bars[first..] {
+        let y = (layout.top - (bar - t) * field.speed - GAP / 2.0).round();
+        if y < field.ceiling {
+            break;
+        }
+        draw_rectangle(layout.rect.x, y, layout.rect.w, 1.0, fade(line, field.seen(y)));
+    }
+}
+
+/// How quiet each strength is for this piece, 0 for its loud notes to 1 for
+/// its softest. Pieces differ in how hard they are struck altogether, and in
+/// some every note is the same.
+fn quietness(score: &Score) -> [f32; 128] {
+    let mut counts = [0usize; 128];
+    let of = |v: f32| (v * 127.0).round().clamp(0.0, 127.0) as usize;
+    score.notes.iter().for_each(|n| counts[of(n.v)] += 1);
+    // a few very soft or loud ones don't count
+    let few = score.notes.len() / 12;
+    let end = |along: Vec<usize>| {
+        let mut passed = 0;
+        along.into_iter().find(|v| {
+            passed += counts[*v];
+            passed > few
+        })
+    };
+    let (low, high) = (end((0..128).collect()).unwrap_or(0) as f32, end((0..128).rev().collect()).unwrap_or(127) as f32);
+    let apart = high - low;
+    // where they hardly differ, neither does the look
+    let much = smooth(6.0, 30.0, apart);
+    std::array::from_fn(|v| much * ((high - v as f32) / apart.max(1.0)).clamp(0.0, 1.0))
 }
 
 fn stops(field: &FallField) -> [f32; 5] {
@@ -113,6 +149,7 @@ impl Bar<'_> {
 }
 
 /// Everything about the notes that isn't the notes.
+#[derive(Clone, Copy)]
 pub struct NoteLook<'a> {
     pub palette: Palette,
     pub style: NoteStyle,
@@ -120,7 +157,16 @@ pub struct NoteLook<'a> {
     /// left, right; a muted hand stays as a ghost of itself
     pub hands: (bool, bool),
     pub words: Option<(LabelKind, &'a Fonts)>,
+    /// soft notes are paler than loud ones
+    pub loudness: bool,
+    /// only there to compare others with
+    pub faint: bool,
+    /// which of the notes are none of the piece's, if they are your own
+    pub wrong: &'a [bool],
 }
+
+/// a note you played that isn't written
+const WRONG: Color = rgb(0xE5674B);
 
 impl NoteLook<'_> {
     fn plays(&self, hand: Hand) -> bool {
@@ -136,9 +182,10 @@ impl NoteLook<'_> {
 pub fn draw_falling(score: &Score, t: f32, field: &FallField, layout: &PianoLayout, look: &NoteLook) {
     let line = layout.top;
     let palette = &look.palette;
+    let quiet = if look.loudness { quietness(score) } else { [0.0; 128] };
     // whites first, so a black key's note is never hidden behind its neighbour
     for blacks in [false, true] {
-        for n in score.notes.iter().filter(|n| is_black(n.p) == blacks) {
+        for (i, n) in score.notes.iter().enumerate().filter(|(_, n)| is_black(n.p) == blacks) {
             let bottom = line - (n.t - t) * field.speed - GAP;
             let height = (n.d * field.speed - GAP * 2.0).max(5.0);
             let top = bottom - height;
@@ -154,7 +201,11 @@ pub fn draw_falling(score: &Score, t: f32, field: &FallField, layout: &PianoLayo
                 (true, Hand::L) => rich(base, 0.6, 0.42),
                 (true, Hand::R) => rich(base, 0.58, 0.45),
             };
-            let plays = look.plays(n.hand);
+            // towards the ground, but never so far that it is lost on it
+            let color = mix(color, palette.ground, 0.4 * quiet[(n.v * 127.0).round().clamp(0.0, 127.0) as usize]);
+            let wrong = look.wrong.get(i).is_some_and(|wrong| *wrong);
+            let color = if wrong { WRONG } else { color };
+            let plays = look.plays(n.hand) && !look.faint;
             let rect = Rect::new(layout.x[n.p as usize] + inset, top, w - inset * 2.0, height);
             let lean = match (look.shape, n.hand) {
                 (NoteShape::Straight, _) => 0.0,
@@ -165,9 +216,9 @@ pub fn draw_falling(score: &Score, t: f32, field: &FallField, layout: &PianoLayo
                 shape: Shape::new(rect, RADIUS.min(w * 0.24)).leaning(lean),
                 color,
                 palette,
-                hollow: palette.one_colour() && n.hand == Hand::L,
-                sounding: plays && t >= n.t && t < n.t + n.d,
-                opacity: if plays { 1.0 } else { 0.16 },
+                hollow: palette.one_colour() && n.hand == Hand::L && !wrong,
+                sounding: plays && !wrong && t >= n.t && t < n.t + n.d,
+                opacity: if plays { 1.0 } else if look.faint { 0.26 } else { 0.16 },
                 field,
             };
             // two black notes that touch would run into one
@@ -210,4 +261,24 @@ pub fn key_lights(score: &Score, t: f32, hands: (bool, bool)) -> KeyLights {
         }
     }
     lights
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::midi::Note;
+
+    fn played(loud: &[f32]) -> Score {
+        let note = |v: &f32| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: *v, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None };
+        Score { notes: loud.iter().map(note).collect(), division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0 }
+    }
+
+    #[test]
+    fn soft_notes_are_paler_only_where_loudness_varies() {
+        assert!(quietness(&played(&[0.6; 40])).iter().all(|q| *q == 0.0));
+        let mixed: Vec<f32> = (0..40).map(|i| 0.2 + 0.02 * i as f32).collect();
+        let quiet = quietness(&played(&mixed));
+        assert!(quiet[25] > 0.95 && quiet[126] == 0.0 && (0.2..0.8).contains(&quiet[76]), "{quiet:?}");
+        assert!(quietness(&played(&[])).iter().all(|q| q.is_finite()));
+    }
 }

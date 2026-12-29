@@ -1,0 +1,42 @@
+[extension]
+id = "daily-goal"
+name = "Daily goal"
+version = "1.0.0"
+kind = "integration"
+description = "How much you practised today, and what is worth another look."
+icon = "icon.png"
+author = "Subarashi Player"
+
+[integration]
+engine = "process"
+entry = "goal.py"
+capabilities = ["events.subscribe", "library.read", "player.control", "panel.show"]
+
+[[settings]]
+id = "minutes"
+label = "Practise each day"
+kind = "slider"
+min = 5
+max = 120
+step = 5
+default = 20
+unit = "minutes"
+
+[[settings]]
+id = "tell"
+label = "Tell me when I get there"
+kind = "switch"
+default = true
+
+[[settings]]
+id = "suggest"
+label = "Suggest what to practise"
+kind = "switch"
+default = true
+hint = "The bars that went wrong the last time you played them."
+
+[[actions]]
+id = "month"
+label = "The last four weeks"
+button = "Show them"
+shortcut = "G"

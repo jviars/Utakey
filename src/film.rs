@@ -117,6 +117,7 @@ pub struct Film {
     subject: Subject,
     title: bool,
     sheet: SheetRenderer,
+    bars: Vec<f32>,
     scene: Scene,
     large: RenderTarget,
     target: RenderTarget,
@@ -148,9 +149,11 @@ impl Film {
         let large = render_target(order.width * 2, order.height * 2);
         large.texture.set_filter(FilterMode::Linear);
         let target = render_target(order.width, order.height);
+        let eng = engrave(&subject.score);
         Ok(Film {
             title: order.title,
-            sheet: SheetRenderer::new(engrave(&subject.score)),
+            bars: eng.bar_times().to_vec(),
+            sheet: SheetRenderer::new(eng),
             subject,
             scene: Scene::default(),
             large,
@@ -187,6 +190,7 @@ impl Film {
             darken: subject.look.darken,
             look: &subject.look,
             score: &subject.score,
+            bars: &self.bars,
             fonts,
             t,
             clock,
@@ -194,6 +198,7 @@ impl Film {
             held: &[],
             expected: &[],
             top: 0.0,
+            yours: None,
         };
         let (scene, sheet, title) = (&mut self.scene, &mut self.sheet, self.title);
         draw_into(&self.large, self.scale * 2.0, || {

@@ -1,0 +1,30 @@
+# What the player knows about this extension. GUIDE.md beside this file
+# explains everything that can stand here.
+
+[extension]
+id = "starter-id"
+name = "Starter Name"
+version = "0.1.0"
+kind = "integration"
+description = "Counts the notes you play."
+author = ""
+
+[integration]
+engine = "process"
+entry = "main.py"
+# only ask for what it needs: you are shown this list before it may run
+capabilities = ["events.subscribe", "events.keys", "panel.show"]
+
+[[settings]]
+id = "goal"
+label = "Notes to play"
+kind = "slider"
+min = 50
+max = 1000
+step = 50
+default = 200
+
+[[actions]]
+id = "reset"
+label = "Start counting again"
+button = "Start again"

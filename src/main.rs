@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use macroquad::prelude::*;
 
+use subarashi_player::app::recording::Heard;
 use subarashi_player::app::{App, Screen};
 use subarashi_player::audio::AudioEngine;
 use subarashi_player::cards;
-use subarashi_player::chrome::{Chrome, HEADER};
+use subarashi_player::chrome::{Chrome, HEADER, ROW};
 use subarashi_player::events::EventBus;
 use subarashi_player::extension::is_extension;
 use subarashi_player::harness::{self, Harness};
@@ -13,13 +14,17 @@ use subarashi_player::input::InputNote;
 use subarashi_player::keys;
 use subarashi_player::landing::{add_file, Landing};
 use subarashi_player::menu;
+use subarashi_player::menubar;
 use subarashi_player::motion::{Float, Motion};
 use subarashi_player::pane::Pane;
+use subarashi_player::panels;
+use subarashi_player::recordings;
 use subarashi_player::render::piano::PianoLayout;
-use subarashi_player::render::scene::{Scene, Show};
+use subarashi_player::render::scene::{Scene, Show, Yours};
 use subarashi_player::render::sheet::SheetLayout;
 use subarashi_player::render::words::Fonts;
 use subarashi_player::ui::Ui;
+use subarashi_player::window;
 
 /// the letter rows that play notes; `input.rs` knows which
 const TYPING_KEYS: [KeyCode; 29] = [
@@ -31,6 +36,8 @@ const TYPING_KEYS: [KeyCode; 29] = [
 
 /// how fast the arrow keys wind the song, in seconds per second
 const WINDING: f32 = 6.0;
+/// a message that can be answered lies over everything but cards
+const MESSAGE: u8 = 8;
 
 /// opened as an app, rather than run from a terminal?
 fn in_mac_app() -> bool {
@@ -136,12 +143,17 @@ async fn main() {
     loop {
         let dt = harness.step().unwrap_or(get_frame_time().min(0.05));
         harness.began();
+        if ui.time == 0.0 {
+            window::dress(ROW);
+        }
         motion.begin(dt * harness.pace());
         ui.begin(dt, motion.step(), harness.pointer(dt));
         app.wallpapers.begin_frame();
         app.portraits.busy = false;
         app.audio.set_mute_mask(!app.settings.left_hand as u32 | (!app.settings.right_hand as u32) << 1);
         app.go_on_filming(&ui.fonts);
+        app.tidy_up();
+        app.follow_window();
         // what this frame is a picture of, whatever is clicked in it
         let screen = app.screen;
         pane.step(motion.step(), screen == Screen::Player);
@@ -149,26 +161,56 @@ async fn main() {
         cards::announce(&app, &mut ui, sw, sh);
         menu::announce(&app, &mut ui, sw, sh);
         pane.announce(&app, &mut ui, sw, sh);
+        // where a message goes: clear of the keys, and of Settings beside the
+        // music. How wide that is, and where its foot stands
+        let (room, foot) = match screen {
+            Screen::Library => (sw, sh - 28.0),
+            Screen::Player => (pane.music_width(sw), PianoLayout::new(pane.music_width(sw), sh).top - 24.0),
+        };
+        if let Some(told) = app.notice() {
+            ui.announce_toast(MESSAGE, told.text, told.reply.name(), room / 2.0, foot, room);
+        }
         // a card in front of everything has the keyboard to itself
         let free = !cards::showing(&app);
-        let leaves = free && app.menu.is_none() && !ui.typing() && keys::pressed(KeyCode::Escape);
-        if free && keys::command() && keys::pressed(KeyCode::Comma) {
-            pane.toggle();
+        let menus = menubar::menus(&app, &ui);
+        window::show_menus(&menus);
+        // Most keys reach the menu bar first and never come here. Should one
+        // do both, it still counts once.
+        let mut asked = window::picked();
+        asked.extend(menubar::keyed(&menus));
+        if free && keys::pressed(KeyCode::F11) {
+            asked.push(menubar::Command::FullScreen);
         }
+        asked.dedup();
+        for command in asked {
+            menubar::perform(command, &mut app, &mut pane, &mut ui);
+        }
+        let leaves = free && app.menu.is_none() && !ui.typing() && keys::pressed(KeyCode::Escape);
         pane.prepare(&mut app, &ui.fonts, ui.time, dt, motion.step(), sw, sh);
 
         let dropped: Vec<_> = get_dropped_files().into_iter().filter_map(|f| f.path).collect();
         match screen {
             Screen::Library => {
-                // whatever is played on the piano here means nothing
-                app.input.drain();
+                ui.hide_mouse(false);
+                let floor = Rect::new(sw * 0.3, 24.0, sw * 0.7 - 24.0, sh - 48.0);
+                panels::announce(&app, &mut ui, floor);
+                harness.press_keys(&mut app);
+                app.listen_at_home();
                 motion.forget_player();
                 landing.update_and_draw(&mut app, &mut pane, &mut ui, sw, sh);
+                panels::update_and_draw(&mut app, &mut ui, floor);
             }
             Screen::Player => {
                 let music = pane.music_width(sw);
                 let piano = PianoLayout::new(music, sh);
+                // the row at the top may be out of the way
+                let header = chrome.step(&app, &pane, &ui, dt, piano.top);
+                ui.hide_mouse(chrome.hides_mouse());
                 chrome.announce(&app, &mut ui, sw, sh);
+                // beside the notes, wherever those begin right now
+                let air = Rect::new(16.0, chrome.ceiling + 16.0, music - 32.0, piano.top - chrome.ceiling - 32.0);
+                panels::announce(&app, &mut ui, air);
+                recordings::announce(&app, &mut ui, air);
                 if free {
                     play_keys(&mut app, &mut ui, &piano);
                 }
@@ -199,10 +241,15 @@ async fn main() {
                         None => of(music),
                     };
                     let hidden = ((whole.area.h + 8.0) * (1.0 - page)).round();
-                    whole.raised(hidden)
+                    whole.raised(hidden + HEADER - header)
                 });
+                chrome.ceiling = sheet.as_ref().map_or(header, |s| s.area.y + s.area.h);
+                let bars = app.sheet.eng.bar_times().to_vec();
+                let mut expected = app.practice.expected_pitches(t);
+                expected.extend(app.panels.lit(miniquad::date::now()));
                 let (paper, palette) = (app.paper(), app.palette());
                 let blend = motion.backdrop.blend(motion.step(), &app.settings.wallpaper_id, paper.as_ref(), palette, app.settings.darken);
+                let wrong: Vec<bool> = app.comparing.iter().flat_map(|c| c.likeness.fits.iter().map(Option::is_none)).collect();
                 let show = Show {
                     size: vec2(music, sh),
                     palette: blend.palette,
@@ -211,16 +258,22 @@ async fn main() {
                     darken: blend.darken,
                     look: &app.settings,
                     score: &app.song.score,
+                    bars: &bars,
                     fonts: &ui.fonts,
                     t,
                     clock: ui.time,
                     dt,
                     held: &app.practice.held_pitches(),
-                    expected: &app.practice.expected_pitches(t),
-                    top: HEADER,
+                    expected: &expected,
+                    top: header,
+                    yours: app.comparing.as_ref().map(|c| Yours { score: &c.yours, wrong: &wrong, in_front: c.heard != Heard::Piece }),
                 };
+                let field = show.field(&piano, chrome.ceiling);
                 scene.draw(&show, &piano, sheet.as_ref().map(|layout| (&mut app.sheet, layout)));
+                panels::on_the_music(&app, &ui, &piano, &field, t, music);
                 chrome.update_and_draw(&mut app, &mut pane, &mut ui, &piano, sheet.as_ref(), sw, music);
+                panels::update_and_draw(&mut app, &mut ui, air);
+                recordings::beside_the_notes(&mut app, &mut ui, air);
             }
         }
         if screen == Screen::Player {
@@ -232,15 +285,18 @@ async fn main() {
         }
         motion.float(&mut ui, Float::Results, app.results.is_some() as u8, |ui| chrome.results(&mut app, ui, sw, sh));
         motion.float(&mut ui, Float::Menu, app.menu.is_some() as u8, |ui| menu::update_and_draw(&mut app, ui, sw, sh));
-        if let Some((text, when)) = app.notice() {
-            // clear of the keys, and of Settings beside the music
-            let (room, foot) = match screen {
-                Screen::Library => (sw, sh - 28.0),
-                Screen::Player => (pane.music_width(sw), PianoLayout::new(pane.music_width(sw), sh).top - 24.0),
-            };
-            ui.toast(text, when, room / 2.0, foot, room);
+        if let Some(told) = app.notice() {
+            ui.on_layer(MESSAGE);
+            let answered = ui.toast(told.text, told.reply.name(), told.when, room / 2.0, foot, room);
+            ui.on_layer(0);
+            if answered {
+                app.answer_notice();
+            }
         }
         motion.float(&mut ui, Float::Card, cards::which(&app), |ui| cards::update_and_draw(&mut app, ui, sw, sh));
+        // the free part of the top row moves the window
+        let closes = app.menu.is_some() || screen == Screen::Library && pane.is_open();
+        window::keep(HEADER, ui.on_something() || closes, if screen == Screen::Player { chrome.shown() } else { 1.0 });
         ui.end();
 
         // The frame is a whole picture now. What closes something, or leads to
@@ -254,7 +310,9 @@ async fn main() {
             }
         }
         let back = chrome.leaves();
-        if back || leaves && app.results.take().is_none() && !pane.close() && screen == Screen::Player {
+        if leaves && app.full_screen && app.results.is_none() && !pane.is_open() {
+            app.toggle_full_screen();
+        } else if back || leaves && app.results.take().is_none() && !pane.close() && screen == Screen::Player {
             pane.close();
             app.go_home();
         }

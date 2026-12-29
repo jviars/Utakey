@@ -58,9 +58,46 @@ pub struct PieceEntry {
     /// practice seconds per day, keyed "YYYY-MM-DD"
     #[serde(default)]
     pub practice: BTreeMap<String, f32>,
+    /// the bars that went wrong the last time you played them, counted from 0,
+    /// and how many mistakes there were
+    #[serde(default)]
+    pub trouble: BTreeMap<usize, u32>,
+    /// how many half steps higher than written it is played
+    #[serde(default)]
+    pub transpose: i8,
+}
+
+/// a piece that has been taken out, until it is certain that it stays out
+pub struct Removed {
+    pub entry: PieceEntry,
+    at: usize,
+    was_current: bool,
 }
 
 impl PieceEntry {
+    fn new(id: &str, path: Option<PathBuf>, title: String, subtitle: &str, now: f64) -> Self {
+        PieceEntry {
+            id: id.into(),
+            path,
+            title,
+            subtitle: subtitle.into(),
+            duration: 0.0,
+            total_bars: 0,
+            furthest_second: 0.0,
+            furthest_bar: 0,
+            stopped_second: None,
+            stopped_bar: 0,
+            last_played: None,
+            added_at: now,
+            attempts: Vec::new(),
+            loop_region: None,
+            bookmarks: Vec::new(),
+            practice: BTreeMap::new(),
+            trouble: BTreeMap::new(),
+            transpose: 0,
+        }
+    }
+
     pub fn started(&self) -> bool {
         self.furthest_second > 4.0
     }
@@ -122,27 +159,7 @@ impl Library {
         if self.pieces.iter().any(|p| p.id == "bundled.canon") {
             return;
         }
-        self.pieces.insert(
-            0,
-            PieceEntry {
-                id: "bundled.canon".into(),
-                path: None,
-                title: "Canon in D".into(),
-                subtitle: "Johann Pachelbel".into(),
-                duration: 0.0,
-                total_bars: 0,
-                furthest_second: 0.0,
-                furthest_bar: 0,
-                stopped_second: None,
-                stopped_bar: 0,
-                last_played: None,
-                added_at: 0.0,
-                attempts: Vec::new(),
-                loop_region: None,
-                bookmarks: Vec::new(),
-                practice: BTreeMap::new(),
-            },
-        );
+        self.pieces.insert(0, PieceEntry::new("bundled.canon", None, "Canon in D".into(), "Johann Pachelbel", 0.0));
     }
 
     pub fn piece(&self, id: &str) -> Option<&PieceEntry> {
@@ -161,13 +178,13 @@ impl Library {
         }
     }
 
-    /// add a midi file, or return the existing entry for the same bytes.
+    /// add a piece, or return the existing entry for the same bytes.
     /// the file is copied into the library folder so moving the original
     /// does not break anything
     pub fn add_file(&mut self, data: &[u8], title: String, duration: f32, total_bars: usize, now: f64) -> Result<String, String> {
-        let id = format!("file.{:016x}", fnv(data));
+        let id = id_of(data);
         let dir = config_dir().join("pieces");
-        let dest = dir.join(format!("{}.mid", &id[5..]));
+        let dest = dir.join(format!("{}.{}", &id[5..], ending(data)));
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(&dest, data))
             .map_err(|e| format!("couldn't be copied into the library: {e}"))?;
@@ -175,24 +192,7 @@ impl Library {
         if self.pieces.iter().any(|p| p.id == id) {
             return Ok(id);
         }
-        self.pieces.push(PieceEntry {
-            id: id.clone(),
-            path: Some(dest),
-            title,
-            subtitle: "Your music".into(),
-            duration,
-            total_bars,
-            furthest_second: 0.0,
-            furthest_bar: 0,
-            stopped_second: None,
-            stopped_bar: 0,
-            last_played: None,
-            added_at: now,
-            attempts: Vec::new(),
-            loop_region: None,
-            bookmarks: Vec::new(),
-            practice: BTreeMap::new(),
-        });
+        self.pieces.push(PieceEntry { duration, total_bars, ..PieceEntry::new(&id, Some(dest), title, "Your music", now) });
         Ok(id)
     }
 
@@ -209,25 +209,55 @@ impl Library {
         }
     }
 
-    /// Forget a piece and delete the library's copy of its file. Gives its
-    /// title. The one that ships with the app stays.
-    pub fn remove(&mut self, id: &str) -> Result<String, String> {
-        let entry = self.piece(id).ok_or("That piece isn't in the library")?;
-        let title = entry.title.clone();
-        let Some(path) = &entry.path else { return Err(format!("“{title}” comes with the app and stays")) };
-        // only ever the copy made by `add_file`
-        if path.parent() == Some(config_dir().join("pieces").as_path()) {
-            match std::fs::remove_file(path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("“{title}” couldn't be removed: {e}")),
-                _ => {}
-            }
+    /// Take a piece out. Its file stays until `delete_file`, in case you want
+    /// it back. The one that ships with the app can't be taken out.
+    pub fn take_out(&mut self, id: &str) -> Result<Removed, String> {
+        let at = self.pieces.iter().position(|p| p.id == id).ok_or("That piece isn't in the library")?;
+        if self.pieces[at].path.is_none() {
+            return Err(format!("“{}” comes with the app and stays", self.pieces[at].title));
         }
-        self.pieces.retain(|p| p.id != id);
-        if self.current_id == id {
+        let entry = self.pieces.remove(at);
+        let was_current = self.current_id == id;
+        if was_current {
             let last = self.pieces.iter().max_by(|a, b| a.last_played.unwrap_or(0.0).total_cmp(&b.last_played.unwrap_or(0.0)));
             self.current_id = last.map(|p| p.id.clone()).unwrap_or_default();
         }
-        Ok(title)
+        Ok(Removed { entry, at, was_current })
+    }
+
+    /// back where it was, with everything it had
+    pub fn put_back(&mut self, removed: Removed) {
+        let Removed { entry, at, was_current } = removed;
+        // added again in the meantime: the old one knows more about you
+        self.pieces.retain(|p| p.id != entry.id);
+        if was_current {
+            self.current_id = entry.id.clone();
+        }
+        self.pieces.insert(at.min(self.pieces.len()), entry);
+    }
+
+    /// Delete the library's copy of the file of a piece that is gone for good,
+    /// unless it has been added again.
+    pub fn delete_file(&self, entry: &PieceEntry) {
+        let Some(path) = entry.path.as_ref().filter(|_| self.piece(&entry.id).is_none()) else { return };
+        // only ever the copy made by `add_file`
+        if path.parent() == Some(config_dir().join("pieces").as_path()) {
+            if let Err(e) = std::fs::remove_file(path) {
+                eprintln!("could not delete {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// A bar was played, with this many mistakes. One that is whole again is no
+    /// longer a trouble.
+    pub fn record_bar(&mut self, id: &str, bar: usize, mistakes: u32) {
+        if let Some(p) = self.piece_mut(id) {
+            if mistakes > 0 {
+                p.trouble.insert(bar, mistakes);
+            } else {
+                p.trouble.remove(&bar);
+            }
+        }
     }
 
     /// where you are now; the furthest position only ever moves forward
@@ -291,6 +321,11 @@ impl Library {
         }
     }
 
+    /// seconds practised today
+    pub fn today(&self, now: f64) -> f32 {
+        self.practice.get(&day_key(now)).copied().unwrap_or(0.0)
+    }
+
     /// minutes practised on each day of the current week, monday first
     pub fn week_minutes(&self, now: f64) -> [f32; 7] {
         let mut out = [0.0f32; 7];
@@ -311,6 +346,21 @@ impl Library {
     }
 }
 
+/// what a piece is known by: the same bytes are the same piece
+pub fn id_of(data: &[u8]) -> String {
+    format!("file.{:016x}", fnv(data))
+}
+
+/// what a file of music with these bytes should be called
+fn ending(data: &[u8]) -> &'static str {
+    match data {
+        [b'M', b'T', b'h', b'd', ..] => "mid",
+        [b'P', b'K', ..] => "mxl",
+        [b'R', b'I', b'F', b'F', ..] => "mid",
+        _ => "musicxml",
+    }
+}
+
 fn fnv(data: &[u8]) -> u64 {
     let mut h = 1469598103934665603u64;
     for b in data {
@@ -322,23 +372,32 @@ fn fnv(data: &[u8]) -> u64 {
 
 // ---- civil calendar arithmetic, no dependencies ----
 
-/// the calendar day where you are: practice at nine in the evening belongs to
-/// today, whatever the date already is in Greenwich
-pub fn days_since_epoch(unix: f64) -> i64 {
+/// a moment as the clocks where you are show it
+fn local(unix: f64) -> Option<libc::tm> {
     let time = unix as libc::time_t;
     // SAFETY: both pointers are to live locals, and an all-zero `tm` is valid
-    let (ok, tm) = unsafe {
+    unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         #[cfg(unix)]
         let ok = !libc::localtime_r(&time, &mut tm).is_null();
         #[cfg(windows)]
         let ok = libc::localtime_s(&mut tm, &time) == 0;
-        (ok, tm)
-    };
-    if !ok {
-        return (unix / 86400.0).floor() as i64;
+        ok.then_some(tm)
     }
-    days_from_civil(tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64)
+}
+
+/// the calendar day where you are: practice at nine in the evening belongs to
+/// today, whatever the date already is in Greenwich
+pub fn days_since_epoch(unix: f64) -> i64 {
+    match local(unix) {
+        Some(tm) => days_from_civil(tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64),
+        None => (unix / 86400.0).floor() as i64,
+    }
+}
+
+/// the time of day, "14:05"
+pub fn fmt_clock(unix: f64) -> String {
+    local(unix).map_or(String::new(), |tm| format!("{}:{:02}", tm.tm_hour, tm.tm_min))
 }
 
 /// the inverse of `civil_from_days`
@@ -530,6 +589,36 @@ mod tests {
         assert_eq!(p.best().map(|a| a.grade.as_str()), Some("A"));
         assert_eq!(p.loop_region, Some((12.0, 30.0)));
         assert_eq!(p.bookmarks, vec![8.0, 42.0]);
+    }
+
+    #[test]
+    fn a_removed_piece_comes_back_whole() {
+        let mut lib = Library::default();
+        lib.ensure_bundled();
+        let now = 1000.0;
+        let a = lib.add_file(b"MThd first", "First".into(), 10.0, 4, now).unwrap();
+        let b = lib.add_file(b"MThd second", "Second".into(), 10.0, 4, now).unwrap();
+        lib.touch_played(&a, now);
+        lib.add_bookmark(&a, 3.0);
+        lib.record_bar(&a, 2, 5);
+        let file = lib.piece(&a).unwrap().path.clone().unwrap();
+        assert!(file.extension().is_some_and(|e| e == "mid"));
+
+        let removed = lib.take_out(&a).unwrap();
+        assert!(lib.piece(&a).is_none() && lib.current_id != a && file.exists());
+        lib.put_back(removed);
+        assert_eq!((lib.pieces[1].id.as_str(), lib.current_id.as_str()), (a.as_str(), a.as_str()));
+        assert_eq!((lib.pieces[1].bookmarks.as_slice(), lib.pieces[1].trouble[&2]), ([3.0].as_slice(), 5));
+
+        // for good, unless it was added again before the file went
+        let removed = lib.take_out(&a).unwrap();
+        lib.add_file(b"MThd first", "First".into(), 10.0, 4, now).unwrap();
+        lib.delete_file(&removed.entry);
+        assert!(file.exists());
+        let removed = lib.take_out(&a).unwrap();
+        lib.delete_file(&removed.entry);
+        assert!(!file.exists() && lib.piece(&b).is_some());
+        assert!(lib.take_out("bundled.canon").is_err());
     }
 
     #[test]

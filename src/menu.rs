@@ -45,6 +45,9 @@ pub enum Deed {
     Sort(Order),
     /// choose a file and play it
     OpenFile,
+    FullScreen,
+    Record,
+    Recordings(String),
 }
 
 pub struct Item {
@@ -76,7 +79,18 @@ impl Menu {
         }
         items.push(item(Icon::Pencil, "Rename", Deed::Show(Card::Rename { piece: id.clone(), title: piece.title.clone(), composer: piece.subtitle.clone() })));
         if in_player {
-            items.push(item(Icon::Folder, "Open a MIDI file", Deed::OpenFile));
+            items.insert(0, item(Icon::Record, if app.is_recording() { "Stop recording" } else { "Record yourself" }, Deed::Record));
+        }
+        let at = 1 + in_player as usize;
+        items.insert(at, item(Icon::Sound, "Your recordings", Deed::Recordings(id.clone())));
+        if in_player {
+            for extension in app.extensions.iter().filter(|e| app.host.is_running(&e.id)) {
+                for action in extension.actions.iter().filter(|a| a.is_for_the_player()) {
+                    items.push(item(Icon::Tiles, &action.label, Deed::Act(extension.clone(), action.clone(), id.clone())));
+                }
+            }
+            items.push(item(Icon::Folder, "Open a file", Deed::OpenFile));
+            items.push(item(Icon::Whole, if app.full_screen { "Leave full screen" } else { "Full screen" }, Deed::FullScreen));
         } else if piece.path.is_some() {
             // the piece that comes with the app stays
             items.push(item(Icon::Bin, "Remove", Deed::Show(Card::RemovePiece(id.clone()))));
@@ -132,16 +146,19 @@ pub fn update_and_draw(app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
             Deed::Act(extension, action, piece) => app.act(&extension, &action, &piece),
             Deed::Sort(order) => app.order = order,
             Deed::OpenFile => {
-                if let Some(path) = choose_midi() {
+                if let Some(path) = choose_music() {
                     app.import_and_open(&path);
                 }
             }
+            Deed::FullScreen => app.toggle_full_screen(),
+            Deed::Record => app.toggle_recording(),
+            Deed::Recordings(piece) => app.card = Some(Card::takes(app, &piece)),
         }
     } else if away || ui.scrolled() {
         app.menu = None;
     }
 }
 
-pub fn choose_midi() -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new().add_filter("MIDI music", &["mid", "midi"]).pick_file()
+pub fn choose_music() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new().add_filter("MIDI and MusicXML", &["mid", "midi", "musicxml", "mxl", "xml"]).pick_file()
 }

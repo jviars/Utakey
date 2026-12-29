@@ -28,8 +28,33 @@ pub enum AppEvent {
     Ended,
     /// a judged pass is over; accuracy is 0..1
     Graded { piece: String, mode: String, grade: String, accuracy: f32, timing_ms: f32, speed: f32 },
+    /// you have played a bar, counted from 1, in a mode that judges
+    BarPlayed { bar: usize, hits: u32, misses: u32, extras: u32 },
+    /// the loop has gone round. `clean` if there was hardly a mistake in it;
+    /// `None` where nobody judges
+    Lap { from: f32, to: f32, accuracy: Option<f32>, clean: Option<bool>, speed: f32 },
+    /// other bars go round and round now, or none
+    LoopChanged { from: Option<f32>, to: Option<f32> },
+    /// the open piece is played this many half steps higher now
+    Transposed { piece: String, by: i8 },
+    /// practice time was written down: how much, and how much today, in
+    /// seconds, and what day that is where you are
+    Practised { seconds: f32, today: f32, day: String },
+    /// you recorded yourself, from one moment to another: how many of the
+    /// notes written there you played, how many you played that aren't, and how
+    /// late they came on average
+    Recorded { piece: String, from: f32, to: f32, right: usize, wanted: usize, extras: usize, late_ms: f32 },
+    /// the piece was closed and Home is showing
+    WentHome,
     /// the music struck a note. There are many, so listeners ask for them
     NoteOn { pitch: u8, velocity: f32, hand: Hand },
+    /// and let go of it
+    NoteOff { pitch: u8, hand: Hand },
+    /// you pressed a key: on a piano, the screen or the typing keys
+    KeyDown { pitch: u8, velocity: f32 },
+    KeyUp { pitch: u8 },
+    /// the sustain pedal
+    Pedal { down: bool },
     /// the look of the player changed
     ThemeChanged,
     /// the player window is closing

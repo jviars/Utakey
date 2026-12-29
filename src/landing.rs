@@ -6,14 +6,19 @@ use macroquad::prelude::*;
 use crate::app::App;
 use crate::extension::is_extension;
 use crate::library::{days_since_epoch, fmt_duration, fmt_hours_minutes, weekday, PieceEntry};
-use crate::menu::{choose_midi, Deed, Item, Menu, Order};
+use crate::chrome::{HEADER, ROW as TOP_ROW};
+use crate::menu::{choose_music, Deed, Item, Menu, Order};
+use crate::motion::towards;
 use crate::pane::{Pane, Tab};
+use crate::panels;
 use crate::portrait::{draw_orb, Portrait};
-use crate::render::gfx::{alpha, clip_to, disc, fade, field, fill, mix, rgb, shadow, smooth, wash, Shape};
+use crate::registry::PieceOffer;
+use crate::render::gfx::{alpha, clip_to, disc, fade, field, fill, mix, rgb, ring, shadow, smooth, wash, Shape};
 use crate::render::palette::{CHOSEN, IDLE, INK, LIME, LINE, PANEL, SIDE, SOFT};
 use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
 use crate::ui::{draw_icon, Face, Icon, Scroll, Ui};
+use crate::window;
 
 /// the bar at the side, and what is left of it in a narrow window
 const SIDE_W: f32 = 232.0;
@@ -23,6 +28,8 @@ const MOST_W: f32 = 1680.0;
 const CARD_H: f32 = 316.0;
 const STRIP_H: f32 = 80.0;
 const ROW: f32 = 46.0;
+/// with fewer pieces than this, Home offers some more
+const FEW: usize = 5;
 /// the mark alone, cut out of the logo
 const MARK: &[u8] = include_bytes!("../assets/branding/mark.png");
 
@@ -32,48 +39,76 @@ pub struct Landing {
     mark: Option<(u32, Texture2D)>,
     search: String,
     page: Scroll,
+    /// how wide the bar at the side is, 0 only its icons and 1 all of it
+    open: Option<f32>,
 }
 
 impl Landing {
     pub fn update_and_draw(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32, sh: f32) {
         clear_background(WHITE);
-        let side = if sw < 960.0 { SIDE_NARROW } else { SIDE_W };
-        let window = Rect::new(side, 0.0, sw - side, sh);
-        let pad = if window.w < 760.0 { 24.0 } else { 40.0 };
-        let w = (window.w - pad * 2.0).min(MOST_W).round();
-        let x = (side + (window.w - w) / 2.0).round();
+        // a narrow window has only room for the icons
+        let roomy = sw >= 960.0;
+        let wide = (roomy && app.settings.sidebar) as u8 as f32;
+        let open = towards(self.open.unwrap_or(wide), wide, ui.step(), 16.0);
+        self.open = Some(open);
+        let side = (SIDE_NARROW + (SIDE_W - SIDE_NARROW) * open).round();
+        let lights = window::lights();
+        let below = Rect::new(side, HEADER, sw - side, sh - HEADER);
+        let pad = if below.w < 760.0 { 24.0 } else { 40.0 };
+        let w = (below.w - pad * 2.0).min(MOST_W).round();
+        let x = (side + (below.w - w) / 2.0).round();
 
-        let top = self.page.begin(ui, window).round();
+        let top = self.page.begin(ui, below).round();
         let current = app.library.piece(&app.library.current_id).or(app.library.pieces.first()).cloned();
-        if let Some(entry) = current {
-            let portrait = app.portrait(&entry.id);
-            self.head(app, ui, &entry, portrait.as_deref(), x, top + 28.0, w);
-            card(app, ui, &entry, portrait.as_deref(), Rect::new(x, top + 100.0, w, CARD_H));
+        let portrait = current.as_ref().and_then(|entry| app.portrait(&entry.id));
+        if let Some(entry) = &current {
+            card(app, ui, entry, portrait.as_deref(), Rect::new(x, top + 10.0, w, CARD_H));
         }
-        let foot = self.pieces(app, ui, x, top + 100.0 + CARD_H + 18.0, w, window);
-        self.page.end(ui, window, foot + 16.0);
+        let foot = self.pieces(app, ui, x, top + 10.0 + CARD_H + 18.0, w, below);
+        self.page.end(ui, below, foot + 16.0);
+        // the pieces go away beneath the row at the top
+        let under = smooth(0.0, 12.0, below.y - top);
+        if under > 0.0 {
+            draw_rectangle(side, HEADER - 1.0, sw - side, 1.0, fade(LINE, under));
+        }
 
-        self.side(app, pane, ui, side, sh);
+        self.side(app, pane, ui, side, open, lights, sh);
+        // the way to make the bar at the side wide or narrow stays where the
+        // mouse just was, as far as it can
+        let left = if roomy {
+            let (narrow, wide) = (if lights > 0.0 { lights + 26.0 } else { SIDE_NARROW + 24.0 }, SIDE_W - 28.0);
+            let at = narrow + (wide - narrow) * open;
+            if ui.icon(at.round(), TOP_ROW, Icon::Side) {
+                app.settings.sidebar ^= true;
+                app.unsaved = true;
+            }
+            (narrow + 28.0).max(x)
+        } else {
+            (lights + 14.0).max(x)
+        };
+        self.head(app, ui, current.as_ref(), portrait.as_deref(), left, x + w);
     }
 
-    /// what the piece is called, and at the other end a search and a way to
-    /// add to the pieces
-    #[allow(clippy::too_many_arguments)]
-    fn head(&mut self, app: &mut App, ui: &mut Ui, entry: &PieceEntry, portrait: Option<&Portrait>, x: f32, y: f32, w: f32) {
-        draw_orb(portrait, x, y, 52.0);
+    /// The row at the top, which on a Mac is the title bar too: what the piece
+    /// is called, and at the other end a search and a way to add to the pieces
+    fn head(&mut self, app: &mut App, ui: &mut Ui, entry: Option<&PieceEntry>, portrait: Option<&Portrait>, x: f32, end: f32) {
+        let w = end - x;
         let words = w > 640.0;
-        let add_w = if words { ui.button_width(Some(Icon::Plus), "Add a piece") } else { 40.0 };
+        let add_w = if words { ui.button_width(Some(Icon::Plus), "Add a piece") } else { 38.0 };
         let field_w = (w * 0.32).clamp(130.0, 240.0);
-        let field_x = x + w - add_w - 14.0 - field_w;
-        let room = field_x - x - 66.0 - 20.0;
-        let has_composer = !entry.subtitle.is_empty();
-        ui.text(&ui.fonts.fit(&entry.title, 28.0, Weight::Semi, room), x + 66.0, y + if has_composer { 26.0 } else { 36.0 }, 28.0, Weight::Semi, 1.0);
-        ui.text(&ui.fonts.fit(&entry.subtitle, 14.0, Weight::Regular, room), x + 66.0, y + 48.0, 14.0, Weight::Regular, SOFT);
+        let field_x = end - add_w - 10.0 - field_w;
+        if let Some(entry) = entry {
+            let room = field_x - x - 58.0 - 20.0;
+            draw_orb(portrait, x, TOP_ROW - 22.0, 44.0);
+            let has_composer = !entry.subtitle.is_empty();
+            ui.text(&ui.fonts.fit(&entry.title, 24.0, Weight::Semi, room), x + 58.0, TOP_ROW + if has_composer { 2.0 } else { 8.5 }, 24.0, Weight::Semi, 1.0);
+            ui.text(&ui.fonts.fit(&entry.subtitle, 13.0, Weight::Regular, room), x + 58.0, TOP_ROW + 20.0, 13.0, Weight::Regular, SOFT);
+        }
 
-        ui.text_field("search", Rect::new(field_x.round(), y + 6.0, field_w.round(), 40.0), &mut self.search, "Find a piece", Some(Icon::Search));
-        let add = Rect::new(x + w - add_w, y + 6.0, add_w, 40.0);
+        ui.text_field("search", Rect::new(field_x.round(), TOP_ROW - 19.0, field_w.round(), 38.0), &mut self.search, "Find a piece", Some(Icon::Search));
+        let add = Rect::new(end - add_w, TOP_ROW - 19.0, add_w, 38.0);
         if ui.button(add, Some(Icon::Plus), if words { "Add a piece" } else { "" }, Face::Plain) {
-            if let Some(path) = choose_midi() {
+            if let Some(path) = choose_music() {
                 add_file(app, &path);
             }
         }
@@ -112,9 +147,29 @@ impl Landing {
                 self.row(app, ui, piece, row, x, w);
             }
         }
-        if wanted.is_empty() && app.library.pieces.len() < 4 {
-            ui.text("Drop MIDI files anywhere in this window to add them.", x, y + 28.0, 13.0, Weight::Regular, SOFT);
+        if !wanted.is_empty() {
+            return y;
+        }
+        let few = app.library.pieces.len() < FEW;
+        if few {
+            ui.text("Drop MIDI or MusicXML files anywhere in this window to add them.", x, y + 28.0, 13.0, Weight::Regular, SOFT);
             y += 40.0;
+        }
+        // what the app brings is there for whoever has little to play; what
+        // an extension brings was asked for
+        let offers: Vec<PieceOffer> = app.offers().filter(|o| few || o.origin != "builtin").cloned().collect();
+        if offers.is_empty() {
+            return y;
+        }
+        y += 22.0;
+        ui.text("To start with", x, y + 18.0, 17.0, Weight::Semi, 1.0);
+        y += 34.0;
+        for offer in &offers {
+            let row = Rect::new(x - 14.0, y, w + 28.0, ROW);
+            y += ROW;
+            if row.overlaps(&window) {
+                offered(app, ui, offer, row, x, w);
+            }
         }
         y
     }
@@ -169,16 +224,18 @@ impl Landing {
 
     // ---- the side ----
 
-    fn side(&mut self, app: &App, pane: &mut Pane, ui: &mut Ui, w: f32, sh: f32) {
-        draw_rectangle(0.0, 0.0, w, sh, SIDE);
-        draw_rectangle(w - 1.0, 0.0, 1.0, sh, LINE);
-        let words = w >= SIDE_W;
+    #[allow(clippy::too_many_arguments)]
+    fn side(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, w: f32, open: f32, lights: f32, sh: f32) {
+        // the coloured buttons of a Mac don't fit over the narrow one, which
+        // then begins beneath them
+        let (ceiling, name) = if lights > 0.0 { ((HEADER * (1.0 - open)).round(), HEADER + 14.0 + (16.0 * (1.0 - open)).round()) } else { (0.0, TOP_ROW) };
+        draw_rectangle(0.0, ceiling, w, sh, SIDE);
+        draw_rectangle(w - 1.0, ceiling, 1.0, sh, LINE);
+        let words = smooth(0.55, 1.0, open);
         // in line with the icons beneath it
-        self.mark(if words { 30.5 } else { w / 2.0 }, 19.0);
-        if words {
-            ui.text("Subarashi Player", 51.0, 37.5, 15.0, Weight::Semi, 1.0);
-        }
-        let mut y = 70.0;
+        self.mark(30.5 + (1.0 - open) * 1.5, name - 13.0);
+        ui.text("Subarashi Player", 51.0, name + 5.5, 15.0, Weight::Semi, words);
+        let mut y = name + 32.0;
         let places = [(Icon::Home, "Home", None), (Icon::Tiles, "Extensions", Some(Tab::Extensions)), (Icon::Tune, "Settings", Some(Tab::Look))];
         for (icon, name, tab) in places {
             let line = Rect::new(12.0, y, w - 24.0, 36.0);
@@ -189,9 +246,9 @@ impl Landing {
                 Shape::new(line, 9.0).fill(if here { CHOSEN } else { ui.ink(0.035 * hover) });
             }
             let strength = if here { 1.0 } else { 0.8 };
-            draw_icon(icon, line.x + if words { 18.5 } else { line.w / 2.0 }, line.y + 18.0, 18.0, ui.ink(strength));
-            if words {
-                ui.text(name, line.x + 37.0, line.y + 23.0, 14.0, if here { Weight::Semi } else { Weight::Medium }, strength);
+            draw_icon(icon, line.x + 18.5 + (1.0 - open) * 1.5, line.y + 18.0, 18.0, ui.ink(strength));
+            if words > 0.0 {
+                ui.text(name, line.x + 37.0, line.y + 23.0, 14.0, if here { Weight::Semi } else { Weight::Medium }, strength * words);
             }
             if ui.clicked(line) {
                 if let Some(tab) = tab {
@@ -199,8 +256,10 @@ impl Landing {
                 }
             }
         }
-        if words && sh > y + 170.0 {
-            week(app, ui, Rect::new(12.0, sh - 154.0, w - 25.0, 140.0));
+        if open == 1.0 && sh > y + 170.0 {
+            let week_rect = Rect::new(12.0, sh - 154.0, w - 25.0, 140.0);
+            week(app, ui, week_rect);
+            panels::at_the_side(app, ui, week_rect.x, week_rect.w, week_rect.y - 10.0, y + 12.0);
         }
     }
 
@@ -219,6 +278,28 @@ impl Landing {
         let w = TALL * mark.width() / mark.height();
         let size = Some(vec2(w, TALL));
         draw_texture_ex(mark, (x - w / 2.0).round(), y, WHITE, DrawTextureParams { dest_size: size, ..Default::default() });
+    }
+}
+
+/// a piece you could have
+fn offered(app: &mut App, ui: &mut Ui, offer: &PieceOffer, row: Rect, x: f32, w: f32) {
+    let cy = row.y + ROW / 2.0;
+    let hover = ui.hover(row);
+    if hover > 0.0 {
+        Shape::new(row, 12.0).fill(fade(PANEL, hover));
+    }
+    ring(x + 15.0, cy, 14.5, 1.0, ui.ink(0.2));
+    draw_icon(Icon::Plus, x + 15.0, cy, 14.0, ui.ink(SOFT + (1.0 - SOFT) * hover));
+    let button = ui.button_width(None, "Add");
+    let whole = w - 48.0 - button - 20.0;
+    let name_w = if whole > 330.0 { whole * 0.483 - 18.0 } else { whole };
+    ui.text(&ui.fonts.fit(&offer.title, 15.0, Weight::Semi, name_w), x + 48.0, cy + 5.4, 15.0, Weight::Semi, 1.0);
+    if whole > 330.0 {
+        ui.text(&ui.fonts.fit(&offer.composer, 14.0, Weight::Regular, whole * 0.5), x + 48.0 + whole * 0.483, cy + 5.0, 14.0, Weight::Regular, SOFT);
+    }
+    let add = ui.button(Rect::new(x + w - button, cy - 17.0, button, 34.0), None, "Add", Face::Plain);
+    if add || ui.clicked(row) {
+        app.add_offer(offer);
     }
 }
 
@@ -360,7 +441,7 @@ pub fn add_file(app: &mut App, path: &std::path::Path) {
     if is_extension(path) {
         return app.add_extension(path);
     }
-    match app.import_midi(path) {
+    match app.import_music(path) {
         Ok(id) => {
             let title = app.library.piece(&id).map(|p| p.title.clone()).unwrap_or_default();
             app.say(format!("“{title}” is in your library"));

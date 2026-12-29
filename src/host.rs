@@ -5,6 +5,7 @@
 //! requests, `{"do":"seek","to":30}`. Neither side ever waits for the other:
 //! a program that stops listening misses events, and the music plays on.
 
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -16,7 +17,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::events::{AppEvent, EventBus};
-use crate::extension::{Capability, Extension};
+use crate::extension::{data_dir, keep, Capability, Extension};
+use crate::panels::{Mark, Panel};
 
 /// changes when a program written for it would stop working
 const PROTOCOL: u32 = 1;
@@ -26,6 +28,10 @@ const BACKLOG: usize = 2048;
 const LONGEST_LINE: u64 = 64 * 1024;
 /// requests taken from one program in one frame
 const PER_FRAME: usize = 64;
+/// lines kept of what a program had to say
+const LOG: usize = 200;
+/// notes one request may ask for
+pub const MOST_NOTES: usize = 512;
 
 #[derive(Deserialize, Debug, PartialEq)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -40,7 +46,15 @@ pub enum Request {
         paused: bool,
     },
     SetSpeed { percent: f32 },
-    SetLoop { from: f32, to: f32 },
+    /// from one moment to another, or whole bars, counted from 1
+    SetLoop {
+        #[serde(default)]
+        from: Option<f32>,
+        #[serde(default)]
+        to: Option<f32>,
+        #[serde(default)]
+        bars: Option<(usize, usize)>,
+    },
     ClearLoop,
     /// add a midi file to the library
     AddPiece {
@@ -54,18 +68,85 @@ pub enum Request {
     SetPractice(Map<String, Value>),
     /// how the player looks, likewise
     SetLook(Map<String, Value>),
+    /// play the open piece higher or lower, in half steps
+    Transpose { by: i8 },
+    /// record what you play from here on, or stop doing so
+    Record {
+        #[serde(default = "yes")]
+        on: bool,
+    },
+    GoHome,
+    /// put up a panel, or change the one that is there
+    ShowPanel(Panel),
+    ClosePanel {
+        #[serde(default = "crate::panels::main_panel")]
+        panel: String,
+    },
+    /// a word or two over the falling notes, such as the name of a chord.
+    /// Nothing takes it away
+    SetLabel {
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        detail: String,
+    },
+    /// write beside the falling notes or on the timeline of the open piece.
+    /// These replace the ones from before
+    SetMarks { marks: Vec<Mark> },
+    /// light up keys on the screen, and on a piano that has lights
+    LightKeys {
+        keys: Vec<u8>,
+        /// until the next such request, if it isn't said
+        #[serde(default)]
+        seconds: Option<f32>,
+    },
+    /// sound notes on the piano, whatever else plays
+    PlayNotes { notes: Vec<Tone> },
+    StopNotes,
+    /// keep something for next time
+    Save { key: String, value: Value },
+    /// and get it back
+    Load { key: String },
+    /// change settings of its own
+    Set(Map<String, Value>),
     /// film a piece for a program listening on `port` of this computer; see
     /// `film.rs` for what is sent there
     Film(FilmRequest),
     /// show a short message
     Say { text: String },
-    /// ask for "state", "library", "score" or "look"; the answer comes as an
-    /// event. The score may be of another piece than the open one
+    /// ask for "state", "library", "score", "look" or "recordings"; the answer
+    /// comes as an event. The score and the recordings may be of another piece
+    /// than the open one
     Get {
         what: Topic,
         #[serde(default)]
         piece: Option<String>,
     },
+}
+
+/// a note an extension plays, in seconds from now
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Tone {
+    pub pitch: u8,
+    #[serde(default)]
+    pub at: f32,
+    #[serde(default = "a_second")]
+    pub length: f32,
+    /// 0..1
+    #[serde(default = "moderate")]
+    pub velocity: f32,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn a_second() -> f32 {
+    1.0
+}
+
+fn moderate() -> f32 {
+    0.7
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
@@ -106,21 +187,27 @@ pub enum Topic {
     Library,
     Score,
     Look,
+    /// what you recorded of a piece
+    Recordings,
 }
 
 impl Request {
     /// what the program must have asked for in its manifest
     fn needs(&self) -> Option<Capability> {
         match self {
-            Request::Play | Request::Pause | Request::Seek { .. } | Request::Open { .. } | Request::SetSpeed { .. } | Request::SetLoop { .. } | Request::ClearLoop | Request::SetPractice(_) => {
-                Some(Capability::Control)
-            }
+            Request::Play | Request::Pause | Request::Seek { .. } | Request::Open { .. } | Request::SetSpeed { .. } => Some(Capability::Control),
+            Request::SetLoop { .. } | Request::ClearLoop | Request::SetPractice(_) | Request::Transpose { .. } | Request::Record { .. } | Request::GoHome => Some(Capability::Control),
+            Request::ShowPanel(_) | Request::ClosePanel { .. } => Some(Capability::Panel),
+            Request::SetLabel { .. } | Request::SetMarks { .. } | Request::LightKeys { .. } => Some(Capability::Mark),
+            Request::PlayNotes { .. } | Request::StopNotes => Some(Capability::Sound),
+            // what is its own is its own
+            Request::Save { .. } | Request::Load { .. } | Request::Set(_) => None,
             Request::SetLook(_) | Request::Get { what: Topic::Look, .. } => Some(Capability::Look),
             Request::Film(_) => Some(Capability::Film),
             Request::AddPiece { .. } => Some(Capability::AddPieces),
             Request::Say { .. } => None,
             Request::Get { what: Topic::State, .. } => Some(Capability::Events),
-            Request::Get { what: Topic::Library, .. } => Some(Capability::ReadLibrary),
+            Request::Get { what: Topic::Library | Topic::Recordings, .. } => Some(Capability::ReadLibrary),
             Request::Get { what: Topic::Score, .. } => Some(Capability::ReadScore),
         }
     }
@@ -143,11 +230,36 @@ struct Running {
     last_words: Arc<Mutex<String>>,
 }
 
+type Log = Arc<Mutex<VecDeque<String>>>;
+
+fn write_down(log: &Log, line: String) {
+    if let Ok(mut log) = log.lock() {
+        if log.len() == LOG {
+            log.pop_front();
+        }
+        log.push_back(line);
+    }
+}
+
 #[derive(Default)]
 pub struct Host {
     running: Vec<Running>,
     /// shared with the event bus, which writes to everyone who listens
     lines: Arc<Mutex<Vec<Line>>>,
+    /// what each program wrote to its error output, and what it asked for that
+    /// couldn't be done. Kept after it has stopped, when it is needed most
+    logs: HashMap<String, Log>,
+}
+
+impl AppEvent {
+    /// what a program must have asked for to be told
+    fn needs(&self) -> Capability {
+        match self {
+            AppEvent::NoteOn { .. } | AppEvent::NoteOff { .. } => Capability::Notes,
+            AppEvent::KeyDown { .. } | AppEvent::KeyUp { .. } | AppEvent::Pedal { .. } => Capability::Keys,
+            _ => Capability::Events,
+        }
+    }
 }
 
 impl Host {
@@ -155,7 +267,11 @@ impl Host {
         let host = Host::default();
         let lines = host.lines.clone();
         bus.subscribe(Arc::new(move |event| {
-            let wanted = if matches!(event, AppEvent::NoteOn { .. }) { Capability::Notes } else { Capability::Events };
+            // everyone is told as they are let go of
+            if matches!(event, AppEvent::Shutdown) {
+                return;
+            }
+            let wanted = event.needs();
             let Ok(lines) = lines.lock() else { return };
             let mut listeners = lines.iter().filter(|l| l.capabilities.contains(&wanted)).peekable();
             if listeners.peek().is_none() {
@@ -173,18 +289,43 @@ impl Host {
         self.running.iter().any(|r| r.line.id == id)
     }
 
-    /// is anyone following note by note?
-    pub fn follows_notes(&self) -> bool {
-        self.running.iter().any(|r| r.line.capabilities.contains(&Capability::Notes))
+    fn someone_has(&self, capability: Capability) -> bool {
+        self.running.iter().any(|r| r.line.capabilities.contains(&capability))
     }
 
-    pub fn start(&mut self, extension: &Extension) -> Result<(), String> {
+    /// is anyone following note by note?
+    pub fn follows_notes(&self) -> bool {
+        self.someone_has(Capability::Notes)
+    }
+
+    /// is anyone listening to what you play?
+    pub fn follows_keys(&self) -> bool {
+        self.someone_has(Capability::Keys)
+    }
+
+    /// what there is to read about a program, the latest last
+    pub fn log(&self, id: &str) -> Vec<String> {
+        self.logs.get(id).and_then(|log| log.lock().ok().map(|log| log.iter().cloned().collect())).unwrap_or_default()
+    }
+
+    /// it asked for something that couldn't be done
+    pub fn complain(&mut self, id: &str, what: String) {
+        write_down(self.logs.entry(id.to_string()).or_default(), what);
+    }
+
+    /// Run its program. It is told how its own settings stand.
+    pub fn start(&mut self, extension: &Extension, settings: Map<String, Value>) -> Result<(), String> {
         let Some(program) = &extension.program else { return Err("has nothing to run".into()) };
         if self.is_running(&extension.id) {
             return Ok(());
         }
+        let data = data_dir(&extension.id);
         let mut child = command(&program.entry)
             .current_dir(&extension.folder)
+            .env("SUBARASHI_DATA", &data)
+            // python would hold on to what it prints, and leave files behind
+            .env("PYTHONUNBUFFERED", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -207,9 +348,12 @@ impl Host {
         std::thread::spawn(move || each_line(stdout, |line| say.send(line).is_ok()));
         let last_words = Arc::new(Mutex::new(String::new()));
         let words = last_words.clone();
+        let log: Log = Log::default();
+        self.logs.insert(extension.id.clone(), log.clone());
         std::thread::spawn(move || {
             each_line(stderr, |line| {
                 eprintln!("extension: {line}");
+                write_down(&log, line.clone());
                 if let Ok(mut words) = words.lock() {
                     *words = line;
                 }
@@ -219,7 +363,7 @@ impl Host {
 
         let line = Line { id: extension.id.clone(), capabilities: program.capabilities.clone(), out };
         let granted: Vec<&str> = line.capabilities.iter().map(|c| c.key()).collect();
-        let hello = json!({ "event": "hello", "protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION"), "capabilities": granted });
+        let hello = json!({ "event": "hello", "protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION"), "capabilities": granted, "settings": settings, "data": data });
         let _ = line.out.try_send(hello.to_string());
         if let Ok(mut lines) = self.lines.lock() {
             lines.push(line.clone());
@@ -245,15 +389,30 @@ impl Host {
         if let Ok(mut lines) = self.lines.lock() {
             lines.retain(|l| !leaving.iter().any(|r| r.line.id == l.id));
         }
-        let mut children: Vec<Child> = leaving.into_iter().map(|r| r.child).collect();
         let patience = Instant::now() + Duration::from_millis(400);
-        while !children.is_empty() {
+        // its input closes here, which is another way to notice
+        let mut leaving: Vec<(String, Child, Receiver<String>)> = leaving
+            .into_iter()
+            .map(|r| {
+                let _ = r.line.out.try_send(json!({ "event": "shutdown" }).to_string());
+                (r.line.id, r.child, r.heard)
+            })
+            .collect();
+        while !leaving.is_empty() {
             let late = Instant::now() > patience;
-            children.retain_mut(|child| {
+            leaving.retain_mut(|(id, child, heard)| {
                 let gone = matches!(child.try_wait(), Ok(Some(_)) | Err(_));
                 if !gone && late {
                     let _ = child.kill();
                     let _ = child.wait();
+                }
+                // what it wants to keep it may still say, but nothing else
+                let last = if gone || late { Duration::from_millis(50) } else { Duration::ZERO };
+                while Instant::now() < patience + 2 * last {
+                    let Ok(line) = heard.recv_timeout(last) else { break };
+                    if let (_, Ok(Request::Save { key, value })) = understand(&line, &[]) {
+                        let _ = keep(id, &key, value);
+                    }
                 }
                 !gone && !late
             });
@@ -264,7 +423,7 @@ impl Host {
     /// What the programs have asked for since last time, and what there is to
     /// say about them.
     pub fn listen(&mut self) -> (Vec<Ask>, Vec<String>) {
-        let (mut requests, mut news, mut ended) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut requests, mut news, mut ended, mut wrong) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for r in &self.running {
             for _ in 0..PER_FRAME {
                 match r.heard.try_recv() {
@@ -272,7 +431,10 @@ impl Host {
                         let (id, request) = understand(&line, &r.line.capabilities);
                         match request {
                             Ok(what) => requests.push(Ask { by: r.line.id.clone(), id, what }),
-                            Err(why) => self.answer(&r.line.id, &id, json!({ "event": "error", "about": why })),
+                            Err(why) => {
+                                self.answer(&r.line.id, &id, json!({ "event": "error", "about": why }));
+                                wrong.push((r.line.id.clone(), why));
+                            }
                         }
                     }
                     Err(TryRecvError::Empty) => break,
@@ -285,6 +447,7 @@ impl Host {
                 }
             }
         }
+        wrong.into_iter().for_each(|(id, why)| self.complain(&id, why));
         ended.iter().for_each(|id| self.stop(id));
         (requests, news)
     }
@@ -383,12 +546,9 @@ mod tests {
         Extension {
             id: name.into(),
             name: name.into(),
-            version: String::new(),
             folder,
-            brings: String::new(),
-            program: Some(Program { entry, capabilities: capabilities.to_vec() }),
-            actions: Vec::new(),
-            problems: Vec::new(),
+            program: Some(Program { entry, capabilities: capabilities.to_vec(), online: false }),
+            ..Default::default()
         }
     }
 
@@ -411,12 +571,42 @@ mod tests {
         let mut host = Host::new(&bus);
         // answers a play with a jump
         let script = r#"while read -r line; do case "$line" in *'"event":"play"'*) echo '{"do":"seek","to":30}';; esac; done"#;
-        host.start(&program("listener", script, &[Capability::Events, Capability::Control])).unwrap();
+        host.start(&program("listener", script, &[Capability::Events, Capability::Control]), Map::new()).unwrap();
         bus.emit(&AppEvent::Play { at: 1.0 });
         let (requests, _) = listen_until(&mut host, |r, _| !r.is_empty());
         assert_eq!(requests, [Request::Seek { to: 30.0 }]);
         host.stop("listener");
         assert!(!host.is_running("listener"));
+    }
+
+    #[test]
+    fn a_program_is_told_only_what_it_follows() {
+        let bus = EventBus::new();
+        let mut host = Host::new(&bus);
+        // one written before there were keys to follow, and one that does
+        let echo = r#"while read -r line; do case "$line" in *key_down*) echo '{"do":"say","text":"key"}';; *'"play"'*) echo '{"do":"say","text":"play"}';; esac; done"#;
+        host.start(&program("old", echo, &[Capability::Events]), Map::new()).unwrap();
+        bus.emit(&AppEvent::KeyDown { pitch: 60, velocity: 0.5 });
+        bus.emit(&AppEvent::Play { at: 0.0 });
+        let (heard, _) = listen_until(&mut host, |r, _| !r.is_empty());
+        assert_eq!(heard, [Request::Say { text: "play".into() }]);
+        host.stop("old");
+        host.start(&program("new", echo, &[Capability::Keys]), Map::new()).unwrap();
+        bus.emit(&AppEvent::Play { at: 0.0 });
+        bus.emit(&AppEvent::KeyDown { pitch: 60, velocity: 0.5 });
+        let (heard, _) = listen_until(&mut host, |r, _| !r.is_empty());
+        assert_eq!(heard, [Request::Say { text: "key".into() }]);
+    }
+
+    #[test]
+    fn a_program_knows_its_settings_and_its_folder() {
+        let mut host = Host::new(&EventBus::new());
+        let script = r#"read -r hello; case "$hello" in *'"goal":20'*) [ -d "$SUBARASHI_DATA" ] && echo '{"do":"say","text":"yes"}';; esac; cat >/dev/null"#;
+        let settings = Map::from_iter([("goal".to_string(), json!(20))]);
+        host.start(&program("settled", script, &[]), settings).unwrap();
+        let (heard, _) = listen_until(&mut host, |r, _| !r.is_empty());
+        assert_eq!(heard.len(), 1);
+        let _ = std::fs::remove_dir(data_dir("settled"));
     }
 
     #[test]
@@ -432,7 +622,29 @@ mod tests {
         }
         assert!(ask(r#"{"do":"set_look","air_effect":"Snow"}"#, &[Capability::Control]).unwrap_err().contains("look.change"));
         assert!(ask(r#"{"do":"say","text":"hi"}"#, &[]).is_ok());
+        assert!(ask(r#"{"do":"save","key":"a","value":[1]}"#, &[]).is_ok());
+        assert!(ask(r#"{"do":"light_keys","keys":[60]}"#, &[Capability::Panel]).unwrap_err().contains("music.mark"));
+        let Ok(Request::PlayNotes { notes }) = ask(r#"{"do":"play_notes","notes":[{"pitch":60},{"pitch":64,"at":0.5}]}"#, &[Capability::Sound]) else { panic!() };
+        assert_eq!((notes[0].length, notes[1].at), (1.0, 0.5));
+        let panel = r#"{"do":"show_panel","id":3,"title":"Hi","blocks":[{"type":"text","text":"a"},{"type":"buttons","buttons":[{"id":"go","label":"Go"}]}]}"#;
+        assert!(matches!(ask(panel, &[Capability::Panel]), Ok(Request::ShowPanel(p)) if p.blocks.len() == 2 && p.panel == "main"));
         assert!(ask("nonsense", &Capability::ALL).is_err());
+        assert_eq!(ask(r#"{"do":"record"}"#, &[Capability::Control]), Ok(Request::Record { on: true }));
+        assert!(ask(r#"{"do":"get","what":"recordings"}"#, &[Capability::ReadScore]).unwrap_err().contains("library.read"));
+    }
+
+    #[test]
+    fn the_guide_tells_the_truth() {
+        let guide = include_str!("../examples/README.md");
+        let asked: Vec<&str> = guide.lines().filter(|l| l.starts_with(r#"{"do""#)).collect();
+        assert!(asked.len() > 25);
+        for line in asked {
+            let (_, request) = understand(line, &Capability::ALL);
+            assert!(request.is_ok(), "{line}: {request:?}");
+        }
+        for capability in Capability::ALL {
+            assert!(guide.contains(&format!("| `{}` |", capability.key())), "{} isn't explained", capability.key());
+        }
     }
 
     #[test]
@@ -450,17 +662,32 @@ mod tests {
     #[test]
     fn a_program_that_fails_is_reported_with_its_reason() {
         let mut host = Host::new(&EventBus::new());
-        host.start(&program("broken", "echo 'no such luck' >&2; sleep 0.1; exit 1", &[])).unwrap();
+        host.start(&program("broken", "echo 'dance'; echo 'no such luck' >&2; sleep 0.1; exit 1", &[]), Map::new()).unwrap();
         let (_, news) = listen_until(&mut host, |_, n| !n.is_empty());
         assert_eq!(news, ["broken has stopped: no such luck"]);
         assert!(!host.is_running("broken"));
+        // and both of its troubles can still be read
+        let log = host.log("broken");
+        assert!(log.len() == 2 && log.iter().any(|l| l == "no such luck") && log.iter().any(|l| l.starts_with("not understood")), "{log:?}");
+    }
+
+    #[test]
+    fn the_last_thing_a_program_keeps_is_kept() {
+        let mut host = Host::new(&EventBus::new());
+        // on its way out it keeps one thing, and tries something else
+        let script = r#"while read -r line; do case "$line" in *shutdown*) sleep 0.1; echo '{"do":"play"}'; echo '{"do":"save","key":"played","value":7}'; exit;; esac; done"#;
+        host.start(&program("leaving", script, &[]), Map::new()).unwrap();
+        host.stop("leaving");
+        assert_eq!(crate::extension::kept("leaving", "played"), json!(7));
+        assert!(host.listen().0.is_empty());
+        std::fs::remove_dir_all(data_dir("leaving")).unwrap();
     }
 
     #[test]
     fn one_that_will_not_listen_or_leave_holds_nothing_up() {
         let bus = EventBus::new();
         let mut host = Host::new(&bus);
-        host.start(&program("stubborn", "trap '' TERM HUP; exec sleep 60", &[Capability::Events])).unwrap();
+        host.start(&program("stubborn", "trap '' TERM HUP; exec sleep 60", &[Capability::Events]), Map::new()).unwrap();
         let start = Instant::now();
         for i in 0..BACKLOG * 4 {
             bus.emit(&AppEvent::Seek { to: i as f32 });

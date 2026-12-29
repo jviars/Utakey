@@ -46,6 +46,22 @@ pub fn command() -> bool {
     down(KeyCode::LeftSuper) || down(KeyCode::RightSuper) || down(KeyCode::LeftControl)
 }
 
+/// the key a letter or a digit is on
+pub fn of(letter: char) -> Option<KeyCode> {
+    const LETTERS: [KeyCode; 26] = [
+        KeyCode::A, KeyCode::B, KeyCode::C, KeyCode::D, KeyCode::E, KeyCode::F, KeyCode::G, KeyCode::H, KeyCode::I, KeyCode::J, KeyCode::K, KeyCode::L, KeyCode::M,
+        KeyCode::N, KeyCode::O, KeyCode::P, KeyCode::Q, KeyCode::R, KeyCode::S, KeyCode::T, KeyCode::U, KeyCode::V, KeyCode::W, KeyCode::X, KeyCode::Y, KeyCode::Z,
+    ];
+    const DIGITS: [KeyCode; 10] = [
+        KeyCode::Key0, KeyCode::Key1, KeyCode::Key2, KeyCode::Key3, KeyCode::Key4, KeyCode::Key5, KeyCode::Key6, KeyCode::Key7, KeyCode::Key8, KeyCode::Key9,
+    ];
+    match letter {
+        'A'..='Z' => Some(LETTERS[letter as usize - 'A' as usize]),
+        '0'..='9' => Some(DIGITS[letter as usize - '0' as usize]),
+        _ => None,
+    }
+}
+
 /// the text typed since the last frame, without arrows and the like, which
 /// macOS sends as letters from a private range
 pub fn letters() -> String {

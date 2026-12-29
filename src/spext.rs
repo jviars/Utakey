@@ -4,11 +4,12 @@
 //! These come from strangers. Whatever would write outside its own folder,
 //! lead somewhere else, or never stop unpacking is refused as a whole.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use flate2::read::DeflateDecoder;
-use flate2::Crc;
+use flate2::write::DeflateEncoder;
+use flate2::{Compression, Crc};
 
 /// the file itself, and everything in it once unpacked
 const LARGEST: u64 = 512 * 1024 * 1024;
@@ -54,20 +55,8 @@ fn unpack_data(data: &[u8], to: &Path, largest: u64) -> Result<PathBuf, String> 
             continue;
         }
         let raw = data.get(entry.from..entry.from.checked_add(entry.length).ok_or_else(damaged)?).ok_or_else(damaged)?;
-        // what the file says about its own size is not to be believed
-        let mut contents = Vec::new();
-        let read = if entry.packed {
-            DeflateDecoder::new(raw).take(room + 1).read_to_end(&mut contents)
-        } else {
-            raw.take(room + 1).read_to_end(&mut contents)
-        };
-        read.map_err(|_| damaged())?;
-        room = room.checked_sub(contents.len() as u64).ok_or("there is too much in it")?;
-        let mut check = Crc::new();
-        check.update(&contents);
-        if check.sum() != entry.check {
-            return Err(damaged());
-        }
+        let contents = contents(entry, raw, room)?;
+        room -= contents.len() as u64;
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -84,6 +73,33 @@ fn unpack_data(data: &[u8], to: &Path, largest: u64) -> Result<PathBuf, String> 
     folders.next().ok_or_else(|| "there is no extension.toml in it".to_string())
 }
 
+/// what one entry holds, no more than `room`
+fn contents(entry: &Entry, raw: &[u8], room: u64) -> Result<Vec<u8>, String> {
+    let damaged = || "it is damaged or isn't an extension file".to_string();
+    // what the file says about its own size is not to be believed
+    let mut contents = Vec::new();
+    let read = if entry.packed {
+        DeflateDecoder::new(raw).take(room + 1).read_to_end(&mut contents)
+    } else {
+        raw.take(room + 1).read_to_end(&mut contents)
+    };
+    read.map_err(|_| damaged())?;
+    if contents.len() as u64 > room {
+        return Err("there is too much in it".into());
+    }
+    let mut check = Crc::new();
+    check.update(&contents);
+    if check.sum() == entry.check { Ok(contents) } else { Err(damaged()) }
+}
+
+/// the first file with a name like that in a zip file, if there is one
+pub fn one_file(data: &[u8], largest: u64, wanted: impl Fn(&str) -> bool) -> Result<Option<Vec<u8>>, String> {
+    let entries = entries(data).ok_or("it is damaged")??;
+    let Some(entry) = entries.iter().find(|e| wanted(&e.name)) else { return Ok(None) };
+    let end = entry.from.checked_add(entry.length).ok_or("it is damaged")?;
+    contents(entry, data.get(entry.from..end).ok_or("it is damaged")?, largest).map(Some)
+}
+
 /// where a file belongs, `None` if it is of no use to us
 fn place(name: &str) -> Result<Option<PathBuf>, String> {
     let path = Path::new(name);
@@ -97,6 +113,98 @@ fn place(name: &str) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     }
     Ok(Some(path.to_path_buf()))
+}
+
+/// Pack the extension in `folder` into one file, for passing on. What is
+/// hidden, links, and what python leaves behind stay at home.
+pub fn pack(folder: &Path, to: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect(folder, "", &mut files).map_err(|e| e.to_string())?;
+    if files.len() > MOST_ENTRIES {
+        return Err("there are too many files in it".into());
+    }
+    let mut whole = 0;
+    let mut read = Vec::with_capacity(files.len());
+    for (name, file) in files {
+        whole += std::fs::metadata(&file).map_or(0, |m| m.len());
+        if whole > LARGEST {
+            return Err("there is too much in it".into());
+        }
+        let contents = std::fs::read(&file).map_err(|e| format!("“{name}” couldn't be read: {e}"))?;
+        // on unix, files say whether they are programs
+        let mode = if is_program(&file) { 0o100755 } else { 0o100644 };
+        read.push((name, contents, mode));
+    }
+    zip(&read).and_then(|data| std::fs::write(to, data)).map_err(|e| e.to_string())
+}
+
+/// a zip file of these names, contents and unix permissions
+fn zip<N: AsRef<str>, C: AsRef<[u8]>>(files: &[(N, C, u32)]) -> std::io::Result<Vec<u8>> {
+    let (mut out, mut list) = (Vec::new(), Vec::new());
+    for (name, contents, mode) in files {
+        let (name, contents) = (name.as_ref(), contents.as_ref());
+        let mut check = Crc::new();
+        check.update(contents);
+        let mut packer = DeflateEncoder::new(Vec::new(), Compression::best());
+        packer.write_all(contents)?;
+        let packed = packer.finish()?;
+        // the same in both places: version 2.0, names in UTF-8, deflated, and
+        // the first day a zip file can name
+        let mut about: Vec<u8> = [20u16, 1 << 11, 8, 0, 0x21].iter().flat_map(|n| n.to_le_bytes()).collect();
+        about.extend([check.sum(), packed.len() as u32, contents.len() as u32].iter().flat_map(|n| n.to_le_bytes()));
+        about.extend([name.len() as u16, 0].iter().flat_map(|n| n.to_le_bytes()));
+        let at = out.len() as u32;
+        out.extend(0x0403_4B50u32.to_le_bytes());
+        out.extend(&about);
+        out.extend(name.as_bytes());
+        out.extend(packed);
+        list.extend(0x0201_4B50u32.to_le_bytes());
+        // made on unix, so that the permissions count
+        list.extend((3u16 << 8 | 20).to_le_bytes());
+        list.extend(&about);
+        list.extend([0u8; 6]);
+        list.extend((mode << 16).to_le_bytes());
+        list.extend(at.to_le_bytes());
+        list.extend(name.as_bytes());
+    }
+    let (count, start, length) = (files.len() as u16, out.len() as u32, list.len() as u32);
+    out.extend(list);
+    out.extend(0x0605_4B50u32.to_le_bytes());
+    out.extend([0, 0, count, count].iter().flat_map(|n| n.to_le_bytes()));
+    out.extend([length, start].iter().flat_map(|n| n.to_le_bytes()));
+    out.extend([0, 0]);
+    Ok(out)
+}
+
+fn collect(folder: &Path, within: &str, files: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(folder)?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kind = entry.file_type()?;
+        if name.starts_with('.') || name == "__pycache__" || name.ends_with(".pyc") || name.ends_with(".spext") || kind.is_symlink() {
+            continue;
+        }
+        let path = format!("{within}{name}");
+        if kind.is_dir() {
+            collect(&entry.path(), &format!("{path}/"), files)?;
+        } else {
+            files.push((path, entry.path()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn is_program(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+/// there it is told by the name, and `install` sees to the rest
+#[cfg(not(unix))]
+fn is_program(_: &Path) -> bool {
+    false
 }
 
 /// The list at the end of the file. `None` if there isn't a sensible one.
@@ -151,49 +259,10 @@ pub fn let_run(_: &Path) {}
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use std::io::Write;
 
     /// a zip file of these names, contents and permissions
     pub fn zip(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
-        let (mut out, mut list) = (Vec::new(), Vec::new());
-        for (name, contents, mode) in files {
-            let mut check = Crc::new();
-            check.update(contents);
-            let mut packer = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-            packer.write_all(contents).unwrap();
-            let packed = packer.finish().unwrap();
-            let at = out.len() as u32;
-            let mut facts = Vec::new();
-            for n in [20u16, 0, 8, 0, 0] {
-                facts.extend(n.to_le_bytes());
-            }
-            for n in [check.sum(), packed.len() as u32, contents.len() as u32] {
-                facts.extend(n.to_le_bytes());
-            }
-            facts.extend((name.len() as u16).to_le_bytes());
-            facts.extend(0u16.to_le_bytes());
-            out.extend(0x0403_4B50u32.to_le_bytes());
-            out.extend(&facts);
-            out.extend(name.as_bytes());
-            out.extend(&packed);
-            list.extend(0x0201_4B50u32.to_le_bytes());
-            list.extend((3u16 << 8 | 20).to_le_bytes());
-            list.extend(&facts);
-            list.extend([0u8; 6]);
-            list.extend((mode << 16).to_le_bytes());
-            list.extend(at.to_le_bytes());
-            list.extend(name.as_bytes());
-        }
-        let (from, count) = (out.len() as u32, files.len() as u16);
-        out.extend(&list);
-        out.extend(0x0605_4B50u32.to_le_bytes());
-        out.extend([0u8; 4]);
-        out.extend(count.to_le_bytes());
-        out.extend(count.to_le_bytes());
-        out.extend((list.len() as u32).to_le_bytes());
-        out.extend(from.to_le_bytes());
-        out.extend(0u16.to_le_bytes());
-        out
+        super::zip(files).unwrap()
     }
 
     fn try_it(name: &str, data: &[u8], largest: u64) -> (Result<PathBuf, String>, PathBuf) {
@@ -258,6 +327,27 @@ pub mod tests {
             let _ = unpack_data(&bent, &dir, LARGEST);
         }
         assert!(unpack_data(&zip(&[("readme.txt", b"x", 0o100644)]), &dir.join("none"), LARGEST).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_packed_unpacks() {
+        let dir = std::env::temp_dir().join(format!("subarashi-pack-{}", std::process::id()));
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::create_dir_all(from.join("sounds")).unwrap();
+        std::fs::create_dir_all(from.join("__pycache__")).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        for (name, words) in [("extension.toml", "[extension]"), ("sounds/höher.txt", "la la la"), ("run.sh", "#!/bin/sh"), (".secret", "x"), ("__pycache__/a.pyc", "x"), ("old.spext", "x")] {
+            std::fs::write(from.join(name), words).unwrap();
+        }
+        let_run(&from.join("run.sh"));
+        let file = dir.join("it.spext");
+        pack(&from, &file).unwrap();
+        assert_eq!(unpack(&file, &to).unwrap(), to);
+        assert_eq!(std::fs::read_to_string(to.join("sounds/höher.txt")).unwrap(), "la la la");
+        assert!(!to.join(".secret").exists() && !to.join("__pycache__").exists() && !to.join("old.spext").exists());
+        #[cfg(unix)]
+        assert!(is_program(&to.join("run.sh")) && !is_program(&to.join("extension.toml")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

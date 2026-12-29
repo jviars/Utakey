@@ -5,8 +5,9 @@ One file, two programs:
 
   agents.py         run by the player, as any extension is. It keeps a door
                     open on this computer and passes on what comes through it.
-  agents.py serve   run by the agent. It speaks MCP, the Model Context
-                    Protocol, on its input and output, and knocks at the door.
+  agents.py serve   run by the agent, with where the door is. It speaks MCP,
+                    the Model Context Protocol, on its input and output, and
+                    knocks there.
 
 The door is on the loopback address only, and what comes through must hold the
 key in door.json, which nobody but you can read. Needs Python 3.8 or later.
@@ -27,8 +28,11 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DOOR = HERE / "door.json"
-VERSION = "1.0.0"
+# the player gives every extension a folder to write in; its own may be inside
+# the app, where nothing may be changed
+KEEP = Path(os.environ.get("SUBARASHI_DATA") or HERE)
+DOOR = Path(sys.argv[2]) if len(sys.argv) > 2 else KEEP / "door.json"
+VERSION = "1.1.0"
 PATIENCE = 15
 
 
@@ -93,9 +97,9 @@ class Bridge:
         if to_clipboard(what):
             self.send({"do": "say", "text": words})
         else:
-            file = HERE / "connect.txt"
+            file = KEEP / "connect.txt"
             file.write_text(what + "\n", encoding="utf-8")
-            self.send({"do": "say", "text": f"It couldn't be copied, so it is in {file.name} in the extension's folder"})
+            self.send({"do": "say", "text": f"It couldn't be copied, so it is in {file}"})
 
     def run(self):
         self.open_door()
@@ -116,7 +120,7 @@ class Bridge:
 
 
 def server():
-    return {"command": sys.executable, "args": [str(HERE / "agents.py"), "serve"]}
+    return {"command": sys.executable, "args": [str(HERE / "agents.py"), "serve", str(DOOR)]}
 
 
 def claude_command():
@@ -238,6 +242,7 @@ def list_pieces():
         out.append({
             "piece": p["piece"], "title": p["title"], "composer": p["composer"], "seconds": round(p["duration"]), "bars": p["bars"],
             "reached_seconds": round(p["reached"]), "last_played": day(p["last_played"]), "graded_attempts": len(p["attempts"]),
+            "bars_that_go_wrong": p["trouble_bars"],
         })  # fmt: skip
     return out
 
@@ -259,6 +264,27 @@ def practice_history(piece=None):
     }  # fmt: skip
 
 
+def recordings(piece=None, notes_of=None):
+    piece = find_piece(piece)["piece"] if piece else state()["piece"]
+    score = player("get", what="score", piece=piece)
+    takes = player("get", what="recordings", piece=piece)["recordings"]
+    bar_at = lambda t: max(1, sum(start <= t + 0.05 for start in score["bars"]))  # noqa: E731
+    out = {
+        "title": score["title"],
+        "recordings": [{
+            "number": i, "date": day(take["date"]), "from_bar": bar_at(take["from"]), "to_bar": bar_at(take["to"] - 0.1),
+            "right_notes": take["right"], "of": take["wanted"], "notes_that_are_not_in_the_piece": take["extras"],
+            "late_ms_on_average": round(take["late_ms"]), "half_steps_up": take["transpose"],
+        } for i, take in enumerate(takes, 1)],
+    }  # fmt: skip
+    if notes_of is not None:
+        if not 1 <= notes_of <= len(takes):
+            raise Trouble(f"There are {len(takes)} recordings of “{score['title']}”")
+        out["notes"] = [f"bar {bar_at(n['at'])}, {n['at']:.2f} s: {note_name(n['pitch'])} for {n['length']:.2f} s" for n in takes[notes_of - 1]["notes"][:MOST_NOTES]]
+    return out
+
+
+MOST_NOTES = 600
 MOST_BARS = 24
 
 
@@ -270,10 +296,12 @@ def read_score(piece=None, from_bar=1, to_bar=None, hand="both"):
         raise Trouble("to_bar comes before from_bar")
     cut = last - from_bar >= MOST_BARS
     last = min(last, from_bar + MOST_BARS - 1)
-    beats, unit = score["time_signature"]
-    lines = [f"{score['title']}: {len(score['bars'])} bars in {beats}/{unit}, key signature {key_words(score['key_signature'])}. Beats count from 1."]
+    metres = score["time_signatures"]
+    said = ", ".join(f"{m['beats']}/{m['unit']}" + (f" from bar {m['bar']}" if m["bar"] > 1 else "") for m in metres)
+    lines = [f"{score['title']}: {len(score['bars'])} bars in {said}, key signature {key_words(score['key_signature'])}. Beats count from 1."]
     for bar in range(from_bar, last + 1):
         start, end = bar_start(score, bar), bar_end(score, bar)
+        beats = [m["beats"] for m in metres if m["bar"] <= bar][-1]
         a_beat = max(end - start, 0.001) / beats
         lines.append(f"\nBar {bar} (at {start:.1f} s)")
         for side, words in (("R", "right"), ("L", "left")):
@@ -281,7 +309,7 @@ def read_score(piece=None, from_bar=1, to_bar=None, hand="both"):
                 continue
             notes = [n for n in score["notes"] if n["hand"] == side and start - 0.01 <= n["at"] < end - 0.01]
             notes.sort(key=lambda n: (round(n["at"], 2), n["pitch"]))
-            told = ", ".join(f"{note_name(n['pitch'])} on {tidy((n['at'] - start) / a_beat + 1)} for {tidy(n['length'] / a_beat)}" for n in notes)
+            told = ", ".join(f"{note_name(n['pitch'])} on {tidy((n['at'] - start) / a_beat + 1)} for {tidy(n['length'] / a_beat)}" + (f" with finger {n['finger']}" if n["finger"] else "") for n in notes)
             lines.append(f"  {words}: {told or 'rest'}")
     if cut:
         lines.append(f"\nAt most {MOST_BARS} bars at a time. Read on from bar {last + 1}.")
@@ -384,6 +412,24 @@ def write_piece(title, notes, composer="", beats_per_minute=90, time_signature="
         return player("add_piece", path=str(file), title=title, composer=composer or "Written by an AI agent")
 
 
+def transpose(half_steps):
+    player("transpose", by=half_steps)
+    return state()
+
+
+def write_on_music(notes):
+    score = score_of()
+    for note in notes:
+        bar_start(score, note["bar"])
+    player("set_marks", marks=notes)
+    return "Written" if notes else "Wiped"
+
+
+def light_keys(keys, seconds=10):
+    player("light_keys", keys=[pitch_of(key) for key in keys], seconds=seconds)
+    return "Lit"
+
+
 def show_message(text):
     player("say", text=text)
     return "Shown"
@@ -480,6 +526,13 @@ TOOLS = {
     "get_state": (state, "What the player shows now: the piece, the position in seconds and bars, whether it is playing, and how practice is set up.", {}, [], READS),
     "list_pieces": (list_pieces, "The pieces in the library, with how far the person has got in each.", {}, [], READS),
     "practice_history": (practice_history, "Minutes practised each day, and the grade and accuracy of every graded attempt. For one piece, or all of them.", {"piece": PIECE}, [], READS),
+    "recordings": (
+        recordings,
+        "What the person recorded of a piece, the latest first: which bars, how many notes were right, how late they came. With notes_of, also every note of one of them.",
+        {"piece": PIECE, "notes_of": kind("integer", "The number of a recording in the list, to read what was played in it", minimum=1)},
+        [],
+        READS,
+    ),
     "read_score": (
         read_score,
         f"The notes of a piece, bar by bar and hand by hand. The open piece if none is named. Up to {MOST_BARS} bars at a time, 8 if to_bar is left out.",
@@ -507,6 +560,26 @@ TOOLS = {
         [],
         CHANGES,
     ),
+    "transpose": (transpose, "Play the open piece higher or lower than written.", {"half_steps": kind("integer", "Up from what is written, below 0 for down; 0 is as written", minimum=-12, maximum=12)}, ["half_steps"], CHANGES),
+    "write_on_music": (
+        write_on_music,
+        "Write short remarks beside the falling notes of the open piece, each at a bar: “lighter here”, “thumb under”. They replace the ones from before; an empty list wipes them.",
+        {"notes": {"type": "array", "minItems": 0, "maxItems": 200, "items": {
+            "type": "object",
+            "properties": {"bar": BAR, "text": kind("string", "A word or two", maxLength=24)},
+            "required": ["bar", "text"],
+            "additionalProperties": False,
+        }}},
+        ["notes"],
+        CHANGES,
+    ),
+    "light_keys": (
+        light_keys,
+        "Light up keys on the keyboard, to show a chord or a hand position. An empty list puts them out.",
+        {"keys": {"type": "array", "items": {"type": ["string", "integer"], "description": "Like C4, F#3 or Bb5"}, "minItems": 0, "maxItems": 20}, "seconds": kind("number", "For how long; 10 if left out", minimum=0, maximum=600)},
+        ["keys"],
+        CHANGES,
+    ),
     "get_look": (get_look, "How the player looks, with the names of the wallpapers and hand colours there are.", {}, [], READS),
     "set_look": (
         set_look,
@@ -522,13 +595,16 @@ TOOLS = {
             "note_effect": one_of("What happens where a note lands", "None", "Ripples", "Petals", "Dust"),
             "air_effect": one_of("What drifts through the air", "None", "Mist", "Rain", "Snow"),
             "sheet_music": kind("boolean", "Show the sheet music"),
+            "note_speed": kind("number", "How fast the notes fall, 1 is normal. The music keeps its own speed", minimum=0.5, maximum=2),
+            "bar_lines": kind("boolean", "Faint lines behind the falling notes where bars begin"),
+            "show_loudness": kind("boolean", "Paler notes where the music is quiet"),
             "note_labels": one_of("Written on the falling notes", *LABELS, "FingerHints"),
             "key_labels": one_of("Written on the keys", *LABELS, "Octaves"),
         },
         [],
         CHANGES,
     ),
-    "add_piece": (add_piece, "Add a MIDI file on this computer to the library. Returns its id.", {"path": kind("string", "The whole path of the file"), "title": kind("string", "Its title"), "composer": kind("string", "Its composer")}, ["path"], CHANGES),
+    "add_piece": (add_piece, "Add a MIDI or MusicXML file on this computer to the library. Returns its id.", {"path": kind("string", "The whole path of the file"), "title": kind("string", "Its title"), "composer": kind("string", "Its composer")}, ["path"], CHANGES),
     "write_piece": (
         write_piece,
         "Write a new piece note by note and add it to the library: an exercise, a warm-up, a simpler version of a hard passage. Returns its id, for open_piece.",
@@ -549,7 +625,7 @@ TOOLS = {
 ADVICE = (
     "Subarashi Player is a piano practice app on this computer: notes fall onto a keyboard, with sheet music above. "
     "Start with get_state or list_pieces. To set up practice of a hard spot: open_piece, loop_bars, then set_practice with a lower speed. "
-    "practice_history shows what went badly; write_piece makes an exercise for it. The person sees and hears everything you do in the player."
+    "practice_history, recordings and the bars_that_go_wrong in list_pieces show what went badly; write_piece makes an exercise for it, and write_on_music leaves a remark where it belongs. The person sees and hears everything you do in the player."
 )
 
 
@@ -681,7 +757,7 @@ class Server:
 if __name__ == "__main__":
     for stream in (sys.stdin, sys.stdout):
         stream.reconfigure(encoding="utf-8")
-    if sys.argv[1:] == ["serve"]:
+    if sys.argv[1:2] == ["serve"]:
         Server().run()
     else:
         Bridge().run()

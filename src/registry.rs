@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use macroquad::prelude::Color;
 
+use crate::library::id_of;
 use crate::render::gfx::rgb;
 use crate::render::palette::{on_white, Palette};
 
@@ -87,6 +88,57 @@ pub struct ColorPairDef {
     pub origin: String,
 }
 
+/// what the piano sounds like
+#[derive(Clone)]
+pub enum SoundSource {
+    /// the SoundFont that comes with the app
+    Bundled,
+    /// one from an extension, or of your own
+    File(PathBuf),
+}
+
+#[derive(Clone)]
+pub struct SoundDef {
+    pub id: String,
+    pub name: String,
+    pub source: SoundSource,
+    pub origin: String,
+}
+
+#[derive(Clone)]
+pub enum PieceSource {
+    Bundled(&'static [u8]),
+    File(PathBuf),
+}
+
+/// a piece you could add to your own
+#[derive(Clone)]
+pub struct PieceOffer {
+    /// the id it has in the library once it is there
+    pub id: String,
+    pub title: String,
+    pub composer: String,
+    pub source: PieceSource,
+    pub origin: String,
+}
+
+impl PieceOffer {
+    pub fn new(title: &str, composer: &str, source: PieceSource, origin: &str) -> Result<Self, String> {
+        let mut offer = PieceOffer { id: String::new(), title: title.into(), composer: composer.into(), source, origin: origin.into() };
+        offer.id = id_of(&offer.read()?);
+        Ok(offer)
+    }
+
+    pub fn read(&self) -> Result<Vec<u8>, String> {
+        match &self.source {
+            PieceSource::Bundled(bytes) => Ok(bytes.to_vec()),
+            PieceSource::File(path) => std::fs::read(path).map_err(|_| format!("the file of “{}” couldn't be read", self.title)),
+        }
+    }
+}
+
+/// the sound everything falls back to
+pub const OWN_SOUND: &str = "builtin.piano";
 /// the wallpaper and colours everything falls back to
 pub const PAPER: &str = "builtin.paper";
 pub const MATCH_WALLPAPER: &str = "builtin.match";
@@ -96,6 +148,8 @@ pub const YOUR_PICTURE: &str = "user.picture";
 pub struct Registry {
     pub wallpapers: Vec<WallpaperDef>,
     pub color_pairs: Vec<ColorPairDef>,
+    pub sounds: Vec<SoundDef>,
+    pub pieces: Vec<PieceOffer>,
 }
 
 pub fn hex_color(s: &str) -> Option<Color> {
@@ -108,7 +162,8 @@ pub fn hex_color(s: &str) -> Option<Color> {
 
 impl Registry {
     pub fn with_builtins() -> Self {
-        let mut r = Registry { wallpapers: Vec::new(), color_pairs: Vec::new() };
+        let sound = SoundDef { id: OWN_SOUND.into(), name: "Built-in piano".into(), source: SoundSource::Bundled, origin: "builtin".into() };
+        let mut r = Registry { wallpapers: Vec::new(), color_pairs: Vec::new(), sounds: vec![sound], pieces: Vec::new() };
 
         macro_rules! painting {
             ($file:literal) => {
@@ -128,6 +183,23 @@ impl Registry {
         ];
         for (slug, name, source, palette, dark) in wallpapers {
             r.wallpapers.push(WallpaperDef { id: format!("builtin.{slug}"), name: name.into(), source, origin: "builtin".into(), palette, dark });
+        }
+
+        // easy arrangements of tunes that belong to everyone; `make.py` beside
+        // them writes them
+        macro_rules! starter {
+            ($file:literal) => {
+                include_bytes!(concat!("../assets/starters/", $file, ".musicxml"))
+            };
+        }
+        let starters: [(&str, &str, &'static [u8]); 4] = [
+            ("Twinkle, Twinkle, Little Star", "French folk song, easy", starter!("twinkle")),
+            ("Ode to Joy", "Ludwig van Beethoven, easy", starter!("ode-to-joy")),
+            ("Minuet in G", "Christian Petzold, first part", starter!("minuet")),
+            ("Für Elise", "Ludwig van Beethoven, the beginning", starter!("fur-elise")),
+        ];
+        for (title, composer, bytes) in starters {
+            r.pieces.extend(PieceOffer::new(title, composer, PieceSource::Bundled(bytes), "builtin"));
         }
 
         let pair = |left, right| HandColours::Pair(ColorPair { left: rgb(left), right: rgb(right) });
@@ -174,14 +246,50 @@ impl Registry {
         self.wallpapers.push(def);
     }
 
-    /// drop everything an extension brought
-    pub fn remove_origin(&mut self, origin: &str) {
-        self.wallpapers.retain(|w| w.origin != origin);
-        self.color_pairs.retain(|c| c.origin != origin);
+    pub fn sound(&self, id: &str) -> Option<&SoundDef> {
+        self.sounds.iter().find(|s| s.id == id)
+    }
+
+    pub fn add_sound(&mut self, def: SoundDef) {
+        self.sounds.retain(|s| s.id != def.id);
+        self.sounds.push(def);
+    }
+
+    /// drop everything the extensions brought
+    pub fn only_ours(&mut self) {
+        let ours = |origin: &str| origin == "builtin" || origin == "user";
+        self.wallpapers.retain(|w| ours(&w.origin));
+        self.color_pairs.retain(|c| ours(&c.origin));
+        self.sounds.retain(|s| ours(&s.origin));
+        self.pieces.retain(|p| ours(&p.origin));
     }
 
     pub fn add_color_pair(&mut self, def: ColorPairDef) {
         self.color_pairs.retain(|c| c.id != def.id);
         self.color_pairs.push(def);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starters_are_whole_pieces_for_two_hands() {
+        use crate::midi::Hand;
+        let offers = Registry::with_builtins().pieces;
+        let expected = [("Twinkle, Twinkle, Little Star", 12), ("Ode to Joy", 16), ("Minuet in G", 16), ("Für Elise", 17)];
+        assert_eq!(offers.len(), expected.len());
+        for (offer, (title, bars)) in offers.iter().zip(expected) {
+            assert_eq!(offer.title, title);
+            let score = crate::musicxml::read_musicxml(&offer.read().unwrap()).unwrap();
+            assert_eq!(crate::render::sheet_model::engrave(&score).bars, bars, "{title}");
+            assert!([Hand::L, Hand::R].iter().all(|h| score.notes.iter().any(|n| n.hand == *h)), "{title}");
+            // hands that lie still: no one stretches further than an octave
+            for n in &score.notes {
+                let together = score.notes.iter().filter(|o| o.tick_on == n.tick_on && o.hand == n.hand);
+                assert!(together.clone().all(|o| o.p.abs_diff(n.p) <= 12), "{title}");
+            }
+        }
     }
 }

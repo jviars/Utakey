@@ -3,19 +3,24 @@
 //! An extension is a folder holding an `extension.toml`, usually passed on as
 //! one `.spext` file (see `spext.rs`). Two kinds:
 //!
-//!   * **theme-pack**: only data, wallpapers and colour pairs.
+//!   * **pack**: only data. Wallpapers, colour pairs, piano sounds and pieces.
+//!     (`theme-pack` is its older name.)
 //!   * **integration**: a program of its own that follows the player and can
 //!     steer it. It runs only once you have turned it on; `host.rs` runs it.
+//!     It can bring all that a pack can as well.
 //!
-//! They live in the config directory, and `examples/README.md` says how to
-//! write one. A folder `extensions` beside the executable is read as well,
-//! which helps while developing.
+//! There are three places they come from: the config directory, where the ones
+//! you add are kept; the app itself, which brings a few; and any folder you
+//! are writing one in. `examples/README.md` says how to write one.
 
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
-use crate::registry::{hex_color, ColorPair, ColorPairDef, HandColours, Registry, WallpaperDef};
+use crate::fields::Field;
+use crate::store;
+use crate::registry::{hex_color, ColorPair, ColorPairDef, HandColours, PieceOffer, PieceSource, Registry, SoundDef, SoundSource, WallpaperDef};
 use crate::render::palette::Palette;
 use crate::spext::{is_spext, let_run, unpack};
 
@@ -26,9 +31,15 @@ struct Manifest {
     wallpapers: Vec<WallpaperEntry>,
     #[serde(default)]
     color_pairs: Vec<ColorPairEntry>,
+    #[serde(default)]
+    sounds: Vec<SoundEntry>,
+    #[serde(default)]
+    pieces: Vec<PieceFile>,
     integration: Option<IntegrationInfo>,
     #[serde(default)]
     actions: Vec<Action>,
+    #[serde(default)]
+    settings: Vec<Field>,
 }
 
 #[derive(Deserialize)]
@@ -37,8 +48,16 @@ struct ExtensionInfo {
     name: String,
     #[serde(default)]
     version: String,
-    /// "theme-pack" or "integration"
+    /// "pack" or "integration"
     kind: String,
+    /// what it is for, in a sentence
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    author: String,
+    /// a small square picture
+    #[serde(default)]
+    icon: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -60,6 +79,21 @@ struct ColorPairEntry {
     right: String,
 }
 
+/// a SoundFont to play everything with
+#[derive(Deserialize)]
+struct SoundEntry {
+    name: String,
+    file: String,
+}
+
+#[derive(Deserialize)]
+struct PieceFile {
+    title: String,
+    #[serde(default)]
+    composer: String,
+    file: String,
+}
+
 #[derive(Deserialize)]
 struct IntegrationInfo {
     engine: String,
@@ -75,9 +109,13 @@ pub struct Action {
     pub id: String,
     /// on the button that opens it
     pub label: String,
-    /// "piece" if it is something done with a piece
+    /// "piece" if it is something done with a piece, "player" if it belongs in
+    /// the menu of the player
     #[serde(default)]
     pub about: String,
+    /// a letter that does it, together with Shift and Command, or Control
+    #[serde(default)]
+    pub shortcut: String,
     /// a sentence on the card
     #[serde(default)]
     pub hint: String,
@@ -85,21 +123,21 @@ pub struct Action {
     #[serde(default)]
     pub button: String,
     #[serde(default)]
-    pub choices: Vec<Choice>,
+    pub choices: Vec<Field>,
 }
 
 impl Action {
     pub fn is_for_a_piece(&self) -> bool {
         self.about == "piece"
     }
-}
 
-#[derive(Deserialize, Clone, PartialEq, Debug)]
-pub struct Choice {
-    pub id: String,
-    pub label: String,
-    /// the first is what it starts out as
-    pub options: Vec<String>,
+    pub fn is_for_the_player(&self) -> bool {
+        self.about == "player"
+    }
+
+    pub fn shortcut(&self) -> Option<char> {
+        self.shortcut.chars().next().map(|c| c.to_ascii_uppercase())
+    }
 }
 
 /// something an integration may ask for
@@ -113,10 +151,14 @@ pub enum Capability {
     AddPieces,
     Look,
     Film,
+    Keys,
+    Panel,
+    Mark,
+    Sound,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 8] = [
+    pub const ALL: [Capability; 12] = [
         Capability::Events,
         Capability::Notes,
         Capability::Control,
@@ -125,6 +167,10 @@ impl Capability {
         Capability::AddPieces,
         Capability::Look,
         Capability::Film,
+        Capability::Keys,
+        Capability::Panel,
+        Capability::Mark,
+        Capability::Sound,
     ];
 
     /// its name in the manifest
@@ -138,6 +184,10 @@ impl Capability {
             Capability::AddPieces => "library.add",
             Capability::Look => "look.change",
             Capability::Film => "video.frames",
+            Capability::Keys => "events.keys",
+            Capability::Panel => "panel.show",
+            Capability::Mark => "music.mark",
+            Capability::Sound => "sound.play",
         }
     }
 
@@ -152,6 +202,10 @@ impl Capability {
             Capability::AddPieces => "Add pieces to your library",
             Capability::Look => "Change the wallpaper and the rest of the look",
             Capability::Film => "Film your pieces, picture and sound",
+            Capability::Keys => "Hear which keys you play",
+            Capability::Panel => "Show a panel of its own in the window",
+            Capability::Mark => "Write on the music and light up keys",
+            Capability::Sound => "Play notes of its own",
         }
     }
 }
@@ -161,25 +215,80 @@ impl Capability {
 pub struct Program {
     pub entry: PathBuf,
     pub capabilities: Vec<Capability>,
+    /// it says that it uses the internet
+    pub online: bool,
 }
 
-#[derive(Clone)]
+/// where an extension was found
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Source {
+    /// you added it, and the app keeps it
+    #[default]
+    Added,
+    /// it came with the app
+    Shipped,
+    /// a folder somebody is writing it in, used where it lies
+    Folder,
+}
+
+#[derive(Clone, Default)]
 pub struct Extension {
     pub id: String,
     pub name: String,
     pub version: String,
+    pub description: String,
+    pub author: String,
+    pub icon: Option<PathBuf>,
     pub folder: PathBuf,
+    pub source: Source,
     /// what it brings, in a few words
     pub brings: String,
     pub program: Option<Program>,
     pub actions: Vec<Action>,
+    /// what can be set about it
+    pub settings: Vec<Field>,
     /// whatever in it couldn't be used, and why
     pub problems: Vec<String>,
 }
 
+/// where what is set is kept: under `action` among the choices of one, and
+/// under nothing for a setting
+pub fn kept_as(extension: &str, action: &str, field: &str) -> String {
+    format!("{extension}/{action}/{field}")
+}
+
+impl Extension {
+    /// everything that can be set about it, as it is set now
+    pub fn set_to(&self, kept: &std::collections::BTreeMap<String, Value>) -> Map<String, Value> {
+        self.settings.iter().map(|f| (f.id.clone(), f.value(kept.get(&kept_as(&self.id, "", &f.id))))).collect()
+    }
+
+    /// when anything in its folder last changed
+    pub fn changed(&self) -> Option<std::time::SystemTime> {
+        fn newest(dir: &Path, deep: u8, seen: &mut usize) -> Option<std::time::SystemTime> {
+            let mut last = None;
+            for entry in std::fs::read_dir(dir).ok()?.flatten() {
+                *seen += 1;
+                let name = entry.file_name();
+                // what python leaves behind is not a change of anyone's
+                if *seen > 500 || name.to_string_lossy().starts_with('.') || name == "__pycache__" {
+                    continue;
+                }
+                let Ok(about) = entry.metadata() else { continue };
+                last = last.max(if about.is_dir() && deep > 0 { newest(&entry.path(), deep - 1, seen) } else { about.modified().ok() });
+            }
+            last
+        }
+        newest(&self.folder, 3, &mut 0)
+    }
+}
+
 /// The user's config directory for the app, created if missing.
 pub fn config_dir() -> PathBuf {
-    let base = if cfg!(target_os = "macos") {
+    // no test ever touches what is really yours
+    let base = if cfg!(test) {
+        std::env::temp_dir().join(format!("subarashi-tests-{}", std::process::id()))
+    } else if cfg!(target_os = "macos") {
         std::env::var("HOME").map(|h| Path::new(&h).join("Library/Application Support")).unwrap_or_else(|_| PathBuf::from("."))
     } else if cfg!(target_os = "windows") {
         std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."))
@@ -200,32 +309,123 @@ pub fn extensions_dir() -> PathBuf {
     dir
 }
 
-fn places() -> Vec<PathBuf> {
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("extensions")));
-    std::iter::once(extensions_dir()).chain(beside).collect()
+/// An extension keeps what it likes in a folder of its own, which stays when
+/// the extension is updated. Created if missing.
+pub fn data_dir(id: &str) -> PathBuf {
+    let dir = config_dir().join("extension-data").join(id);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
-/// Read every extension there is and register what the theme packs bring.
-pub fn load_extensions(registry: &mut Registry) -> Vec<Extension> {
-    let mut out: Vec<Extension> = Vec::new();
-    for place in places() {
-        let mut folders: Vec<PathBuf> = std::fs::read_dir(&place).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        folders.sort();
-        for folder in folders {
-            // a leading dot marks one being installed, or the copy it replaced
-            let hidden = folder.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
-            if hidden || !folder.join("extension.toml").is_file() {
-                continue;
-            }
-            let mut extension = load_one(&folder, registry);
-            if out.iter().any(|other| other.id == extension.id) {
-                extension.problems = vec![format!("another extension is already called “{}”", extension.id)];
-                extension.program = None;
-            }
-            out.push(extension);
+/// all that an extension may keep by name
+const MOST_KEPT: usize = 1 << 20;
+
+fn kept_in(id: &str) -> PathBuf {
+    data_dir(id).join("saved.json")
+}
+
+/// keep something for an extension under a name; `null` forgets it
+pub fn keep(id: &str, key: &str, value: Value) -> Result<(), String> {
+    let mut all: Map<String, Value> = store::load(&kept_in(id));
+    if value.is_null() {
+        all.remove(key);
+    } else {
+        all.insert(key.to_string(), value);
+    }
+    if serde_json::to_string(&all).map_or(0, |text| text.len()) > MOST_KEPT {
+        return Err("an extension may keep up to a megabyte this way. It has a folder of its own for more".into());
+    }
+    store::save(&kept_in(id), &all);
+    Ok(())
+}
+
+pub fn kept(id: &str, key: &str) -> Value {
+    store::load::<Map<String, Value>>(&kept_in(id)).remove(key).unwrap_or(Value::Null)
+}
+
+/// what a new extension starts out with
+const STARTER: [(&str, &str); 4] = [
+    ("extension.toml", include_str!("../examples/starter/extension.toml")),
+    ("main.py", include_str!("../examples/starter/main.py")),
+    ("subarashi.py", include_str!("../examples/starter/subarashi.py")),
+    ("GUIDE.md", include_str!("../examples/README.md")),
+];
+
+/// Write the beginnings of an extension into a new folder, named after it.
+pub fn make(folder: &Path) -> Result<(), String> {
+    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if std::fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_some()) {
+        return Err(format!("There is already something in “{name}”. Choose a new folder"));
+    }
+    let id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let id = id.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
+    let id = if id.is_empty() { "my-extension".to_string() } else { id };
+    let failed = |e: std::io::Error| format!("“{name}” couldn't be made: {e}");
+    std::fs::create_dir_all(folder).map_err(failed)?;
+    for (file, text) in STARTER {
+        // the name goes between quotes there
+        let text = text.replace("starter-id", &id).replace("Starter Name", &name.replace(['"', '\\'], ""));
+        let path = folder.join(file);
+        std::fs::write(&path, text).map_err(failed)?;
+        #[cfg(unix)]
+        if file == "main.py" {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(failed)?;
         }
     }
+    Ok(())
+}
+
+/// the folders the app itself brings: beside the program, or among the
+/// resources of a Mac app
+fn shipped() -> Vec<PathBuf> {
+    if let Some(told) = std::env::var_os("SUBARASHI_SHIPPED") {
+        return vec![PathBuf::from(told)];
+    }
+    let Some(home) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf())) else { return Vec::new() };
+    let resources = home.parent().map(|contents| contents.join("Resources/extensions"));
+    resources.into_iter().chain([home.join("extensions")]).collect()
+}
+
+/// Read every extension there is and register what they bring. `folders` are
+/// the ones being written, which come before a copy of the same.
+pub fn load_extensions(registry: &mut Registry, folders: &[PathBuf]) -> Vec<Extension> {
+    let inside = |place: &Path| {
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(place).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        folders.sort();
+        // a leading dot marks one being installed, or the copy it replaced
+        folders.retain(|f| !f.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')));
+        folders
+    };
+    let mut found: Vec<(Source, PathBuf)> = folders.iter().map(|f| (Source::Folder, f.clone())).collect();
+    found.extend(inside(&extensions_dir()).into_iter().map(|f| (Source::Added, f)));
+    found.extend(shipped().iter().flat_map(|place| inside(place)).map(|f| (Source::Shipped, f)));
+
+    let mut out: Vec<Extension> = Vec::new();
+    for (source, folder) in found {
+        if !folder.join("extension.toml").is_file() {
+            continue;
+        }
+        // yours stands in for the one that came with the app, and the one
+        // being written for both
+        let known = read_manifest(&folder).ok().and_then(|m| out.iter().position(|e| e.id == m.extension.id));
+        if known.is_some_and(|i| out[i].source != source) {
+            continue;
+        }
+        let mut extension = if known.is_some() { load_one(&folder, &mut Registry::with_builtins()) } else { load_one(&folder, registry) };
+        if known.is_some() {
+            extension.problems = vec![format!("another extension is already called “{}”", extension.id)];
+            extension.program = None;
+        }
+        extension.source = source;
+        out.push(extension);
+    }
     out
+}
+
+/// is there an extension in this folder, and what is it called?
+pub fn id_in(folder: &Path) -> Result<String, String> {
+    read_manifest(folder).map(|m| m.extension.id)
 }
 
 fn read_manifest(folder: &Path) -> Result<Manifest, String> {
@@ -257,13 +457,8 @@ fn own_file(folder: &Path, name: &str) -> Result<PathBuf, String> {
 fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
     let mut out = Extension {
         id: folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        name: String::new(),
-        version: String::new(),
         folder: folder.to_path_buf(),
-        brings: String::new(),
-        program: None,
-        actions: Vec::new(),
-        problems: Vec::new(),
+        ..Default::default()
     };
     out.name = out.id.clone();
     let manifest = match read_manifest(folder) {
@@ -275,35 +470,67 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
     };
     let info = manifest.extension;
     (out.id, out.name, out.version) = (info.id, info.name, info.version);
+    let tidy = |text: String, most: usize| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect::<String>();
+    (out.description, out.author) = (tidy(info.description, 240), tidy(info.author, 60));
+    if let Some(icon) = info.icon {
+        match own_file(folder, &icon) {
+            Ok(file) => out.icon = Some(file),
+            Err(why) => out.problems.push(why),
+        }
+    }
+
+    // ---- what it brings ----
+    let (mut wallpapers, mut pairs, mut sounds, mut pieces) = (0, 0, 0, 0);
+    for w in manifest.wallpapers {
+        match read_wallpaper(folder, &out.id, &w) {
+            Ok(def) => {
+                registry.add_wallpaper(def);
+                wallpapers += 1;
+            }
+            Err(why) => out.problems.push(why),
+        }
+    }
+    for c in manifest.color_pairs {
+        match (hex_color(&c.left), hex_color(&c.right)) {
+            (Some(left), Some(right)) => {
+                registry.add_color_pair(ColorPairDef {
+                    id: content_id(&out.id, &c.name),
+                    name: c.name,
+                    colours: HandColours::Pair(ColorPair { left, right }),
+                    origin: out.id.clone(),
+                });
+                pairs += 1;
+            }
+            _ => out.problems.push(format!("the colours of “{}” must look like #ff9c7d", c.name)),
+        }
+    }
+    for s in manifest.sounds {
+        match own_file(folder, &s.file) {
+            Ok(file) => {
+                registry.add_sound(SoundDef { id: content_id(&out.id, &s.name), name: s.name, source: SoundSource::File(file), origin: out.id.clone() });
+                sounds += 1;
+            }
+            Err(why) => out.problems.push(why),
+        }
+    }
+    for p in manifest.pieces {
+        match own_file(folder, &p.file).and_then(|file| PieceOffer::new(&p.title, &p.composer, PieceSource::File(file), &out.id)) {
+            Ok(offer) => {
+                registry.pieces.push(offer);
+                pieces += 1;
+            }
+            Err(why) => out.problems.push(why),
+        }
+    }
+    let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+    let brings: Vec<String> = [count(wallpapers, "wallpaper"), count(pairs, "colour pair"), count(sounds, "piano sound"), count(pieces, "piece")].into_iter().flatten().collect();
+    out.brings = brings.join(", ");
+
     match info.kind.as_str() {
-        "theme-pack" => {
-            let (mut wallpapers, mut pairs) = (0, 0);
-            for w in manifest.wallpapers {
-                match read_wallpaper(folder, &out.id, &w) {
-                    Ok(def) => {
-                        registry.add_wallpaper(def);
-                        wallpapers += 1;
-                    }
-                    Err(why) => out.problems.push(why),
-                }
+        "theme-pack" | "pack" => {
+            if brings.is_empty() {
+                out.brings = "Nothing in it yet".into();
             }
-            for c in manifest.color_pairs {
-                match (hex_color(&c.left), hex_color(&c.right)) {
-                    (Some(left), Some(right)) => {
-                        registry.add_color_pair(ColorPairDef {
-                            id: content_id(&out.id, &c.name),
-                            name: c.name,
-                            colours: HandColours::Pair(ColorPair { left, right }),
-                            origin: out.id.clone(),
-                        });
-                        pairs += 1;
-                    }
-                    _ => out.problems.push(format!("the colours of “{}” must look like #ff9c7d", c.name)),
-                }
-            }
-            let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
-            let brings: Vec<String> = [count(wallpapers, "wallpaper"), count(pairs, "colour pair")].into_iter().flatten().collect();
-            out.brings = if brings.is_empty() { "Nothing in it yet".into() } else { brings.join(", ") };
         }
         "integration" => match manifest.integration {
             None => out.problems.push("extension.toml has no [integration] part".into()),
@@ -313,7 +540,7 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
                     Ok(entry) if !can_run(&entry) => out.problems.push(format!("“{}” isn't marked as a program that may run", i.entry)),
                     Ok(entry) => {
                         let capabilities = Capability::ALL.into_iter().filter(|c| i.capabilities.iter().any(|k| k == c.key())).collect();
-                        out.program = Some(Program { entry, capabilities });
+                        out.program = Some(Program { entry, capabilities, online: i.capabilities.iter().any(|k| k == "network") });
                     }
                     Err(why) => out.problems.push(why),
                 }
@@ -323,11 +550,16 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
                         out.problems.push(format!("it asks for “{key}”, which this version doesn't offer"));
                     }
                 }
-                out.brings = "Runs its own program".into();
                 for action in manifest.actions {
                     match wrong_with(&action) {
                         None => out.actions.push(action),
                         Some(why) => out.problems.push(format!("the action “{}” {why}", action.label)),
+                    }
+                }
+                for field in manifest.settings {
+                    match field.wrong() {
+                        None => out.settings.push(field),
+                        Some(why) => out.problems.push(format!("the setting “{}” {why}", if field.label.is_empty() { &field.id } else { &field.label })),
                     }
                 }
             }
@@ -342,12 +574,12 @@ fn wrong_with(action: &Action) -> Option<&'static str> {
     let short = |text: &str| (1..=40).contains(&text.chars().count());
     if action.id.is_empty() || !short(&action.label) || action.button.chars().count() > 24 {
         Some("needs an id and a short label")
-    } else if action.choices.len() > 6 || action.choices.iter().any(|c| c.id.is_empty() || !short(&c.label)) {
-        Some("may have up to six choices, each with an id and a label")
-    } else if action.choices.iter().any(|c| !(2..=4).contains(&c.options.len()) || !c.options.iter().all(|o| short(o))) {
-        Some("needs two to four options to each choice")
+    } else if action.choices.len() > 6 {
+        Some("may have up to six choices")
+    } else if action.shortcut.len() > 1 || action.shortcut.chars().any(|c| !c.is_ascii_alphanumeric()) {
+        Some("needs a shortcut of a single letter or digit")
     } else {
-        None
+        action.choices.iter().find_map(Field::wrong)
     }
 }
 
@@ -418,10 +650,6 @@ pub fn remove(extension: &Extension) -> Result<(), String> {
     remove_from(&extensions_dir(), extension)
 }
 
-/// only what lies in the app's own folder is the app's to delete
-pub fn is_ours(extension: &Extension) -> bool {
-    extension.folder.parent() == Some(extensions_dir().as_path())
-}
 
 fn remove_from(dir: &Path, extension: &Extension) -> Result<(), String> {
     if extension.folder.parent() != Some(dir) {
@@ -522,6 +750,60 @@ mod tests {
         assert_eq!(coach.program.unwrap().capabilities, [Capability::Events, Capability::Control]);
     }
 
+    /// every extension in this repository, as the app would read it
+    #[test]
+    fn everything_that_ships_loads() {
+        let mut count = 0;
+        for place in ["extensions", "examples"] {
+            for folder in std::fs::read_dir(place).unwrap().flatten().map(|e| e.path()).filter(|f| f.join("extension.toml").is_file()) {
+                let mut registry = Registry::with_builtins();
+                let extension = load_one(&folder, &mut registry);
+                assert!(extension.problems.is_empty(), "{}: {:?}", folder.display(), extension.problems);
+                assert!(!extension.description.is_empty(), "{} says what it is for", folder.display());
+                count += 1;
+            }
+        }
+        assert!(count >= 4);
+    }
+
+    #[test]
+    fn an_integration_can_bring_what_a_pack_does_and_be_set_up() {
+        let folder = Folder::new("more");
+        folder.write("run.sh", "#!/bin/sh\n");
+        let_run(&folder.0.join("run.sh"));
+        folder.write("piano.sf2", "sound");
+        folder.write("tune.mid", "notes");
+        folder.write(
+            "extension.toml",
+            "[extension]\nid='x'\nname='X'\nkind='integration'\ndescription='Does   it all'\nauthor='Someone'\n\
+             [integration]\nengine='process'\nentry='run.sh'\ncapabilities=['panel.show','network']\n\
+             [[sounds]]\nname='Upright'\nfile='piano.sf2'\n[[pieces]]\ntitle='Tune'\nfile='tune.mid'\n[[pieces]]\ntitle='Gone'\nfile='gone.mid'\n\
+             [[settings]]\nid='goal'\nlabel='Goal'\nkind='slider'\nmin=5\nmax=60\nstep=5\ndefault=20\n[[settings]]\nid='bad'\nlabel='Bad'\nkind='slider'\nmin=5\nmax=1\n",
+        );
+        let (x, registry) = load(&folder);
+        assert_eq!((x.brings.as_str(), x.description.as_str(), x.author.as_str()), ("1 piano sound, 1 piece", "Does it all", "Someone"));
+        assert!(x.program.as_ref().is_some_and(|p| p.online && p.capabilities == [Capability::Panel]));
+        assert_eq!((registry.sounds.last().unwrap().id.as_str(), registry.pieces.last().unwrap().title.as_str()), ("ext.x.upright", "Tune"));
+        assert_eq!(x.problems.len(), 2, "{:?}", x.problems);
+        // what was set stays, as long as it fits
+        let mut kept = std::collections::BTreeMap::new();
+        assert_eq!(x.set_to(&kept)["goal"], 20);
+        kept.insert(kept_as("x", "", "goal"), 35.into());
+        assert_eq!(x.set_to(&kept)["goal"], 35);
+    }
+
+    #[test]
+    fn a_change_in_the_folder_is_noticed() {
+        let folder = Folder::new("changing");
+        folder.write("extension.toml", "[extension]\nid='x'\nname='X'\nkind='pack'");
+        let (x, _) = load(&folder);
+        let before = x.changed().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        folder.write("__pycache__/x.pyc", "");
+        folder.write("art/new.txt", "hello");
+        assert!(x.changed().unwrap() > before);
+    }
+
     #[test]
     fn what_is_wrong_with_a_pack_is_said() {
         let folder = Folder::new("wrong");
@@ -604,7 +886,7 @@ mod tests {
         assert_eq!(extension.actions.len(), 1);
         assert!(extension.actions[0].is_for_a_piece());
         assert_eq!(extension.actions[0].choices[0].options, ["Small", "Large"]);
-        assert!(extension.problems.iter().any(|p| p.contains("two to four")), "{:?}", extension.problems);
+        assert!(extension.problems.iter().any(|p| p.contains("two to twelve")), "{:?}", extension.problems);
     }
 
     #[test]

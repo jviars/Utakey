@@ -4,7 +4,7 @@ use macroquad::prelude::*;
 
 use crate::labels::{label_for, LabelKind};
 use crate::midi::Hand;
-use crate::render::gfx::{alpha, fade, rgb, Shape};
+use crate::render::gfx::{alpha, fade, rgb, wash, Shape};
 use crate::render::palette::{rich, Palette, INK, LIME, LIME_EDGE, SOFT};
 use crate::render::words::{Fonts, Weight};
 
@@ -102,6 +102,9 @@ pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette
     let color = |l: &KeyLight| l.hand.map(|h| palette.sounding(h)).unwrap_or(LIME);
     let edge = |c: Color| if c == LIME { LIME_EDGE } else { rich(c, 0.42, 1.0) };
 
+    // paper white would glare under a dark picture
+    let dark = !palette.is_light();
+    let ivory = if dark { rgb(0xF7F5F0) } else { WHITE };
     draw_rectangle(left, top, wide, kh, between);
 
     let gap = (layout.white_w * 0.02).clamp(0.4, 0.75);
@@ -110,9 +113,9 @@ pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette
         let rect = Rect::new(layout.x[p as usize] + gap, top, layout.white_w - gap * 2.0, kh - 1.0);
         let key = Shape::radii(rect, 0.0, round);
         let lit = light(p);
-        key.fill(WHITE);
+        key.fill(ivory);
         // the front edge catches less light
-        key.cut(top + kh - 5.0 * s, f32::MAX).fill(rgb(0xEDEDEF));
+        key.cut(top + kh - 5.0 * s, f32::MAX).fill(if dark { rgb(0xE6E3DC) } else { rgb(0xEDEDEF) });
         if let Some(l) = lit {
             let c = color(&l);
             key.fill(fade(c, l.on));
@@ -132,6 +135,13 @@ pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette
             let (weight, strength) = if struck { (Weight::Semi, 1.0) } else { (Weight::Regular, SOFT) };
             words.fonts.centred(&name, rect.x + rect.w / 2.0, top + kh - 18.0 * s, size, weight, alpha(INK, strength));
         }
+    }
+
+    if dark {
+        // they go in under the edge of the picture
+        let h = 26.0 * s;
+        let (none, some) = (Color::new(0.0, 0.0, 0.0, 0.0), Color::new(0.0, 0.0, 0.0, 0.24));
+        wash(Rect::new(left, top, wide, h), [some, some, none, none]);
     }
 
     let tall = kh * BLACK_REACH;

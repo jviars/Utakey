@@ -125,6 +125,11 @@ impl PassScore {
         self.hits as f32 / all as f32
     }
 
+    /// was there hardly a mistake in it?
+    pub fn clean(&self) -> bool {
+        self.hits > 0 && self.accuracy() >= CLEAN
+    }
+
     pub fn mean_abs_timing_ms(&self) -> f32 {
         if self.timing_errs.is_empty() {
             return 0.0;
@@ -167,6 +172,17 @@ pub fn timing_window(mode: PracticeMode) -> f32 {
 /// midi files often strum a chord across a few milliseconds
 pub const CHORD_MERGE: f32 = 0.03;
 
+/// what became of one note, or of one key nobody asked for
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    Hit,
+    Miss,
+    Extra,
+}
+
+/// a lap this right counts as clean: with fewer than twenty notes, all of them
+const CLEAN: f32 = 0.95;
+
 pub struct Practice {
     pub mode: PracticeMode,
     pub hands: HandChoice,
@@ -188,6 +204,9 @@ pub struct Practice {
     early: Vec<StampedNote>,
     /// onset index the melody mode is waiting on, if any
     pub waiting_on: Option<usize>,
+    /// what was judged since somebody last asked, and at which moment of the
+    /// piece. A new pass doesn't take it back
+    judged: Vec<(f32, Verdict)>,
 }
 
 impl Default for Practice {
@@ -210,7 +229,34 @@ impl Practice {
             wants_loop_restart: false,
             early: Vec::new(),
             waiting_on: None,
+            judged: Vec::new(),
         }
+    }
+
+    /// how many notes are yours between these two moments
+    pub fn wanted_between(&self, from: f32, to: f32) -> usize {
+        self.onsets.iter().filter(|o| o.t >= from - 0.01 && o.t < to - 0.01).map(|o| o.pitches.len()).sum()
+    }
+
+    /// everything judged since the last time this was called
+    pub fn take_judged(&mut self) -> Vec<(f32, Verdict)> {
+        std::mem::take(&mut self.judged)
+    }
+
+    /// The loop is about to turn at `to`. Whatever it still wanted from you is
+    /// missed now, though there was a moment left to play it in. Gives how the
+    /// lap went, or nothing if there was nothing to judge.
+    pub fn end_lap(&mut self, to: f32) -> Option<PassScore> {
+        if matches!(self.mode, PracticeMode::Rhythm | PracticeMode::Recital) {
+            for o in self.onsets.iter_mut().filter(|o| !o.completed && !o.expired && o.t < to - 0.01) {
+                o.expired = true;
+                for _ in o.pitches.iter().filter(|p| p.hit_at.is_none()) {
+                    self.pass.misses += 1;
+                    self.judged.push((o.t, Verdict::Miss));
+                }
+            }
+        }
+        (self.mode.scored() && self.pass.judged() > 0).then(|| self.pass.clone())
     }
 
     /// rebuild the list of your moments from the score — on opening a piece,
@@ -391,10 +437,12 @@ impl Practice {
                     if let Some(p) = onset.pitches.iter_mut().find(|p| p.pitch == pitch && p.hit_at.is_none()) {
                         p.hit_at = Some(at);
                         self.pass.hits += 1;
+                        self.judged.push((onset.t, Verdict::Hit));
                         return;
                     }
                 }
                 // a key nobody asked for right now
+                self.judged.push((onset.t, Verdict::Extra));
                 self.pass.extras += 1;
                 self.loop_errors += 1;
             }
@@ -424,10 +472,12 @@ impl Practice {
                         if let Some(p) = o.pitches.iter_mut().find(|p| p.pitch == pitch && p.hit_at.is_none()) {
                             p.hit_at = Some(at);
                         }
+                        self.judged.push((o.t, Verdict::Hit));
                         self.pass.hits += 1;
                         self.pass.timing_errs.push(dt);
                     }
                     None => {
+                        self.judged.push((at, Verdict::Extra));
                         self.pass.extras += 1;
                         self.loop_errors += 1;
                     }
@@ -512,6 +562,7 @@ impl Practice {
                 o.expired = true;
                 for p in &o.pitches {
                     if p.hit_at.is_none() {
+                        self.judged.push((o.t, Verdict::Miss));
                         self.pass.misses += 1;
                         self.loop_errors += 1;
                     }
@@ -569,12 +620,15 @@ mod tests {
                     tick_on: 0,
                     tick_off: 0,
                     finger: None,
+                    alter: None,
                 })
                 .collect(),
             division: 480,
             tempo_map: vec![(0, 500_000)],
             key_sig: 0,
             time_sig: (4, 2),
+            bars: vec![],
+            bass: vec![],
             track_names: vec![],
             duration: 10.0,
         }
@@ -619,6 +673,27 @@ mod tests {
         assert_eq!((practice.pass.hits, practice.pass.extras), (1, 0));
         practice.go_round(1.0);
         assert_eq!((practice.pass.hits, practice.pass.extras), (0, 0));
+    }
+
+    #[test]
+    fn a_lap_is_judged_to_its_very_end() {
+        // the E a tenth before the turn is still within reach of a late key,
+        // but the lap is over: it was missed
+        let mut practice = looping(PracticeMode::Rhythm);
+        practice.handle_input(&[press(60, 1.02)]);
+        practice.expire_passed(2.99);
+        assert_eq!(practice.pass.misses, 0);
+        let lap = practice.end_lap(3.0).unwrap();
+        assert_eq!((lap.hits, lap.misses, lap.clean()), (1, 1, false));
+        practice.go_round(1.0);
+        // and what was judged is still there to be read, once
+        assert_eq!(practice.take_judged(), [(1.0, Verdict::Hit), (2.9, Verdict::Miss)]);
+        assert!(practice.take_judged().is_empty());
+
+        practice.handle_input(&[press(60, 1.0), press(64, 2.9)]);
+        assert!(practice.end_lap(3.0).unwrap().clean());
+        // nobody judges where you only watch
+        assert!(looping(PracticeMode::Watch).end_lap(3.0).is_none());
     }
 
     #[test]

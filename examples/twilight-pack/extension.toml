@@ -3,6 +3,8 @@ id = "twilight-pack"
 name = "Twilight Pack"
 version = "1.0.0"
 kind = "theme-pack"
+description = "A lake at dusk, and two pairs of colours that go with it."
+author = "Subarashi Player"
 
 [[wallpapers]]
 name = "Twilight Lake"

@@ -54,8 +54,13 @@ pub struct Engraving {
     pub bars: usize,
     pub key_sig: i8,
     pub time_sig: (u8, u8),
-    /// mean pitch per staff, highest first — the renderer picks clefs from it
+    /// the time signature of each bar, and how much of it one group of beamed
+    /// notes covers
+    pub metres: Vec<((u8, u8), f32)>,
+    /// mean pitch per staff, highest first
     pub staff_mean_pitch: Vec<f32>,
+    /// which staves are written in the bass clef
+    pub bass: Vec<bool>,
 }
 
 /// letter positions: C D E F G A B -> semitones within the octave
@@ -75,6 +80,13 @@ pub fn spell(pitch: u8, key_sig: i8) -> (i32, i32) {
     let alter = (fifths + 1).div_euclid(7);
     let octave = (pitch as i32 - 12 - LETTER_SEMITONES[letter] - alter).div_euclid(12);
     (octave * 7 + letter as i32, alter)
+}
+
+/// the same where the spelling is known, if there is such a letter
+fn spelled(pitch: u8, alter: i32) -> Option<(i32, i32)> {
+    let plain = pitch as i32 - 12 - alter;
+    let letter = LETTER_SEMITONES.iter().position(|s| *s == plain.rem_euclid(12))?;
+    Some((plain.div_euclid(12) * 7 + letter as i32, alter))
 }
 
 /// what the key signature does to each letter, C first: 1 sharp, -1 flat
@@ -154,12 +166,18 @@ fn part_of(n: &Note, by_track: bool) -> usize {
 }
 
 pub fn engrave(score: &Score) -> Engraving {
-    let measure_ticks = score.measure_ticks().max(1);
-    let end = score.notes.iter().map(|n| n.tick_off).max().unwrap_or(0);
-    // a note that ends on a bar line doesn't open another bar
-    let bars = (end.saturating_sub(1) / measure_ticks + 1) as usize;
-    let measure_times = (0..bars as u64 + 2).map(|m| score.tick_seconds(m * measure_ticks)).collect();
+    let laid = score.all_bars();
+    let bars = laid.len() - 2;
+    let measure_times = laid.iter().map(|b| score.tick_seconds(b.tick)).collect();
+    let metres = laid.iter().map(|b| (b.time_sig, beam_span(b.time_sig) * score.full_bar(b.time_sig) as f32 / b.length as f32)).collect();
     let (staff_of, staff_mean_pitch, by_track) = staves(score);
+    // the clef the file asks for, or the one most of the notes fit into
+    let mut bass: Vec<bool> = staff_mean_pitch.iter().map(|mean| *mean < 57.0).collect();
+    for (track, low) in score.bass.iter().filter(|_| by_track) {
+        if let Some(staff) = staff_of.get(track) {
+            bass[*staff] = *low;
+        }
+    }
 
     let mut order: Vec<(usize, &Note)> = score.notes.iter().map(|n| (staff_of[&part_of(n, by_track)], n)).collect();
     order.sort_by_key(|(staff, n)| (n.tick_on, *staff, n.p));
@@ -185,18 +203,18 @@ pub fn engrave(score: &Score) -> Engraving {
     let mut signs_bar = 0;
     let mut notes = Vec::with_capacity(order.len());
     for ((staff, n), length) in order.into_iter().zip(lengths) {
-        let measure = (n.tick_on / measure_ticks) as usize;
+        let measure = laid.partition_point(|b| b.tick <= n.tick_on).max(1) - 1;
         if measure != signs_bar {
             signs.clear();
             signs_bar = measure;
         }
-        let (step, alter) = spell(n.p, score.key_sig);
+        let (step, alter) = n.alter.and_then(|alter| spelled(n.p, alter as i32)).unwrap_or_else(|| spell(n.p, score.key_sig));
         let standing = signs.insert((staff, step), alter).unwrap_or(in_key[step.rem_euclid(7) as usize]);
         let (dur, dotted) = duration_of(length, score.division);
         notes.push(EngNote {
             staff,
             measure,
-            pos: (n.tick_on % measure_ticks) as f32 / measure_ticks as f32,
+            pos: (n.tick_on - laid[measure].tick) as f32 / laid[measure].length as f32,
             pitch: n.p,
             step,
             alter,
@@ -209,7 +227,7 @@ pub fn engrave(score: &Score) -> Engraving {
         });
     }
 
-    Engraving { notes, measure_times, bars, key_sig: score.key_sig, time_sig: score.time_sig, staff_mean_pitch }
+    Engraving { notes, measure_times, bars, key_sig: score.key_sig, time_sig: score.time_sig, metres, staff_mean_pitch, bass }
 }
 
 impl Engraving {
@@ -222,6 +240,16 @@ impl Engraving {
     pub fn place_in_measure(&self, measure: usize, t: f32) -> f32 {
         let (start, end) = (self.measure_times[measure], self.measure_times[measure + 1]);
         ((t - start) / (end - start).max(0.001)).clamp(0.0, 1.0)
+    }
+
+    /// when each bar begins, in seconds, and at the end when the last one is over
+    pub fn bar_times(&self) -> &[f32] {
+        &self.measure_times
+    }
+
+    /// does another time signature begin with this bar?
+    pub fn new_metre(&self, bar: usize) -> bool {
+        bar > 0 && self.metres[bar].0 != self.metres[bar - 1].0
     }
 
     /// the moment `frac` of the way through a bar

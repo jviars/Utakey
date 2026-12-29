@@ -15,6 +15,13 @@ Subarashi Player ships the following assets. Thank you to their authors.
 The full-score MIDI is used; the three violin voices and the cello voice
 each become their own staff in the sheet music view.
 
+## Music — the pieces to start with
+
+`starters/*.musicxml` — made for Subarashi Player; `starters/make.py` writes
+them. The tunes are in the public domain (Beethoven, Petzold and a French folk
+song), and the arrangements were made for this app, so nobody else's edition
+went into them.
+
 ## Sound — TimGM6mb.sf2
 
 `TimGM6mb.sf2` — the TimGM6mb soundfont by Tim Brechbill, based on the

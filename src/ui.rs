@@ -63,13 +63,16 @@ pub struct Ui {
     covers: Vec<(u8, Rect)>,
     clip: Option<Rect>,
     /// the slider being dragged
-    active: Option<&'static str>,
+    active: Option<String>,
     /// the field being typed in
-    focus: Option<&'static str>,
+    focus: Option<String>,
     typed: String,
+    /// the field is to be copied, and emptied as well if this is true
+    copies: Option<bool>,
     erase_in: f32,
     cursor: CursorIcon,
     shown_cursor: CursorIcon,
+    mouse_hidden: bool,
 }
 
 /// where something that lights up is: its layer, its corner and width, and
@@ -120,6 +123,7 @@ pub enum Icon {
     Folder,
     Tiles,
     Sort,
+    Fold,
     Tick,
     Tune,
     Sound,
@@ -136,6 +140,11 @@ pub enum Icon {
     Bin,
     Chart,
     Outward,
+    /// four corners, for the whole screen
+    Whole,
+    /// a window with a bar at its side
+    Side,
+    Record,
 }
 
 impl Ui {
@@ -163,9 +172,11 @@ impl Ui {
             active: None,
             focus: None,
             typed: String::new(),
+            copies: None,
             erase_in: 0.0,
             cursor: CursorIcon::Default,
             shown_cursor: CursorIcon::Default,
+            mouse_hidden: false,
         }
     }
 
@@ -193,9 +204,22 @@ impl Ui {
         // read even when nobody is typing, or letters played on the piano
         // would all pour into the next field
         self.typed = keys::letters();
-        if keys::command() && keys::pressed(KeyCode::V) {
-            self.typed = miniquad::window::clipboard_get().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
-        }
+        self.copies = None;
+    }
+
+    /// put what was copied into the field being typed in
+    pub fn paste(&mut self) {
+        self.typed = miniquad::window::clipboard_get().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+
+    /// copy all there is in that field, and maybe take it out of there
+    pub fn copy(&mut self, cut: bool) {
+        self.copies = Some(cut);
+    }
+
+    /// is the mouse on something that answers to it?
+    pub fn on_something(&self) -> bool {
+        self.cursor != CursorIcon::Default || self.active.is_some()
     }
 
     pub fn end(&mut self) {
@@ -204,6 +228,14 @@ impl Ui {
         if self.cursor != self.shown_cursor {
             miniquad::window::set_mouse_cursor(self.cursor);
             self.shown_cursor = self.cursor;
+        }
+    }
+
+    /// Take the arrow away, or give it back. The system counts how often it
+    /// is asked, so it only is when something changes.
+    pub fn hide_mouse(&mut self, hide: bool) {
+        if std::mem::replace(&mut self.mouse_hidden, hide) != hide {
+            show_mouse(!hide);
         }
     }
 
@@ -502,12 +534,12 @@ impl Ui {
 
     /// Follow the mouse along `rect` from the moment it is pressed there.
     /// Gives how far along it is, 0..1, for as long as it is held
-    pub fn drag(&mut self, id: &'static str, rect: Rect, slack: f32) -> Option<f32> {
+    pub fn drag(&mut self, id: &str, rect: Rect, slack: f32) -> Option<f32> {
         let reach = Rect::new(rect.x - slack, rect.y - slack, rect.w + slack * 2.0, rect.h + slack * 2.0);
         if self.pressed(reach) {
-            self.active = Some(id);
+            self.active = Some(id.to_string());
         }
-        let held = self.active == Some(id);
+        let held = self.active.as_deref() == Some(id);
         if held || self.hovering(reach) {
             self.cursor = CursorIcon::Pointer;
         }
@@ -515,13 +547,13 @@ impl Ui {
     }
 
     /// a line to drag along, `cy` its middle; `value` and the answer are 0..1
-    pub fn slider(&mut self, id: &'static str, x: f32, cy: f32, w: f32, value: f32) -> Option<f32> {
+    pub fn slider(&mut self, id: &str, x: f32, cy: f32, w: f32, value: f32) -> Option<f32> {
         let track = Rect::new(x + 9.0, cy - 2.0, w - 18.0, 4.0);
         let moved = self.drag(id, track, 12.0);
         let knob = track.x + track.w * moved.unwrap_or(value).clamp(0.0, 1.0);
         Shape::new(Rect::new(x, track.y, w, 4.0), 2.0).fill(self.tone(EDGE));
         Shape::new(Rect::new(x, track.y, knob - x, 4.0), 2.0).fill(self.ink(1.0));
-        let held = self.active == Some(id);
+        let held = self.active.as_deref() == Some(id);
         disc(knob, cy, 8.0 + 2.0 * self.glow(track, Lights::Held, held), self.ink(1.0));
         moved
     }
@@ -529,16 +561,16 @@ impl Ui {
     // ---- typing ----
 
     /// start typing in a field without a click
-    pub fn type_in(&mut self, id: &'static str) {
-        self.focus = Some(id);
+    pub fn type_in(&mut self, id: &str) {
+        self.focus = Some(id.to_string());
     }
 
-    pub fn text_field(&mut self, id: &'static str, rect: Rect, value: &mut String, placeholder: &str, icon: Option<Icon>) {
+    pub fn text_field(&mut self, id: &str, rect: Rect, value: &mut String, placeholder: &str, icon: Option<Icon>) {
         let hover = self.hovering(rect);
         if self.pressed(rect) {
-            self.focus = Some(id);
+            self.focus = Some(id.to_string());
         }
-        let focused = self.focus == Some(id);
+        let focused = self.focus.as_deref() == Some(id);
         let shape = Shape::new(rect, 10.0);
         shape.fill(self.tone(WHITE));
         shape.outline(if focused { 1.5 } else { 1.0 }, if focused { self.ink(1.0) } else if hover { self.ink(0.3) } else { self.tone(EDGE) });
@@ -548,6 +580,12 @@ impl Ui {
 
         if focused {
             value.push_str(&self.typed);
+            if let Some(cut) = self.copies.take().filter(|_| !value.is_empty()) {
+                miniquad::window::clipboard_set(value);
+                if cut {
+                    value.clear();
+                }
+            }
             // the first letter goes at once, the rest after a moment
             let step = if keys::pressed(KeyCode::Backspace) { 0.4 } else { 0.05 };
             if keys::down(KeyCode::Backspace) && (step == 0.4 || self.time > self.erase_in) {
@@ -588,6 +626,14 @@ impl Ui {
         }
     }
 
+    /// a few words under what the mouse is on, `cx` its middle
+    pub fn tip(&self, text: &str, cx: f32, y: f32, sw: f32) {
+        let w = self.fonts.width(text, 13.0, Weight::Medium) + 22.0;
+        let x = (cx - w / 2.0).clamp(8.0, (sw - w - 8.0).max(8.0)).round();
+        fill(x, y, w, 28.0, 8.0, INK);
+        self.fonts.centred(text, x + w / 2.0, y + 14.0, 13.0, Weight::Medium, WHITE);
+    }
+
     // ---- floating things ----
 
     /// the window grows dark behind what floats next
@@ -611,23 +657,47 @@ impl Ui {
         shape.outline(1.0, self.tone(EDGE));
     }
 
-    /// A short message, centred on `cx` with its foot at `foot`. It has been
-    /// there for `age` seconds and stays for `left` more.
-    pub fn toast(&mut self, text: &str, (age, left): (f32, f32), cx: f32, foot: f32, room: f32) {
+    /// where a short message goes, and its lines
+    fn toast_place(&self, text: &str, button: &str, cx: f32, foot: f32, room: f32) -> (Rect, Vec<String>) {
+        let beside = if button.is_empty() { 0.0 } else { self.fonts.width(button, 14.0, Weight::Semi) + 40.0 };
+        let lines = self.fonts.wrap(text, 14.0, Weight::Medium, (room - 80.0 - beside).min(520.0));
+        let w = lines.iter().map(|l| self.fonts.width(l, 14.0, Weight::Medium)).fold(0.0, f32::max) + 36.0 + beside;
+        let h = lines.len() as f32 * 21.0 + 21.0;
+        (Rect::new((cx - w / 2.0).round(), foot - h, w, h), lines)
+    }
+
+    /// before anything answers the mouse: a message with a button comes first
+    pub fn announce_toast(&mut self, layer: u8, text: &str, button: &str, cx: f32, foot: f32, room: f32) {
+        if !button.is_empty() {
+            let (rect, _) = self.toast_place(text, button, cx, foot, room);
+            self.cover(layer, rect);
+        }
+    }
+
+    /// A short message, centred on `cx` with its foot at `foot`, and perhaps a
+    /// button in it. It has been there for `age` seconds and stays for `left`
+    /// more. True if the button was pressed.
+    pub fn toast(&mut self, text: &str, button: &str, (age, left): (f32, f32), cx: f32, foot: f32, room: f32) -> bool {
         let there = if self.step > 1.0 { 1.0 } else { settle(age / 0.22) };
         let strength = there * (left / 0.4).min(1.0);
-        let foot = foot + ((1.0 - there) * 12.0).round();
+        let (rect, lines) = self.toast_place(text, button, cx, foot + ((1.0 - there) * 12.0).round(), room);
         self.alpha = strength;
-        let lines = self.fonts.wrap(text, 14.0, Weight::Medium, (room - 80.0).min(520.0));
-        let w = lines.iter().map(|l| self.fonts.width(l, 14.0, Weight::Medium)).fold(0.0, f32::max) + 36.0;
-        let h = lines.len() as f32 * 21.0 + 21.0;
-        let rect = Rect::new((cx - w / 2.0).round(), foot - h, w, h);
-        shadow(Rect::new(rect.x, rect.y + 6.0, w, h), 12.0, 28.0, Color::new(0.0, 0.0, 0.0, 0.25 * strength));
-        fill(rect.x, rect.y, w, h, 12.0, self.ink(1.0));
+        shadow(Rect::new(rect.x, rect.y + 6.0, rect.w, rect.h), 12.0, 28.0, Color::new(0.0, 0.0, 0.0, 0.25 * strength));
+        fill(rect.x, rect.y, rect.w, rect.h, 12.0, self.ink(1.0));
+        let beside = if button.is_empty() { 0.0 } else { self.fonts.width(button, 14.0, Weight::Semi) + 40.0 };
         for (i, line) in lines.iter().enumerate() {
-            self.fonts.centred(line, cx, rect.y + 21.0 + i as f32 * 21.0, 14.0, Weight::Medium, self.tone(WHITE));
+            self.fonts.centred(line, rect.x + (rect.w - beside) / 2.0, rect.y + 21.0 + i as f32 * 21.0, 14.0, Weight::Medium, self.tone(WHITE));
+        }
+        let mut pressed = false;
+        if !button.is_empty() {
+            let place = Rect::new(rect.x + rect.w - beside + 4.0, rect.y + rect.h / 2.0 - 15.0, beside - 10.0, 30.0);
+            let hover = self.hover(place);
+            fill(place.x, place.y, place.w, place.h, 8.0, self.tone(mix(INK_LIT, mix(INK_LIT, WHITE, 0.14), hover)));
+            self.fonts.centred(button, place.x + place.w / 2.0, place.y + 15.0, 14.0, Weight::Semi, self.tone(WHITE));
+            pressed = self.clicked(place);
         }
         self.alpha = 1.0;
+        pressed
     }
 }
 
@@ -686,6 +756,7 @@ pub fn draw_icon(icon: Icon, cx: f32, cy: f32, size: f32, color: Color) {
             path(&[(13.5, 7.25), (20.0, 7.25)], false, 0.0, 1.7, color);
         }
         Icon::Sort => path(&[(7.0, 9.5), (12.0, 14.5), (17.0, 9.5)], false, 0.0, 1.9, color),
+        Icon::Fold => path(&[(7.0, 14.5), (12.0, 9.5), (17.0, 14.5)], false, 0.0, 1.9, color),
         Icon::Tick => path(&[(5.0, 12.5), (10.0, 17.5), (19.5, 7.0)], false, 0.0, 1.9, color),
         Icon::Folder => path(&[(3.5, 5.5), (9.3, 5.5), (11.5, 8.0), (20.5, 8.0), (20.5, 19.0), (3.5, 19.0)], true, 1.8, 1.6, color),
         Icon::Tune => {
@@ -756,6 +827,10 @@ pub fn draw_icon(icon: Icon, cx: f32, cy: f32, size: f32, color: Color) {
             path(&[(9.0, 6.8), (9.6, 4.0), (14.4, 4.0), (15.0, 6.8)], false, 0.6, 1.6, color);
             path(&[(6.4, 7.2), (7.4, 20.0), (16.6, 20.0), (17.6, 7.2)], false, 1.6, 1.6, color);
         }
+        Icon::Record => {
+            ring(cx, cy, 8.2 * k, (1.6 * k).max(1.2), color);
+            disc(cx, cy, 3.6 * k, color);
+        }
         Icon::Chart => {
             path(&[(4.0, 4.0), (4.0, 20.0), (20.5, 20.0)], false, 0.8, 1.6, color);
             path(&[(7.8, 15.5), (11.6, 11.0), (14.6, 13.4), (19.5, 7.0)], false, 0.6, 1.6, color);
@@ -764,6 +839,16 @@ pub fn draw_icon(icon: Icon, cx: f32, cy: f32, size: f32, color: Color) {
             path(&[(10.0, 5.0), (5.0, 5.0), (5.0, 19.0), (19.0, 19.0), (19.0, 14.0)], false, 1.8, 1.6, color);
             path(&[(13.5, 4.5), (19.5, 4.5), (19.5, 10.5)], false, 0.0, 1.6, color);
             path(&[(19.0, 5.0), (11.5, 12.5)], false, 0.0, 1.6, color);
+        }
+        Icon::Side => {
+            path(&[(3.5, 5.0), (20.5, 5.0), (20.5, 19.0), (3.5, 19.0)], true, 3.2, 1.6, color);
+            path(&[(9.5, 5.0), (9.5, 19.0)], false, 0.0, 1.6, color);
+        }
+        Icon::Whole => {
+            for (x, y) in [(5.0, 5.0), (19.0, 5.0), (19.0, 19.0), (5.0, 19.0)] {
+                let (dx, dy) = (if x < 12.0 { 5.0 } else { -5.0 }, if y < 12.0 { 5.0 } else { -5.0 });
+                path(&[(x + dx, y), (x, y), (x, y + dy)], false, 1.4, 1.6, color);
+            }
         }
         Icon::Search => {
             let lens = to((10.5, 10.5));

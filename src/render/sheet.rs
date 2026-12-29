@@ -14,7 +14,7 @@ use macroquad::prelude::*;
 use crate::midi::Hand;
 use crate::render::gfx::{alpha, clip_to, disc, fill, pixels_per_point, quad};
 use crate::render::palette::{INK, LIME, SOFT};
-use crate::render::sheet_model::{beam_span, Dur, EngNote, Engraving};
+use crate::render::sheet_model::{Dur, EngNote, Engraving};
 use crate::render::words::{glyph, Fonts, Weight};
 
 const BRACE: char = '\u{E000}';
@@ -174,9 +174,10 @@ struct Spacing(Vec<(f32, f32)>);
 
 impl Spacing {
     /// `moments` are the places in the bar where notes begin, in order, and
-    /// whether any of them needs room for a sign
-    fn new(moments: &[(f32, bool)], bar_w: f32, sp: f32) -> Self {
-        let (front, tail) = (2.2 * sp, 1.6 * sp);
+    /// whether any of them needs room for a sign; `extra` is what else stands
+    /// in front of them
+    fn new(moments: &[(f32, bool)], bar_w: f32, sp: f32, extra: f32) -> Self {
+        let (front, tail) = ((2.2 + extra) * sp, 1.6 * sp);
         let even = |pos: f32| front + pos * (bar_w - front - tail * 0.5);
         let mut at: Vec<(f32, f32)> = Vec::with_capacity(moments.len() + 2);
         for &(pos, signed) in moments {
@@ -237,13 +238,19 @@ pub struct SheetRenderer {
 
 impl SheetRenderer {
     pub fn new(eng: Engraving) -> Self {
-        let clefs = eng.staff_mean_pitch.iter().map(|mean| if *mean >= 57.0 { Clef::Treble } else { Clef::Bass }).collect();
+        let clefs = eng.bass.iter().map(|bass| if *bass { Clef::Bass } else { Clef::Treble }).collect();
         let bar_starts = (0..=eng.bars).map(|bar| eng.notes.partition_point(|n| n.measure < bar)).collect();
         SheetRenderer { eng, clefs, bar_starts, first: 0, view: 0.0 }
     }
 
     fn bar_notes(&self, bar: usize) -> &[EngNote] {
         &self.eng.notes[self.bar_starts[bar]..self.bar_starts[bar + 1]]
+    }
+
+    /// is its time signature written in front of a bar? That of the first bar
+    /// in view stands at the front of the page
+    fn says_metre(&self, bar: usize) -> bool {
+        self.eng.new_metre(bar) && bar != self.view.round() as usize
     }
 
     fn spacing(&self, bar: usize, layout: &SheetLayout) -> Spacing {
@@ -254,7 +261,7 @@ impl SheetRenderer {
                 _ => moments.push((n.pos, n.marked)),
             }
         }
-        Spacing::new(&moments, layout.bar_w, layout.sp)
+        Spacing::new(&moments, layout.bar_w, layout.sp, if self.says_metre(bar) { 3.4 } else { 0.0 })
     }
 
     /// turn to the page `t` is on, a bar before the last one runs out
@@ -339,15 +346,8 @@ impl SheetRenderer {
                 glyph(music, accidental(self.eng.key_sig.signum() as i32), x, layout.y(staff, height), em, INK);
                 x += sp * 1.05;
             }
-            let (beats, unit) = self.eng.time_sig;
-            let middle = x + sp * if beats > 9 { 2.1 } else { 1.4 };
-            for (number, line) in [(beats as u32, 3.0), (1 << unit, 1.0)] {
-                let digits: Vec<char> = number.to_string().chars().filter_map(|d| char::from_u32(TIME_DIGITS + d.to_digit(10)?)).collect();
-                let start = middle - digits.len() as f32 * sp * 0.88;
-                for (i, digit) in digits.iter().enumerate() {
-                    glyph(music, *digit, start + i as f32 * sp * 1.76, layout.y(staff, line), em, INK);
-                }
-            }
+            let time_sig = self.eng.metres[(self.view.round() as usize).min(self.eng.bars - 1)].0;
+            time_signature(music, time_sig, x + sp * if self.eng.time_sig.0 > 9 { 2.1 } else { 1.4 }, layout, staff);
         }
         draw_rectangle(left, top - 0.5, 1.5, foot - top + 1.0, INK);
         if staves == 2 {
@@ -382,13 +382,18 @@ impl SheetRenderer {
                 if bar > 0 {
                     draw_rectangle(x - 0.5, top, 1.0, foot - top, alpha(INK, 0.8));
                 }
+                if self.says_metre(bar) {
+                    for staff in 0..staves {
+                        time_signature(music, self.eng.metres[bar].0, x + sp * 2.3, layout, staff);
+                    }
+                }
                 self.draw_bar(bar, x, &spacing, layout, hands, music);
             }
         });
     }
 
     fn draw_bar(&self, bar: usize, x: f32, spacing: &Spacing, layout: &SheetLayout, hands: (bool, bool), music: &Font) {
-        let span = beam_span(self.eng.time_sig);
+        let span = self.eng.metres[bar].1;
         for (staff, clef) in self.clefs.iter().enumerate() {
             let mut chords: Vec<Chord> = Vec::new();
             for n in self.bar_notes(bar).iter().filter(|n| n.staff == staff) {
@@ -413,6 +418,18 @@ impl SheetRenderer {
                 rest = after;
                 Group { chords: group, staff, layout, hands, music }.draw(*clef);
             }
+        }
+    }
+}
+
+/// one number above the other, around `middle`
+fn time_signature(music: &Font, (beats, unit): (u8, u8), middle: f32, layout: &SheetLayout, staff: usize) {
+    let sp = layout.sp;
+    for (number, line) in [(beats as u32, 3.0), (1 << unit, 1.0)] {
+        let digits: Vec<char> = number.to_string().chars().filter_map(|d| char::from_u32(TIME_DIGITS + d.to_digit(10)?)).collect();
+        let start = middle - digits.len() as f32 * sp * 0.88;
+        for (i, digit) in digits.iter().enumerate() {
+            glyph(music, *digit, start + i as f32 * sp * 1.76, layout.y(staff, line), sp * 4.0, INK);
         }
     }
 }
@@ -619,7 +636,7 @@ mod tests {
     #[test]
     fn crowded_bars_still_fit() {
         let moments: Vec<(f32, bool)> = (0..32).map(|i| (i as f32 / 32.0, true)).collect();
-        let spacing = Spacing::new(&moments, 300.0, 7.0);
+        let spacing = Spacing::new(&moments, 300.0, 7.0, 0.0);
         let xs: Vec<f32> = moments.iter().map(|m| spacing.x(m.0)).collect();
         assert!(xs.windows(2).all(|w| w[1] > w[0]));
         assert!(*xs.last().unwrap() < 300.0);

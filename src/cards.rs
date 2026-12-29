@@ -2,14 +2,17 @@
 //! look and work the same on Home and in the player.
 
 use macroquad::prelude::*;
+use serde_json::Value;
 
 use crate::app::App;
-use crate::extension::{Action, Capability, Extension};
+use crate::extension::{Action, Extension, Source};
+use crate::fields::{self, Field, Kind};
 use crate::keys;
 use crate::landing::reached;
 use crate::library::{describe_last_played, fmt_hours_minutes, Attempt, PieceEntry};
 use crate::render::gfx::{disc, fill, stroke};
 use crate::render::palette::{EDGE, IDLE, INK, LINE, SOFT};
+use crate::recordings::Takes;
 use crate::render::words::Weight;
 use crate::ui::{Face, Ui};
 
@@ -21,13 +24,21 @@ pub enum Card {
     /// you were about to have it do, and with which piece
     Allow { extension: Extension, then: Option<(Action, String)> },
     /// the choices that come with an action
-    Act { extension: Extension, action: Action, chosen: Vec<usize>, piece: String },
+    Act { extension: Extension, action: Action, chosen: Vec<Value>, piece: String },
     RemoveExtension(Extension),
     /// a piece by its id, and what its names are being changed to
     Rename { piece: String, title: String, composer: String },
     RemovePiece(String),
     /// how a piece is coming along
     Progress(String),
+    /// what you recorded of a piece
+    Takes(Takes),
+}
+
+impl Card {
+    pub fn takes(app: &App, piece: &str) -> Card {
+        Card::Takes(Takes::of(app, piece))
+    }
 }
 
 /// is something in front of everything?
@@ -46,6 +57,7 @@ pub fn which(app: &App) -> u8 {
         Some(Card::Rename { .. }) => 5,
         Some(Card::RemovePiece(_)) => 6,
         Some(Card::Progress(_)) => 7,
+        Some(Card::Takes(_)) => 8,
     }
 }
 
@@ -143,7 +155,7 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
             }
         }
         Card::RemoveExtension(extension) => {
-            let words = "Its files are deleted from this app. A file you added it from stays where it is.";
+            let words = "Its files are deleted from this app. A file you added it from stays where it is, and so does what it wrote down for you, in case you add it again.";
             match question(ui, place, &format!("Remove {}?", extension.name), words, "Keep it", "Remove") {
                 None => Some(Card::RemoveExtension(extension)),
                 Some(yes) => {
@@ -171,6 +183,12 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
             let done = progress(ui, place, app.library.piece(&piece)?);
             (!done).then_some(Card::Progress(piece))
         }
+        Card::Takes(mut takes) => {
+            let inner = place.inner(520.0);
+            let (card, _) = place.card(ui, inner, takes.height(place.sh));
+            let done = takes.draw(app, ui, card);
+            (!done).then_some(Card::Takes(takes))
+        }
         Card::Rename { piece, mut title, mut composer } => match rename(ui, place, &mut title, &mut composer) {
             None => Some(Card::Rename { piece, title, composer }),
             Some(yes) => {
@@ -193,29 +211,43 @@ fn question(ui: &mut Ui, place: Place, title: &str, words: &str, no: &str, yes: 
 }
 
 fn allow(ui: &mut Ui, place: Place, extension: &Extension) -> Option<bool> {
-    let capabilities: Vec<Capability> = extension.program.as_ref().map(|p| p.capabilities.clone()).unwrap_or_default();
-    let warning = "It runs its own program on this computer, able to do anything an app you open can do. Turn it on only if you trust where it came from.";
+    let mut may: Vec<&str> = Vec::new();
+    if let Some(program) = &extension.program {
+        may.extend(program.capabilities.iter().map(|c| c.meaning()));
+        may.extend(program.online.then_some("Use the internet"));
+    }
+    let warning = match extension.source {
+        Source::Shipped => "It comes with the player and runs beside it as a program of its own. You can turn it off again at any time.",
+        _ => "It runs its own program on this computer, able to do anything an app you open can do. Turn it on only if you trust where it came from.",
+    };
     let inner = place.inner(460.0);
-    let list = if capabilities.is_empty() { 0.0 } else { 34.0 + capabilities.len() as f32 * 28.0 };
-    let (card, x) = place.card(ui, inner, 66.0 + tall(ui, warning, 14.0, inner) + 8.0 + list + 98.0);
+    // closer together where the window is low
+    let rest = 66.0 + tall(ui, warning, 14.0, inner) + 8.0 + 34.0 + 98.0;
+    let line = ((place.sh - 16.0 - rest) / may.len().max(1) as f32).clamp(20.0, 28.0);
+    let (card, x) = place.card(ui, inner, if may.is_empty() { rest - 34.0 } else { rest + may.len() as f32 * line });
     let title = ui.fonts.fit(&format!("Turn on {}?", extension.name), 20.0, Weight::Semi, inner);
     ui.text(&title, x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
     let mut y = ui.paragraph(warning, x, card.y + 66.0, inner, 14.0, SOFT) + 14.0;
-    if !capabilities.is_empty() {
+    if !may.is_empty() {
         ui.text("In the player it can", x, y + 14.0, 14.0, Weight::Semi, 1.0);
         y += 28.0;
-        for capability in capabilities {
+        for what in may {
             disc(x + 4.0, y + 10.0, 2.5, ui.ink(1.0));
-            ui.text(capability.meaning(), x + 18.0, y + 15.0, 14.0, Weight::Regular, 1.0);
-            y += 28.0;
+            ui.text(what, x + 18.0, y + 15.0, 14.0, Weight::Regular, 1.0);
+            y += line;
         }
     }
     answer(ui, card, "Not now", "Turn it on")
 }
 
 /// an integration's own card: a name, a sentence, and rows to choose from
-fn act(ui: &mut Ui, place: Place, action: &Action, chosen: &mut [usize], piece: &str) -> Option<bool> {
+fn act(ui: &mut Ui, place: Place, action: &Action, chosen: &mut [Value], piece: &str) -> Option<bool> {
     let inner = place.inner(520.0);
+    // plain choices keep their even rows; anything else is as tall as it is
+    let plain = |c: &Field| c.kind == Kind::Options && c.options.len() <= 4 && c.hint.is_empty();
+    if !action.choices.iter().all(plain) {
+        return act_on_fields(ui, place, action, chosen, piece);
+    }
     let named = if piece.is_empty() { 0.0 } else { 26.0 };
     let hint = if action.hint.is_empty() { 0.0 } else { tall(ui, &action.hint, 14.0, inner) + 4.0 };
     // a low window has the rows closer together, so that the buttons fit
@@ -235,10 +267,38 @@ fn act(ui: &mut Ui, place: Place, action: &Action, chosen: &mut [usize], piece: 
     for (choice, chosen) in action.choices.iter().zip(chosen) {
         ui.text(&choice.label, x, y + 16.0, 14.0, Weight::Semi, 1.0);
         let options: Vec<&str> = choice.options.iter().map(String::as_str).collect();
-        if let Some(i) = ui.segments(Rect::new(x, y + 26.0, inner, 38.0), &options, *chosen) {
-            *chosen = i;
+        let current = choice.options.iter().position(|o| Some(o.as_str()) == chosen.as_str()).unwrap_or(0);
+        if let Some(i) = ui.segments(Rect::new(x, y + 26.0, inner, 38.0), &options, current) {
+            *chosen = Value::String(choice.options[i].clone());
         }
         y += row;
+    }
+    let go = if action.button.is_empty() { "Start" } else { &action.button };
+    answer(ui, card, "Cancel", go)
+}
+
+fn act_on_fields(ui: &mut Ui, place: Place, action: &Action, chosen: &mut [Value], piece: &str) -> Option<bool> {
+    let inner = place.inner(520.0);
+    let named = if piece.is_empty() { 0.0 } else { 26.0 };
+    let hint = if action.hint.is_empty() { 0.0 } else { tall(ui, &action.hint, 14.0, inner) + 4.0 };
+    let fields: f32 = action.choices.iter().map(|c| fields::height(ui, c, inner)).sum();
+    let (card, x) = place.card(ui, inner, (68.0 + named + hint + fields + 96.0).min(place.sh - 16.0));
+    ui.text(&ui.fonts.fit(&action.label, 20.0, Weight::Semi, inner), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    let mut y = card.y + 68.0;
+    if named > 0.0 {
+        ui.text(&ui.fonts.fit(piece, 14.0, Weight::Regular, inner), x, y + 8.0, 14.0, Weight::Regular, SOFT);
+        y += named;
+    }
+    if hint > 0.0 {
+        ui.paragraph(&action.hint, x, y - 4.0, inner, 14.0, SOFT);
+        y += hint;
+    }
+    for (choice, chosen) in action.choices.iter().zip(chosen) {
+        let (foot, set) = fields::draw(ui, choice, chosen, &format!("act/{}/{}", action.id, choice.id), (x, inner), y);
+        y = foot;
+        if let Some(set) = set {
+            *chosen = set;
+        }
     }
     let go = if action.button.is_empty() { "Start" } else { &action.button };
     answer(ui, card, "Cancel", go)

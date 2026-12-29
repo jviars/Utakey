@@ -15,6 +15,13 @@ image = { version = "0.24", default-features = false, features = ["png", "jpeg"]
 midir = "0.11.2"
 libc = "0.2"
 flate2 = "1"
+quick-xml = "0.41"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSObject", "NSRunLoop", "NSString", "NSUserDefaults"] }
 
 [profile.dev]
 opt-level = 2

@@ -36,6 +36,10 @@ pub struct Note {
     /// the file carries the hint as a small text event beside the note
     #[serde(default)]
     pub finger: Option<u8>,
+    /// How it is spelled, where the file says: 1 for a sharp, -1 for a flat.
+    /// Otherwise the key decides
+    #[serde(default)]
+    pub alter: Option<i8>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -49,28 +53,158 @@ pub struct Score {
     pub key_sig: i8,
     /// time signature: beats per bar, and the beat unit as a power of two (2 = quarter)
     pub time_sig: (u8, u8),
+    /// where each bar begins, in ticks, and its own time signature. Empty where
+    /// they all are as long as the first
+    #[serde(default)]
+    pub bars: Vec<(u64, (u8, u8))>,
+    /// the tracks written in the bass clef or the treble, where the file says
+    #[serde(default)]
+    pub bass: Vec<(usize, bool)>,
     /// names of the tracks that hold notes
     pub track_names: Vec<String>,
     /// seconds until the last note stops sounding
     pub duration: f32,
 }
 
+/// a bar as it lies in the music
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bar {
+    pub tick: u64,
+    pub length: u64,
+    pub time_sig: (u8, u8),
+}
+
+/// ticks in one full measure
+fn full_bar((beats, unit_power): (u8, u8), division: u16) -> u64 {
+    // a whole note is 4 quarters; one beat is 4/2^unit_power quarters
+    let quarters_per_beat = 4.0 / 2f64.powi(unit_power as i32);
+    ((beats as f64 * quarters_per_beat * division as f64).round() as u64).max(1)
+}
+
+/// Where the bars begin when the time signature changes on the way: a change
+/// starts a new bar, wherever it comes. Nothing if it never does.
+fn uneven_bars(changes: &[(u64, (u8, u8))], end: u64, division: u16) -> Vec<(u64, (u8, u8))> {
+    let first = changes.first().map_or((4, 2), |c| c.1);
+    if changes.iter().all(|c| c.1 == first) {
+        return Vec::new();
+    }
+    let (mut bars, mut at, mut now, mut ahead) = (Vec::new(), 0, first, changes.iter().peekable());
+    while at < end {
+        while let Some((_, metre)) = ahead.next_if(|c| c.0 <= at) {
+            now = *metre;
+        }
+        bars.push((at, now));
+        let full = at + full_bar(now, division);
+        at = ahead.peek().map_or(full, |c| full.min(c.0));
+    }
+    bars
+}
+
 impl Score {
+    /// Every bar up to the end of the last note, and two more. There is always
+    /// one to begin with.
+    pub fn all_bars(&self) -> Vec<Bar> {
+        // a note that ends on a bar line doesn't open another bar
+        let end = self.notes.iter().map(|n| n.tick_off).max().unwrap_or(0).max(1);
+        let mut bars: Vec<Bar> = Vec::new();
+        for (i, (tick, time_sig)) in self.bars.iter().enumerate().take_while(|(_, (tick, _))| *tick < end) {
+            let full = full_bar(*time_sig, self.division);
+            let length = self.bars.get(i + 1).map_or(full, |next| (next.0.saturating_sub(*tick)).max(1));
+            bars.push(Bar { tick: *tick, length, time_sig: *time_sig });
+        }
+        let mut next = bars.last().copied().map_or(Bar { tick: 0, length: 0, time_sig: self.time_sig }, |b| b);
+        let mut spare = 2;
+        loop {
+            next = Bar { tick: next.tick + next.length, length: full_bar(next.time_sig, self.division), time_sig: next.time_sig };
+            if next.tick >= end {
+                if spare == 0 {
+                    return bars;
+                }
+                spare -= 1;
+            }
+            bars.push(next);
+        }
+    }
+
     /// seconds for a tick position, following every tempo change
     pub fn tick_seconds(&self, tick: u64) -> f32 {
         tick_seconds(&self.tempo_map, self.division, tick)
     }
 
-    /// ticks in one measure
-    pub fn measure_ticks(&self) -> u64 {
-        let (beats, unit_power) = self.time_sig;
-        // a whole note is 4 quarters; one beat is 4/2^unit_power quarters
-        let quarters_per_beat = 4.0 / 2f64.powi(unit_power as i32);
-        (beats as f64 * quarters_per_beat * self.division as f64).round() as u64
+    /// the tick a moment falls on, the other way round
+    pub fn tick_at(&self, seconds: f32) -> u64 {
+        let (mut at, mut tick, mut tempo) = (0.0f64, 0u64, 500_000u32);
+        for (next, new) in &self.tempo_map {
+            let then = at + (next - tick) as f64 / self.division as f64 * tempo as f64 / 1e6;
+            if then > seconds as f64 {
+                break;
+            }
+            (at, tick, tempo) = (then, *next, *new);
+        }
+        tick + ((seconds as f64 - at).max(0.0) * 1e6 / tempo as f64 * self.division as f64).round() as u64
+    }
+
+    /// the beat of what is left without the beginning; the notes stay as they are
+    pub fn cut_before(mut self, tick: u64) -> Score {
+        let tempo = self.tempo_map.iter().rev().find(|t| t.0 <= tick).map_or(500_000, |t| t.1);
+        self.tempo_map = std::iter::once((0, tempo)).chain(self.tempo_map.iter().filter(|t| t.0 > tick).map(|t| (t.0 - tick, t.1))).collect();
+        if let Some(bar) = self.bars.iter().rev().find(|b| b.0 <= tick) {
+            self.time_sig = bar.1;
+        }
+        self.bars = self.bars.iter().filter(|b| b.0 >= tick).map(|b| (b.0 - tick, b.1)).collect();
+        self
+    }
+
+    /// The same music `by` half steps higher. Refused where it would run off
+    /// the piano.
+    pub fn transposed(mut self, by: i8) -> Result<Score, String> {
+        if by == 0 {
+            return Ok(self);
+        }
+        let (low, high) = self.range();
+        if (low as i16 + by as i16) < 21 || high as i16 + by as i16 > 108 {
+            return Err("There aren't enough keys on a piano for that".into());
+        }
+        for n in &mut self.notes {
+            n.p = n.p.saturating_add_signed(by);
+            // a finger that suited the old keys may not suit the new ones
+            n.finger = None;
+            n.alter = None;
+        }
+        self.key_sig = shifted_key(self.key_sig, by);
+        Ok(self)
+    }
+
+    /// the lowest and the highest note
+    pub fn range(&self) -> (u8, u8) {
+        let pitches = || self.notes.iter().map(|n| n.p);
+        (pitches().min().unwrap_or(60), pitches().max().unwrap_or(60))
+    }
+
+    /// how many half steps from here most of the notes fall on white keys, no
+    /// further away than half an octave
+    pub fn easiest_shift(&self, already: i8) -> i8 {
+        let (low, high) = self.range();
+        let at = |p: u8, by: i8| p as i16 + by as i16 - already as i16;
+        let blacks = |by: i8| self.notes.iter().filter(|n| matches!(at(n.p, by).rem_euclid(12), 1 | 3 | 6 | 8 | 10)).count();
+        let near = (-6..=6i8).filter(|by| at(low, *by) >= 21 && at(high, *by) <= 108);
+        near.min_by_key(|by| (blacks(*by), by.unsigned_abs())).unwrap_or(already)
+    }
+
+    /// ticks in a whole bar of this time signature
+    pub fn full_bar(&self, time_sig: (u8, u8)) -> u64 {
+        full_bar(time_sig, self.division)
     }
 }
 
-fn tick_seconds(tempo_map: &[(u64, u32)], division: u16, tick: u64) -> f32 {
+/// a key signature `by` half steps higher, spelled with as few signs as it can be
+pub fn shifted_key(key_sig: i8, by: i8) -> i8 {
+    // up a half step is up seven fifths; twelve fifths are the same key again
+    let fifths = (key_sig as i32 + by as i32 * 7).rem_euclid(12) as i8;
+    if fifths > 6 { fifths - 12 } else { fifths }
+}
+
+pub(crate) fn tick_seconds(tempo_map: &[(u64, u32)], division: u16, tick: u64) -> f32 {
     // walk the tempo changes, integrating time as we go
     let mut seconds = 0.0f64;
     let mut last_tick = 0u64;
@@ -231,9 +365,9 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     let header_size = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
     let mut i = 8 + header_size;
     let mut tempos: Vec<(u64, u32)> = Vec::new();
-    // the page is engraved in one key and one metre: the ones the piece opens in
+    // the page is engraved in one key: the one the piece opens in
     let mut key_sig: Option<(u64, i8)> = None;
-    let mut time_sig: Option<(u64, (u8, u8))> = None;
+    let mut metres: Vec<(u64, (u8, u8))> = Vec::new();
     let mut tracks: Vec<(Vec<Ev>, String)> = Vec::new();
 
     while i + 8 <= data.len() {
@@ -247,9 +381,7 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
                     Ev::KeySig { tick, sharps } if key_sig.is_none_or(|(t, _)| *tick < t) => {
                         key_sig = Some((*tick, *sharps));
                     }
-                    Ev::TimeSig { tick, beats, unit } if time_sig.is_none_or(|(t, _)| *tick < t) => {
-                        time_sig = Some((*tick, (*beats, *unit)));
-                    }
+                    Ev::TimeSig { tick, beats, unit } => metres.push((*tick, (*beats, *unit))),
                     _ => {}
                 }
             }
@@ -257,6 +389,8 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         }
         i += 8 + size;
     }
+    metres.sort_by_key(|m| m.0);
+    metres.dedup_by_key(|m| m.0);
     tempos.sort_by_key(|&(t, _)| t);
     // two tempos at one moment: the later one in the file is the one that holds
     tempos.dedup_by(|later, kept| {
@@ -435,7 +569,7 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     // ticks to seconds
     let to_seconds = |tick: u64| tick_seconds(&tempos, division, tick);
 
-    let mut out: Vec<Note> = raw
+    let out: Vec<Note> = raw
         .iter()
         .map(|n| {
             let start = to_seconds(n.on);
@@ -455,13 +589,31 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
                     .filter(|(track, tick, _)| *track == n.track && tick.abs_diff(n.on) <= division as u64)
                     .min_by_key(|(_, tick, _)| tick.abs_diff(n.on))
                     .map(|(_, _, f)| *f),
+                alter: None,
             }
         })
         .collect();
 
-    // One key can only do one thing at a time: a new strike ends whatever that
-    // key was still doing. Both hands on the same key at the same moment become
-    // one note, as long as the longer one.
+    let kept = one_key_at_a_time(out);
+    let duration = kept.iter().map(|n| n.t + n.s).fold(0f32, f32::max);
+    let bars = uneven_bars(&metres, kept.iter().map(|n| n.tick_off).max().unwrap_or(0), division);
+    Ok(Score {
+        notes: kept,
+        division,
+        tempo_map: if tempos.is_empty() { vec![(0, 500_000)] } else { tempos },
+        key_sig: key_sig.map_or(0, |(_, k)| k),
+        time_sig: metres.first().map_or((4, 2), |m| m.1),
+        bars,
+        bass: Vec::new(),
+        track_names,
+        duration,
+    })
+}
+
+/// One key can only do one thing at a time: a new strike ends whatever that
+/// key was still doing. Both hands on the same key at the same moment become
+/// one note, as long as the longer one. In the order they begin.
+pub fn one_key_at_a_time(mut out: Vec<Note>) -> Vec<Note> {
     out.sort_by(|a, b| (a.t, a.p).partial_cmp(&(b.t, b.p)).unwrap());
     let mut kept: Vec<Note> = Vec::with_capacity(out.len());
     let mut latest: std::collections::HashMap<u8, usize> = std::collections::HashMap::new();
@@ -472,6 +624,7 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
                 before.s = before.s.max(n.s);
                 before.v = before.v.max(n.v);
                 before.tick_off = before.tick_off.max(n.tick_off);
+                before.finger = before.finger.or(n.finger);
                 continue;
             }
             let gap = ((n.t - before.t) * 10000.0).round() / 10000.0;
@@ -483,16 +636,66 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         kept.push(n);
     }
 
-    let duration = kept.iter().map(|n| n.t + n.s).fold(0f32, f32::max);
-    Ok(Score {
-        notes: kept,
-        division,
-        tempo_map: if tempos.is_empty() { vec![(0, 500_000)] } else { tempos },
-        key_sig: key_sig.map_or(0, |(_, k)| k),
-        time_sig: time_sig.map_or((4, 2), |(_, m)| m),
-        track_names,
-        duration,
-    })
+    kept
+}
+
+/// The score as a MIDI file, one track for each hand. Notes the pedal held are
+/// written as long as they sounded.
+pub fn write_midi(score: &Score) -> Vec<u8> {
+    fn number(out: &mut Vec<u8>, n: u64) {
+        let mut bytes = vec![(n & 0x7F) as u8];
+        let mut rest = n >> 7;
+        while rest > 0 {
+            bytes.insert(0, (rest & 0x7F) as u8 | 0x80);
+            rest >>= 7;
+        }
+        out.extend(bytes);
+    }
+    fn track(mut events: Vec<(u64, u8, Vec<u8>)>) -> Vec<u8> {
+        // where one note ends as another begins, the end comes first
+        events.sort_by_key(|(tick, order, _)| (*tick, *order));
+        let (mut body, mut last) = (Vec::new(), 0);
+        for (tick, _, data) in events {
+            number(&mut body, tick - last);
+            body.extend(data);
+            last = tick;
+        }
+        body.extend([0, 0xFF, 0x2F, 0]);
+        let mut out = b"MTrk".to_vec();
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+        out
+    }
+    let mut first: Vec<(u64, u8, Vec<u8>)> = Vec::new();
+    let mut standing = None;
+    for (tick, (beats, unit)) in std::iter::once(&(0, score.time_sig)).chain(&score.bars) {
+        if standing.replace((beats, unit)) != Some((beats, unit)) {
+            first.push((*tick, 0, vec![0xFF, 0x58, 4, *beats, *unit, 24, 8]));
+        }
+    }
+    first.push((0, 0, vec![0xFF, 0x59, 2, score.key_sig as u8, 0]));
+    for (tick, tempo) in &score.tempo_map {
+        first.push((*tick, 0, [&[0xFF, 0x51, 3], &tempo.to_be_bytes()[1..]].concat()));
+    }
+    let mut out = b"MThd".to_vec();
+    out.extend(6u32.to_be_bytes());
+    for n in [1u16, 3, score.division] {
+        out.extend(n.to_be_bytes());
+    }
+    out.extend(track(first));
+    for (hand, name, channel) in [(Hand::R, "Right hand", 0u8), (Hand::L, "Left hand", 1)] {
+        let mut events = vec![(0, 0, [&[0xFF, 0x03, name.len() as u8], name.as_bytes()].concat())];
+        for n in score.notes.iter().filter(|n| n.hand == hand) {
+            let end = score.tick_at(n.t + n.s).max(n.tick_on + 1);
+            // the next one on this key cuts it short
+            let next = score.notes.iter().filter(|o| o.p == n.p && o.tick_on > n.tick_on).map(|o| o.tick_on).min();
+            let end = next.map_or(end, |next| end.min(next));
+            events.push((n.tick_on, 2, vec![0x90 | channel, n.p, ((n.v * 127.0).round() as u8).clamp(1, 127)]));
+            events.push((end, 1, vec![0x80 | channel, n.p, 0]));
+        }
+        out.extend(track(events));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -666,7 +869,7 @@ mod tests {
                 data[i] = bad;
                 if let Ok(score) = read_midi(&data, &MidiOptions::default()) {
                     assert!(score.duration.is_finite());
-                    assert!(score.measure_ticks() > 0);
+                    assert!(score.full_bar(score.time_sig) > 0);
                 }
             }
         }
@@ -746,5 +949,60 @@ mod tests {
         let left: Vec<u8> = score.notes.iter().filter(|n| n.hand == Hand::L).map(|n| n.p).collect();
         let left_mean = left.iter().map(|&p| p as f64).sum::<f64>() / left.len() as f64;
         assert!(left_mean < 52.0, "left hand mean pitch {left_mean}");
+    }
+
+    #[test]
+    fn transposing_moves_everything_and_finds_the_easiest_key() {
+        let note = |p: u8| Note { t: 0.0, d: 1.0, s: 1.0, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: Some(1), alter: None };
+        // D flat major: every note of the scale but two is black
+        let notes: Vec<Note> = [61, 63, 65, 66, 68, 70, 72, 73].into_iter().map(note).collect();
+        let score = Score { notes, division: 480, tempo_map: vec![(0, 500_000)], key_sig: -5, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0 };
+        assert_eq!(score.easiest_shift(0), -1);
+        let easy = score.clone().transposed(-1).unwrap();
+        assert_eq!((easy.key_sig, easy.notes[0].p, easy.notes[0].finger), (0, 60, None));
+        // asked again from there, it is still a half step below what was written
+        assert_eq!(easy.easiest_shift(-1), -1);
+        assert!(score.clone().transposed(48).is_err());
+        assert_eq!((shifted_key(0, 7), shifted_key(2, 1), shifted_key(-3, -3)), (1, -3, 0));
+    }
+
+    #[test]
+    fn a_written_file_reads_back_the_same() {
+        let note = |t: f32, p: u8, hand| Note { t, d: 0.5, s: 0.5, p, v: 0.5, hand, track: 0, tick_on: 0, tick_off: 0, finger: None, alter: None };
+        let mut score = Score {
+            notes: vec![note(0.0, 48, Hand::L), note(0.0, 64, Hand::R), note(1.0, 64, Hand::R), note(2.5, 67, Hand::R)],
+            division: 480,
+            // slower after two seconds
+            tempo_map: vec![(0, 500_000), (1920, 1_000_000)],
+            key_sig: 2,
+            time_sig: (3, 2),
+            bars: vec![],
+            bass: vec![],
+            track_names: vec![],
+            duration: 3.0,
+        };
+        for i in 0..score.notes.len() {
+            let (on, off) = (score.tick_at(score.notes[i].t), score.tick_at(score.notes[i].t + 0.5));
+            (score.notes[i].tick_on, score.notes[i].tick_off) = (on, off);
+        }
+        assert_eq!((score.tick_at(1.0), score.tick_at(2.5)), (960, 2160));
+        let back = read_midi(&write_midi(&score), &MidiOptions::default()).unwrap();
+        assert_eq!((back.key_sig, back.time_sig, back.notes.len()), (2, (3, 2), 4));
+        for (a, b) in score.notes.iter().zip(&back.notes) {
+            assert!((a.t - b.t).abs() < 2e-3 && (a.d - b.d).abs() < 2e-3 && a.p == b.p && a.hand == b.hand, "{} {}", a.t, b.t);
+        }
+    }
+
+    #[test]
+    fn bars_follow_the_time_signature() {
+        let note = |on: u64, off: u64| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: 0.6, hand: Hand::R, track: 0, tick_on: on, tick_off: off, finger: None, alter: None };
+        let mut score = Score { notes: vec![note(0, 40), note(100, 1000)], division: 100, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0 };
+        let ticks = |score: &Score| score.all_bars().iter().map(|b| b.tick).collect::<Vec<_>>();
+        // three to hold the notes, and two to spare
+        assert_eq!(ticks(&score), [0, 400, 800, 1200, 1600]);
+        assert!(uneven_bars(&[(0, (4, 2)), (400, (4, 2))], 1000, 100).is_empty());
+        score.bars = uneven_bars(&[(0, (4, 2)), (400, (3, 2)), (850, (2, 2))], 1000, 100);
+        assert_eq!(ticks(&score), [0, 400, 700, 850, 1050, 1250], "a change begins a bar, even within one");
+        assert_eq!(score.all_bars()[2], Bar { tick: 700, length: 150, time_sig: (3, 2) });
     }
 }

@@ -1375,6 +1375,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2",
  "objc2",
+ "objc2-core-foundation",
  "objc2-foundation",
 ]
 
@@ -1929,6 +1930,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "subarashi-player"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "cpal",
  "embed-resource",
  "flate2",
@@ -1936,6 +1938,10 @@ dependencies = [
  "libc",
  "macroquad",
  "midir",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "quick-xml",
  "rfd",
  "rustysynth",
  "serde",

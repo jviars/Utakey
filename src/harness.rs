@@ -44,6 +44,11 @@ fn var(name: &str) -> Option<String> {
     std::env::var(format!("SUBARASHI_{name}")).ok()
 }
 
+/// is the app running by itself, for a picture?
+pub fn is_running() -> bool {
+    var("SHOT").is_some()
+}
+
 /// the window size asked for
 pub fn size() -> Option<(i32, i32)> {
     let size = var("SIZE")?;
@@ -109,7 +114,7 @@ impl Harness {
 
     pub fn set_up(&self, app: &mut App, pane: &mut Pane) {
         for path in var("IMPORT").iter().flat_map(|list| list.split(',')) {
-            match app.import_midi(std::path::Path::new(path.trim())) {
+            match app.import_music(std::path::Path::new(path.trim())) {
                 Ok(id) => eprintln!("imported {path} as {id}"),
                 Err(why) => eprintln!("{why}"),
             }
@@ -283,7 +288,7 @@ impl Harness {
             app.audio.clock.laps(),
             app.counting().map(|c| c.0),
             get_fps(),
-            app.notice().map(|n| n.0),
+            app.notice().map(|n| n.text.to_string()),
         );
         true
     }
@@ -333,8 +338,11 @@ fn read_typing(text: &str) -> Vec<(f32, Typing)> {
             "Cmd" => KeyCode::LeftSuper,
             "Comma" => KeyCode::Comma,
             "Period" => KeyCode::Period,
-            "Q" => KeyCode::Q,
-            "Z" => KeyCode::Z,
+            "Shift" => KeyCode::LeftShift,
+            letter if letter.len() == 1 => match letter.chars().next().and_then(keys::of) {
+                Some(key) => key,
+                None => continue,
+            },
             _ => continue,
         };
         if !what.ends_with('-') {

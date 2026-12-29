@@ -2,11 +2,11 @@
 //! lies in the middle of the window; while a piece plays it stands beside the
 //! music, so what you change shows at once.
 
+mod extensions;
+
 use macroquad::prelude::*;
 
 use crate::app::{App, Screen};
-use crate::cards::Card;
-use crate::extension::{extensions_dir, is_ours};
 use crate::film::opaque;
 use crate::labels::LabelKind;
 use crate::library::fmt_duration;
@@ -22,6 +22,9 @@ use crate::render::sheet::SheetLayout;
 use crate::render::words::{Fonts, Weight};
 use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Shading};
 use crate::ui::{draw_icon, Face, Icon, Lights, Scroll, Ui};
+
+use extensions::View;
+pub use extensions::{add as add_extension, show as show_folder};
 
 const LAYER: u8 = 5;
 /// how wide it is beside the music
@@ -86,6 +89,8 @@ pub struct Pane {
     /// the section to come back to
     last: Tab,
     scrolls: [Scroll; 5],
+    /// the page of the Extensions section that shows
+    view: View,
     preview: Option<Preview>,
     /// how much of it is out beside the music, 0..1
     out: f32,
@@ -98,7 +103,7 @@ pub struct Pane {
 
 impl Default for Pane {
     fn default() -> Self {
-        Pane { shown: None, last: Tab::Practice, scrolls: Default::default(), preview: None, out: 0.0, turned: 1.0, mark: None }
+        Pane { shown: None, last: Tab::Practice, scrolls: Default::default(), view: View::All, preview: None, out: 0.0, turned: 1.0, mark: None }
     }
 }
 
@@ -106,6 +111,24 @@ impl Pane {
     pub fn open(&mut self, tab: Tab) {
         self.shown = Some(tab);
         self.last = tab;
+    }
+
+    /// the page about one extension, or the list of them all
+    pub fn open_extension(&mut self, id: Option<&str>) {
+        self.open(Tab::Extensions);
+        self.turn_to(id.map_or(View::All, |id| View::One(id.to_string())));
+    }
+
+    /// how to make one
+    pub fn open_making(&mut self) {
+        self.open(Tab::Extensions);
+        self.turn_to(View::Making);
+    }
+
+    fn turn_to(&mut self, view: View) {
+        self.view = view;
+        self.scrolls[Tab::Extensions as usize] = Scroll::default();
+        self.turned = 0.25;
     }
 
     pub fn toggle(&mut self) {
@@ -189,6 +212,7 @@ impl Pane {
         }
         let start = preview.from.as_ref().map_or(0.0, |f| f.1);
         let blend = preview.backdrop.blend(step, &app.settings.wallpaper_id, paper.as_ref(), palette, app.settings.darken);
+        let bars = app.sheet.eng.bar_times().to_vec();
         let show = Show {
             size,
             palette: blend.palette,
@@ -197,6 +221,7 @@ impl Pane {
             darken: blend.darken,
             look: &app.settings,
             score: &app.song.score,
+            bars: &bars,
             fonts,
             t: start + clock % LONG,
             clock,
@@ -204,6 +229,7 @@ impl Pane {
             held: &[],
             expected: &[],
             top: 0.0,
+            yours: None,
         };
         let (scene, sheet) = (&mut preview.scene, &mut app.sheet);
         draw_into(&preview.target, scale, || {
@@ -253,16 +279,20 @@ impl Pane {
         let pad = if docked { 22.0 } else { 28.0 };
         let top = scroll.begin(ui, view);
         let mut page = Page { x: view.x + pad, y: top + 14.0 + (missing * 10.0).round(), w: view.w - pad * 2.0, ui };
+        let mut next = None;
         match tab {
             Tab::Practice => practice(app, &mut page),
             Tab::Look => look(app, &mut page),
             Tab::Sound => sound(app, &mut page),
             Tab::Keyboard => keyboard(app, &mut page),
-            Tab::Extensions => extensions(app, &mut page),
+            Tab::Extensions => next = extensions::draw(app, &mut page, &self.view),
         }
         let foot = page.y - (missing * 10.0).round();
         scroll.end(ui, view, foot + 16.0);
         self.scrolls[tab as usize] = scroll;
+        if let Some(view) = next {
+            self.turn_to(view);
+        }
         if missing > 0.0 {
             // from under the name of the section, so over the picture as well
             let top = if docked { view.y } else { rect.y + 56.0 };
@@ -447,6 +477,31 @@ impl Page<'_> {
         self.ui.slider(id, self.x, self.y - 22.0, self.w, value)
     }
 
+    /// A number that goes up and down by one, with `words` for what it is now
+    fn stepper(&mut self, label: &str, hint: &str, words: &str, value: i32, range: std::ops::RangeInclusive<i32>) -> Option<i32> {
+        let rect = self.place(label, hint, 38.0);
+        let shape = Shape::new(rect, 10.0);
+        shape.fill(WHITE);
+        shape.outline(1.0, EDGE);
+        self.ui.centred(words, rect.x + rect.w / 2.0, rect.y + 19.0, 14.0, Weight::Medium, 1.0);
+        let mut to = None;
+        for (x, sign, by) in [(rect.x, "−", -1), (rect.x + rect.w - 44.0, "+", 1)] {
+            let place = Rect::new(x, rect.y, 44.0, 38.0);
+            let can = range.contains(&(value + by));
+            let strength = if can { SOFT + (1.0 - SOFT) * self.ui.hover(place) } else { 0.2 };
+            // both signs drawn alike: letters of a font stand at different heights
+            let (cx, cy) = (place.x + 22.0, place.y + 19.0);
+            draw_rectangle((cx - 5.0).round(), cy - 0.75, 10.0, 1.5, self.ui.ink(strength));
+            if sign == "+" {
+                draw_rectangle(cx - 0.75, (cy - 5.0).round(), 1.5, 10.0, self.ui.ink(strength));
+            }
+            if can && self.ui.clicked(place) {
+                to = Some(value + by);
+            }
+        }
+        to
+    }
+
     /// true if it was flipped, which it already is then
     fn switch(&mut self, label: &str, hint: &str, on: &mut bool) -> bool {
         let row = Rect::new(self.x, self.y, self.w, 38.0);
@@ -505,8 +560,11 @@ fn practice(app: &mut App, page: &mut Page) {
         // full speed is easy to land on
         let percent = ((25.0 + v * 125.0) / 5.0).round() * 5.0;
         app.settings.tempo = percent / 100.0;
-        app.audio.set_tempo(app.settings.tempo);
+        app.speed_changed();
         changed = true;
+    }
+    if app.screen == Screen::Player {
+        key(app, page);
     }
 
     page.rule();
@@ -523,13 +581,26 @@ fn practice(app: &mut App, page: &mut Page) {
         page.note(&words);
         let buttons = [(None, "Start here"), (None, "End here"), (None, "Clear")];
         if let Some(i) = page.buttons(&buttons[..if looped.is_some() { 3 } else { 2 }]) {
-            // on the line between two bars, one starts and the other ends
-            let here = app.position();
-            let bar = app.sheet.eng.measure_at(if i == 0 { here + 0.05 } else { here - 0.05 });
-            app.loop_bars(new_loop(i, looped, bar, app.sheet.eng.bars));
+            loop_here(app, i);
         }
     } else {
         page.note("Open a piece to choose the bars that repeat.");
+    }
+    let hint = "Each time round that goes well is 5% faster, up to the speed you chose above.";
+    if page.switch("Begin slowly and speed up", hint, &mut app.settings.trainer) {
+        app.set_up_trainer(true);
+        changed = true;
+    }
+    if app.settings.trainer {
+        let from = app.settings.trainer_from;
+        if let Some(v) = page.slider("trainer", "Begin at", (from - 0.3) / 0.65, &format!("{:.0}%", from * 100.0)) {
+            app.settings.trainer_from = ((30.0 + v * 65.0) / 5.0).round() * 5.0 / 100.0;
+            app.set_up_trainer(true);
+            changed = true;
+        }
+        if let Some(trainer) = app.trainer {
+            page.note(&if trainer.there() { "This loop is up to speed.".to_string() } else { format!("This loop goes at {:.0}% now.", trainer.speed * 100.0) });
+        }
     }
     if page.pick("Start over after this many mistakes", "", &[(0, "Never"), (3, "3"), (5, "5"), (10, "10")], &mut app.settings.max_loop_errors) {
         app.practice.max_loop_errors = app.settings.max_loop_errors;
@@ -540,6 +611,36 @@ fn practice(app: &mut App, page: &mut Page) {
         bookmarks(app, page);
     }
     app.unsaved |= changed;
+}
+
+/// how much higher or lower than written the piece is played
+fn key(app: &mut App, page: &mut Page) {
+    let by = app.transposed() as i32;
+    let words = match by {
+        0 => "As written".to_string(),
+        12 | -12 => format!("An octave {}", if by > 0 { "higher" } else { "lower" }),
+        _ => format!("{} half step{} {}", by.abs(), if by.abs() == 1 { "" } else { "s" }, if by > 0 { "higher" } else { "lower" }),
+    };
+    let mut to = page.stepper("Key", "", &words, by, -12..=12);
+    let easiest = app.song.score.easiest_shift(by as i8) as i32;
+    let buttons = [(None, "Fewest black keys"), (None, "As written")];
+    let shown = match (easiest != by, by != 0) {
+        (true, true) => &buttons[..],
+        (true, false) => &buttons[..1],
+        (false, true) => &buttons[1..],
+        (false, false) => &[],
+    };
+    if !shown.is_empty() {
+        if let Some(i) = page.buttons(shown) {
+            to = Some(if shown[i].1 == "As written" { 0 } else { easiest });
+        }
+    }
+    if let Some(to) = to {
+        let piece = app.song.piece_id.clone();
+        if let Err(why) = app.transpose(&piece, to as i8) {
+            app.say(why);
+        }
+    }
 }
 
 fn bookmarks(app: &mut App, page: &mut Page) {
@@ -571,6 +672,14 @@ fn bookmarks(app: &mut App, page: &mut Page) {
     }
 }
 
+/// Start the loop where the music is (0), end it there (1), or clear it (2)
+pub fn loop_here(app: &mut App, button: usize) {
+    // on the line between two bars, one starts and the other ends
+    let here = app.position();
+    let bar = app.sheet.eng.measure_at(if button == 0 { here + 0.05 } else { here - 0.05 });
+    app.loop_bars(new_loop(button, app.looped_bars(), bar, app.sheet.eng.bars));
+}
+
 /// The bars to loop after pressing Start here (0), End here (1) or Clear (2),
 /// counted from 0 and both included. Either end can be set first; the other
 /// then sits a few bars away.
@@ -588,6 +697,7 @@ fn new_loop(button: usize, now: Option<(usize, usize)>, here: usize, bars: usize
 
 fn look(app: &mut App, page: &mut Page) {
     let mut changed = page.switch("Sheet music", "The page above the falling notes.", &mut app.settings.sheet_music);
+    changed |= page.switch("Hide the top bar while playing", "It comes back when you move the mouse. In full screen it always hides.", &mut app.settings.focus);
 
     page.rule();
     page.heading("Falling notes");
@@ -600,6 +710,14 @@ fn look(app: &mut App, page: &mut Page) {
     if look.note_labels == LabelKind::FingerHints && app.song.score.notes.iter().all(|n| n.finger.is_none()) {
         page.note("This file has no fingering in it.");
     }
+    // as easy to double as to halve, with the usual speed in the middle
+    if let Some(v) = page.slider("note-speed", "How fast they fall", look.note_speed.log2() / 2.0 + 0.5, &format!("{:.0}%", look.note_speed * 100.0)) {
+        let percent = (2f32.powf((v - 0.5) * 2.0) * 10.0).round() * 10.0;
+        look.note_speed = (percent / 100.0).clamp(0.5, 2.0);
+        changed = true;
+    }
+    changed |= page.switch("Paler when quiet", "Loud notes stand out from soft ones.", &mut look.show_loudness);
+    changed |= page.switch("Lines between the bars", "", &mut look.bar_lines);
     let effects = [(NoteEffect::None, "None"), (NoteEffect::Ripples, "Ripples"), (NoteEffect::Petals, "Petals"), (NoteEffect::Dust, "Dust")];
     changed |= page.pick("When a note is played", "", &effects, &mut look.note_effect);
 
@@ -759,6 +877,9 @@ fn sound(app: &mut App, page: &mut Page) {
         changed = true;
     }
     page.rule();
+    page.heading("Piano");
+    sounds(app, page);
+    page.rule();
     page.heading("Keeping time");
     if page.switch("Metronome", "", &mut app.settings.metronome) {
         app.audio.set_metronome(app.settings.metronome);
@@ -774,6 +895,43 @@ fn sound(app: &mut App, page: &mut Page) {
     changed |= page.switch("Right hand", "", &mut app.settings.right_hand);
     page.note("A hand that is off is silent, and its notes turn faint.");
     app.unsaved |= changed;
+}
+
+/// the piano sounds there are, and a way to add your own
+fn sounds(app: &mut App, page: &mut Page) {
+    for sound in app.registry.sounds.clone() {
+        let chosen = sound.id == app.settings.sound_id;
+        let yours = sound.origin == "user";
+        let from = app.extensions.iter().find(|e| e.id == sound.origin).map(|e| e.name.clone());
+        let row = Rect::new(page.x, page.y, page.w, 44.0);
+        let bin = Rect::new(row.x + row.w - 42.0, row.y + 3.0, 38.0, 38.0);
+        // taken first: it lies on the row
+        let gone = yours && page.ui.clicked(bin);
+        let state = match (chosen, app.sound_is_coming()) {
+            (true, true) => "Loading",
+            (true, false) => "In use",
+            _ => "",
+        };
+        let said = from.filter(|_| state.is_empty()).unwrap_or(state.to_string());
+        let pressed = choice_row(page, &sound.name, &said, chosen, if yours { 34.0 } else { 0.0 });
+        if yours {
+            let hover = page.ui.hover(bin);
+            draw_icon(Icon::Bin, bin.x + 19.0, bin.y + 19.0, 16.0, page.ui.ink(SOFT + (1.0 - SOFT) * hover));
+        }
+        if gone {
+            app.remove_sound(&sound.id);
+        } else if pressed && !chosen {
+            app.settings.sound_id = sound.id;
+            app.unsaved = true;
+        }
+    }
+    if page.buttons(&[(Some(Icon::Plus), "Add a SoundFont")]).is_some() {
+        if let Some(file) = rfd::FileDialog::new().add_filter("SoundFonts", &["sf2"]).pick_file() {
+            app.add_sound(&file);
+        }
+    }
+    page.y -= 4.0;
+    page.note("Any .sf2 file with a piano in it. The app keeps a copy.");
 }
 
 // ---- what you play on ----
@@ -823,86 +981,24 @@ fn keyboard(app: &mut App, page: &mut Page) {
 }
 
 fn device_row(page: &mut Page, name: &str, connected: bool) -> bool {
+    choice_row(page, name, if connected { "In use" } else { "" }, connected, 0.0)
+}
+
+/// one of several to choose from, with a word at its end and `keep` free
+/// beyond that
+fn choice_row(page: &mut Page, name: &str, said: &str, chosen: bool, keep: f32) -> bool {
     let row = Rect::new(page.x, page.y, page.w, 44.0);
     page.y += 52.0;
     let ui = &mut *page.ui;
     let shape = Shape::new(row, 11.0);
-    shape.fill(if connected { CHOSEN } else { mix(WHITE, PANEL, ui.hover(row)) });
+    shape.fill(if chosen { CHOSEN } else { mix(WHITE, PANEL, ui.hover(row)) });
     shape.outline(1.0, EDGE);
-    let room = row.w - 28.0 - if connected { 70.0 } else { 0.0 };
+    let said = ui.fonts.fit(said, 13.0, Weight::Regular, row.w * 0.4);
+    let taken = ui.fonts.width(&said, 13.0, Weight::Regular);
+    let room = row.w - 28.0 - keep - if taken > 0.0 { taken + 14.0 } else { 0.0 };
     ui.text(&ui.fonts.fit(name, 14.0, Weight::Medium, room), row.x + 14.0, row.y + 27.0, 14.0, Weight::Medium, 1.0);
-    if connected {
-        ui.text_right("In use", row.x + row.w - 14.0, row.y + 27.0, 13.0, Weight::Regular, SOFT);
-    }
+    ui.text_right(&said, row.x + row.w - 14.0 - keep, row.y + 27.0, 13.0, Weight::Regular, SOFT);
     ui.clicked(row)
-}
-
-// ---- extensions ----
-
-/// the extensions you have, whether they are on, and what is wrong with them
-fn extensions(app: &mut App, page: &mut Page) {
-    let all = app.extensions.clone();
-    page.note(if all.is_empty() {
-        "Packs of wallpapers and colours, or small programs that work with the player. You have none yet."
-    } else {
-        "Packs of wallpapers and colours, and small programs that work with the player."
-    });
-    let piece = if app.screen == Screen::Player { app.song.piece_id.clone() } else { app.library.current_id.clone() };
-    for extension in all {
-        page.rule();
-        let on = app.host.is_running(&extension.id);
-        let runs = extension.program.is_some();
-        let ui = &mut *page.ui;
-        let room = page.w - if runs { 60.0 } else { 0.0 };
-        ui.text(&ui.fonts.fit(&extension.name, 15.0, Weight::Semi, room), page.x, page.y + 18.0, 15.0, Weight::Semi, 1.0);
-        let state = match (runs, on) {
-            (true, true) => "On, and running",
-            (true, false) => "Off",
-            _ => &extension.brings,
-        };
-        ui.text(&ui.fonts.fit(state, 13.0, Weight::Regular, room), page.x, page.y + 38.0, 13.0, Weight::Regular, SOFT);
-        if runs && ui.switch(Rect::new(page.x + page.w - 48.0, page.y + 4.0, 48.0, 40.0), "", on) {
-            if on {
-                app.turn_off_extension(&extension.id);
-            } else {
-                app.card = Some(Card::Allow { extension: extension.clone(), then: None });
-            }
-        }
-        page.y += 58.0;
-        for problem in &extension.problems {
-            page.y = page.ui.paragraph(&format!("Problem: {problem}"), page.x, page.y - 6.0, page.w, 13.0, 1.0) + 8.0;
-        }
-        let mut buttons: Vec<(Option<Icon>, &str)> = extension.actions.iter().map(|a| (Some(Icon::Outward), a.label.as_str())).collect();
-        if is_ours(&extension) {
-            buttons.push((Some(Icon::Bin), "Remove"));
-        }
-        if buttons.is_empty() {
-            continue;
-        }
-        match page.buttons(&buttons) {
-            Some(i) if i < extension.actions.len() => app.act(&extension, &extension.actions[i], &piece),
-            Some(_) => app.card = Some(Card::RemoveExtension(extension.clone())),
-            None => {}
-        }
-    }
-    page.rule();
-    page.y += 4.0;
-    match page.buttons(&[(Some(Icon::Plus), "Add an extension"), (Some(Icon::Folder), "Show their folder")]) {
-        Some(0) => {
-            if let Some(file) = rfd::FileDialog::new().add_filter("Extensions", &["spext"]).pick_file() {
-                app.add_extension(&file);
-            }
-        }
-        Some(_) => show_folder(app),
-        None => {}
-    }
-}
-
-fn show_folder(app: &mut App) {
-    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" };
-    if std::process::Command::new(opener).arg(extensions_dir()).spawn().is_err() {
-        app.say(format!("Extensions are kept in {}", extensions_dir().display()));
-    }
 }
 
 #[cfg(test)]
