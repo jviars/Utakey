@@ -40,8 +40,10 @@ by the GPL v2 as a whole.
 `fonts/inter-v21-latin-*.ttf` — Inter, by Rasmus Andersson,
 https://rsms.me/inter — SIL Open Font License 1.1.
 
-`fonts/cormorant-garamond-v21-latin-*.ttf` — Cormorant Garamond, by
-Christian Thalmann (Catharsis Fonts) — SIL Open Font License 1.1.
-
 Font files are the Google Fonts latin subsets. The OFL text is in
 `licenses/OFL-1.1.txt`; copyright belongs to the respective authors.
+
+## Wallpapers
+
+`wallpapers/*.jpg` — made for Subarashi Player. `tools/make_wallpapers.py`
+computes every one of them; no photograph or other artwork went into them.

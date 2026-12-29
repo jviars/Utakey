@@ -1931,7 +1931,9 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "embed-resource",
+ "flate2",
  "image",
+ "libc",
  "macroquad",
  "midir",
  "rfd",

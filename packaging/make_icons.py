@@ -6,6 +6,8 @@ Writes, next to the logo:
   icon.ico                              — multi-size Windows icon
   icon.icns                             — macOS bundle icon (needs iconutil)
   iconset pngs                          — intermediate, kept for inspection
+  mark.png                              — the mark without its black square,
+                                          for drawing inside the app
 
 Run:  python3 packaging/make_icons.py   (needs Pillow)
 """
@@ -14,7 +16,7 @@ import os
 import subprocess
 import sys
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "branding")
 SRC = os.path.join(ROOT, "logo.png")
@@ -29,8 +31,31 @@ def squircle_mask(size: int) -> Image.Image:
     return mask
 
 
+def cut_out(logo: Image.Image) -> Image.Image:
+    """The mark lifted off its black ground. How bright a pixel is says how
+    much of the mark covers it."""
+    r, g, b = logo.convert("RGB").split()
+    light = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    cover = light.point(lambda v: 0 if v < 10 else min(255, round(v * 255 / 250)))
+    # let the colours run out past the edges, so none of the black comes along
+    runs = logo.convert("RGB")
+    spread = runs.filter(ImageFilter.GaussianBlur(4))
+    weight = cover.filter(ImageFilter.GaussianBlur(4))
+    solid = cover.point(lambda v: 255 if v == 255 else 0)
+    around = Image.merge("RGB", [
+        Image.frombytes("L", band.size, bytes(min(255, c * 255 // w) if w else 0 for c, w in zip(band.tobytes(), weight.tobytes())))
+        for band in spread.split()
+    ])  # fmt: skip
+    out = Image.composite(runs, around, solid).convert("RGBA")
+    out.putalpha(cover)
+    box = cover.getbbox()
+    height = 256
+    return out.crop(box).resize((round((box[2] - box[0]) * height / (box[3] - box[1])), height), Image.LANCZOS)
+
+
 def main() -> None:
     logo = Image.open(SRC).convert("RGBA")
+    cut_out(logo).save(os.path.join(ROOT, "mark.png"), optimize=True)
 
     # ---- raw rgba for the runtime window icon (full-bleed, as drawn) ----
     for side in (16, 32, 64):

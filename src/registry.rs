@@ -5,37 +5,29 @@
 
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
-pub enum ProcKind {
-    Moss,
-    MistyHills,
-    Pines,
-    StillWater,
-    Dunes,
-    Afternoon,
-    MarbledInk,
-    Plain,
-}
+use macroquad::prelude::Color;
 
-impl ProcKind {
-    pub const ALL: [ProcKind; 8] = [
-        ProcKind::Moss,
-        ProcKind::MistyHills,
-        ProcKind::Pines,
-        ProcKind::StillWater,
-        ProcKind::Dunes,
-        ProcKind::Afternoon,
-        ProcKind::MarbledInk,
-        ProcKind::Plain,
-    ];
-}
+use crate::render::gfx::rgb;
+use crate::render::palette::{on_white, Palette};
 
 #[derive(Clone)]
 pub enum WallpaperSource {
-    /// generated in code, resolution independent
-    Procedural(ProcKind),
-    /// an image file — from an extension, or a picture the user picked
-    ImageFile(PathBuf),
+    /// white, like the page around it
+    Paper,
+    /// two gradients made in code
+    Moss,
+    Plain,
+    /// a picture bundled with the app
+    Painting(&'static [u8]),
+    /// an image file — from an extension, or a picture of your own
+    Picture(PathBuf),
+}
+
+impl WallpaperSource {
+    /// gradients stretch to any shape without harm, pictures don't
+    pub fn is_gradient(&self) -> bool {
+        matches!(self, WallpaperSource::Paper | WallpaperSource::Moss | WallpaperSource::Plain)
+    }
 }
 
 #[derive(Clone)]
@@ -45,92 +37,127 @@ pub struct WallpaperDef {
     pub source: WallpaperSource,
     /// where this came from: "builtin", an extension id, or "user"
     pub origin: String,
+    /// the colours that read well on it
+    pub palette: Palette,
+    /// the darkness it starts with, 0..1
+    pub dark: f32,
 }
 
+impl WallpaperDef {
+    /// a picture the app knows nothing about: neutral colours, well darkened
+    pub fn picture(id: String, name: String, path: PathBuf, origin: String) -> Self {
+        WallpaperDef { id, name, source: WallpaperSource::Picture(path), origin, palette: Palette::new(0x15181A, 0xFF9C7D, 0xFFDD8F), dark: 0.45 }
+    }
+}
+
+/// where the colours of the two hands come from
+#[derive(Clone, Copy, PartialEq)]
+pub enum HandColours {
+    /// the two that come with the wallpaper
+    FromWallpaper,
+    /// black on a light wallpaper and white on a dark one, the left hand hollow
+    OneColour,
+    Pair(ColorPair),
+}
+
+impl HandColours {
+    /// a wallpaper's palette with these for the hands
+    pub fn on(self, palette: Palette) -> Palette {
+        match self {
+            HandColours::FromWallpaper => palette,
+            HandColours::OneColour => Palette { left: palette.line(), right: palette.line(), ..palette },
+            HandColours::Pair(p) if palette.is_light() => Palette { left: on_white(p.left), right: on_white(p.right), ..palette },
+            HandColours::Pair(p) => Palette { left: p.left, right: p.right, ..palette },
+        }
+    }
+}
+
+/// left hand, right hand
 #[derive(Clone, Copy, PartialEq)]
 pub struct ColorPair {
-    /// left hand, right hand — rgb 0-1
-    pub left: [f32; 3],
-    pub right: [f32; 3],
+    pub left: Color,
+    pub right: Color,
 }
 
 #[derive(Clone)]
 pub struct ColorPairDef {
     pub id: String,
     pub name: String,
-    pub pair: ColorPair,
+    pub colours: HandColours,
     pub origin: String,
 }
+
+/// the wallpaper and colours everything falls back to
+pub const PAPER: &str = "builtin.paper";
+pub const MATCH_WALLPAPER: &str = "builtin.match";
+/// the id "Your picture" always has
+pub const YOUR_PICTURE: &str = "user.picture";
 
 pub struct Registry {
     pub wallpapers: Vec<WallpaperDef>,
     pub color_pairs: Vec<ColorPairDef>,
 }
 
-pub fn hex_color(s: &str) -> Option<[f32; 3]> {
+pub fn hex_color(s: &str) -> Option<Color> {
     let s = s.trim_start_matches('#');
     if s.len() != 6 {
         return None;
     }
-    let v = u32::from_str_radix(s, 16).ok()?;
-    Some([
-        ((v >> 16) & 0xFF) as f32 / 255.0,
-        ((v >> 8) & 0xFF) as f32 / 255.0,
-        (v & 0xFF) as f32 / 255.0,
-    ])
-}
-
-pub fn color_to_hex(c: [f32; 3]) -> String {
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        (c[0] * 255.0).round() as u8,
-        (c[1] * 255.0).round() as u8,
-        (c[2] * 255.0).round() as u8
-    )
+    u32::from_str_radix(s, 16).ok().map(rgb)
 }
 
 impl Registry {
     pub fn with_builtins() -> Self {
         let mut r = Registry { wallpapers: Vec::new(), color_pairs: Vec::new() };
 
-        let names = [
-            (ProcKind::Moss, "moss", "Moss"),
-            (ProcKind::MistyHills, "misty-hills", "Misty hills"),
-            (ProcKind::Pines, "pines", "Pines"),
-            (ProcKind::StillWater, "still-water", "Still water"),
-            (ProcKind::Dunes, "dunes", "Dunes"),
-            (ProcKind::Afternoon, "afternoon", "Afternoon"),
-            (ProcKind::MarbledInk, "marbled-ink", "Marbled ink"),
-            (ProcKind::Plain, "plain", "Plain"),
+        macro_rules! painting {
+            ($file:literal) => {
+                WallpaperSource::Painting(include_bytes!(concat!("../assets/wallpapers/", $file, ".jpg")))
+            };
+        }
+        let wallpapers = [
+            ("paper", "Paper", WallpaperSource::Paper, Palette::new(0xFFFFFF, 0x0F0F10, 0x0F0F10), 0.0),
+            ("moss", "Moss", WallpaperSource::Moss, Palette::new(0x10261E, 0xFF9C7D, 0xFFDD8F), 0.0),
+            ("misty-hills", "Misty hills", painting!("misty-hills"), Palette::new(0x121D22, 0xFFA283, 0xFFE7B0), 0.20),
+            ("pines", "Pines", painting!("pines"), Palette::new(0x0F1B18, 0xFFA983, 0xF6EBBE), 0.16),
+            ("still-water", "Still water", painting!("still-water"), Palette::new(0x0F202B, 0xFFABA3, 0xFFEBB5), 0.24),
+            ("dunes", "Dunes", painting!("dunes"), Palette::new(0x23120F, 0x93E0D0, 0xFFEBC0), 0.30),
+            ("afternoon", "Afternoon", painting!("afternoon"), Palette::new(0x1C1411, 0xFF9E7C, 0xFFE3A1), 0.0),
+            ("marbled-ink", "Marbled ink", painting!("marbled-ink"), Palette::new(0x12152A, 0xFFA0B2, 0xFFE2A0), 0.05),
+            ("plain", "Plain", WallpaperSource::Plain, Palette::new(0x15181A, 0xFF9C7D, 0xFFDD8F), 0.0),
         ];
-        for (kind, slug, name) in names {
-            r.wallpapers.push(WallpaperDef {
-                id: format!("builtin.{slug}"),
-                name: name.to_string(),
-                source: WallpaperSource::Procedural(kind),
-                origin: "builtin".into(),
-            });
+        for (slug, name, source, palette, dark) in wallpapers {
+            r.wallpapers.push(WallpaperDef { id: format!("builtin.{slug}"), name: name.into(), source, origin: "builtin".into(), palette, dark });
         }
 
+        let pair = |left, right| HandColours::Pair(ColorPair { left: rgb(left), right: rgb(right) });
         let pairs = [
-            ("coral-gold", "Coral & gold", "#ef7a63", "#e6bc55"),
-            ("teal-cream", "Teal & cream", "#5fbdb2", "#ece2c8"),
-            ("rose-peach", "Rose & peach", "#e58aa5", "#f2b98a"),
-            ("sky-lilac", "Sky & lilac", "#7fb2e0", "#c9a8e0"),
-            ("leaf-ivory", "Leaf & ivory", "#9fbf7f", "#f0ead8"),
+            ("match", "Match the wallpaper", HandColours::FromWallpaper),
+            ("ink", "Black and white", HandColours::OneColour),
+            ("coral-gold", "Coral and gold", pair(0xFF9C7D, 0xFFDD8F)),
+            ("mint-cream", "Mint and cream", pair(0x93E0D0, 0xFFEBC0)),
+            ("rose-butter", "Rose and butter", pair(0xFFA0B2, 0xFFE7A6)),
+            ("lilac-lime", "Lilac and lime", pair(0xCDBBFA, 0xDDF0A2)),
         ];
-        for (slug, name, left, right) in pairs {
+        for (slug, name, colours) in pairs {
             r.color_pairs.push(ColorPairDef {
                 id: format!("builtin.{slug}"),
                 name: name.into(),
-                pair: ColorPair {
-                    left: hex_color(left).unwrap(),
-                    right: hex_color(right).unwrap(),
-                },
+                colours,
                 origin: "builtin".into(),
             });
         }
         r
+    }
+
+    /// The nearest of today's colour pairs to one that has been replaced.
+    pub fn renamed_pair(id: &str) -> Option<&'static str> {
+        Some(match id {
+            "builtin.teal-cream" | "builtin.leaf-ivory" => "builtin.mint-cream",
+            "builtin.rose-peach" => "builtin.rose-butter",
+            "builtin.sky-lilac" => "builtin.lilac-lime",
+            _ => return None,
+        })
     }
 
     pub fn wallpaper(&self, id: &str) -> Option<&WallpaperDef> {
@@ -145,6 +172,12 @@ impl Registry {
         // a later registration with the same id replaces the earlier one
         self.wallpapers.retain(|w| w.id != def.id);
         self.wallpapers.push(def);
+    }
+
+    /// drop everything an extension brought
+    pub fn remove_origin(&mut self, origin: &str) {
+        self.wallpapers.retain(|w| w.origin != origin);
+        self.color_pairs.retain(|c| c.origin != origin);
     }
 
     pub fn add_color_pair(&mut self, def: ColorPairDef) {

@@ -52,12 +52,23 @@ impl LabelKind {
     }
 }
 
-/// pitch class spellings, sharps first
-const SHARP_NAMES: [&str; 12] = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
-const FLAT_NAMES: [&str; 12] = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
+const LETTERS: [&str; 7] = ["C", "D", "E", "F", "G", "A", "B"];
 /// fixed-do names in the italian pattern
-const FIXED_DO_SHARP: [&str; 12] = ["Do", "Do♯", "Re", "Re♯", "Mi", "Fa", "Fa♯", "Sol", "Sol♯", "La", "La♯", "Si"];
-const FIXED_DO_FLAT: [&str; 12] = ["Do", "Re♭", "Re", "Mi♭", "Mi", "Fa", "Sol♭", "Sol", "La♭", "La", "Si♭", "Si"];
+const FIXED_DO: [&str; 7] = ["Do", "Re", "Mi", "Fa", "Sol", "La", "Si"];
+
+/// a pitch by name, spelled the way the sheet music spells it
+fn named(pitch: u8, key_sig: i8, letters: &[&str; 7]) -> String {
+    let (step, alter) = crate::render::sheet_model::spell(pitch, key_sig);
+    let sign = match alter {
+        0 => "",
+        a if a > 1 => "♯♯",
+        1 => "♯",
+        -1 => "♭",
+        _ => "♭♭",
+    };
+    format!("{}{sign}", letters[step.rem_euclid(7) as usize])
+}
+
 /// movable-do syllables by scale degree, chromatic steps spelled simply
 const MOVABLE_DO: [&str; 12] = ["Do", "Di", "Re", "Ri", "Mi", "Fa", "Fi", "Sol", "Si", "La", "Li", "Ti"];
 
@@ -76,11 +87,10 @@ pub fn tonic_pitch_class(key_sig: i8) -> u8 {
 /// out-of-scale notes, octaves for non-C keys, finger hints when absent
 pub fn label_for(kind: LabelKind, pitch: u8, key_sig: i8, finger: Option<u8>) -> Option<String> {
     let pc = (pitch % 12) as usize;
-    let sharp_key = key_sig >= 0;
     match kind {
         LabelKind::None => None,
-        LabelKind::English => Some(if sharp_key { SHARP_NAMES[pc] } else { FLAT_NAMES[pc] }.to_string()),
-        LabelKind::FixedDo => Some(if sharp_key { FIXED_DO_SHARP[pc] } else { FIXED_DO_FLAT[pc] }.to_string()),
+        LabelKind::English => Some(named(pitch, key_sig, &LETTERS)),
+        LabelKind::FixedDo => Some(named(pitch, key_sig, &FIXED_DO)),
         LabelKind::Octaves => {
             if pc == 0 {
                 // midi 60 is middle c — C4 in scientific pitch notation

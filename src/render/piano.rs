@@ -2,224 +2,173 @@
 
 use macroquad::prelude::*;
 
+use crate::labels::{label_for, LabelKind};
 use crate::midi::Hand;
-use crate::registry::ColorPair;
+use crate::render::gfx::{alpha, fade, rgb, Shape};
+use crate::render::palette::{rich, Palette, INK, LIME, LIME_EDGE, SOFT};
+use crate::render::words::{Fonts, Weight};
 
 pub const LOWEST: u8 = 21; // A0
 pub const HIGHEST: u8 = 108; // C8
+const WHITE_KEYS: f32 = 52.0;
+/// black keys reach this far down the whites
+const BLACK_REACH: f32 = 0.61;
 
 pub fn is_black(p: u8) -> bool {
     matches!(p % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-/// Everything about where keys sit, recomputed when the window changes.
+/// Where every key sits, recomputed when the window changes.
+#[derive(Clone)]
 pub struct PianoLayout {
-    pub white_w: f32,
-    pub black_w: f32,
-    pub keys_h: f32,
+    pub rect: Rect,
     /// y of the top of the keys — the line notes fall towards
     pub top: f32,
+    pub white_w: f32,
     /// left edge and width per pitch
     pub x: [f32; 128],
     pub w: [f32; 128],
 }
 
 impl PianoLayout {
+    /// the keyboard across the bottom of the window
     pub fn new(screen_w: f32, screen_h: f32) -> Self {
-        let white_count = (LOWEST..=HIGHEST).filter(|&p| !is_black(p)).count();
-        let keys_h = (screen_h * 0.185).clamp(90.0, 240.0);
-        let white_w = screen_w / white_count as f32;
-        let black_w = white_w * 0.58;
-        let top = screen_h - keys_h;
+        // never so tall that the keys look like planks
+        let h = (screen_h * 0.205).clamp(96.0, 300.0).min(screen_w / WHITE_KEYS * 9.0);
+        Self::fit(Rect::new(0.0, screen_h - h, screen_w, h))
+    }
 
+    pub fn fit(rect: Rect) -> Self {
+        let white_w = rect.w / WHITE_KEYS;
         let mut x = [0f32; 128];
         let mut w = [white_w; 128];
-
-        // whites in order
-        let mut i = 0;
-        for p in LOWEST..=HIGHEST {
-            if !is_black(p) {
-                x[p as usize] = i as f32 * white_w;
-                i += 1;
-            }
-        }
-        // blacks sit on the boundary after the white key below them
+        let mut next = rect.x;
         for p in LOWEST..=HIGHEST {
             if is_black(p) {
-                let mut below = p - 1;
-                while is_black(below) {
-                    below -= 1;
-                }
-                x[p as usize] = x[below as usize] + white_w - black_w / 2.0;
-                w[p as usize] = black_w;
+                w[p as usize] = white_w * 0.6;
+                x[p as usize] = next - white_w * 0.3;
+            } else {
+                x[p as usize] = next;
+                next += white_w;
             }
         }
+        PianoLayout { rect, top: rect.y, white_w, x, w }
+    }
 
-        PianoLayout { white_w, black_w, keys_h, top, x, w }
+    pub fn centre(&self, p: u8) -> f32 {
+        self.x[p as usize] + self.w[p as usize] / 2.0
     }
 
     /// which key is at a screen position, if any — for clicking the piano
-    pub fn key_at(&self, px: f32, py: f32, screen_h: f32) -> Option<u8> {
-        if py < self.top || py > screen_h {
+    pub fn key_at(&self, px: f32, py: f32) -> Option<u8> {
+        if !self.rect.contains(vec2(px, py)) {
             return None;
         }
+        let over = |p: &u8| (self.x[*p as usize]..self.x[*p as usize] + self.w[*p as usize]).contains(&px);
         // blacks first: they sit on top
-        for p in LOWEST..=HIGHEST {
-            if is_black(p)
-                && px >= self.x[p as usize]
-                && px < self.x[p as usize] + self.w[p as usize]
-                && py < self.top + self.keys_h * 0.62
-            {
-                return Some(p);
-            }
-        }
-        for p in LOWEST..=HIGHEST {
-            if !is_black(p) && px >= self.x[p as usize] && px < self.x[p as usize] + self.w[p as usize] {
-                return Some(p);
-            }
-        }
-        None
+        let on_black = py < self.top + self.rect.h * BLACK_REACH;
+        (LOWEST..=HIGHEST)
+            .filter(|p| is_black(*p) && on_black)
+            .find(over)
+            .or_else(|| (LOWEST..=HIGHEST).filter(|p| !is_black(*p)).find(over))
     }
 }
 
 /// The visible state of one key for a frame.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct KeyLight {
+    /// 0..1
     pub on: f32,
+    /// the hand whose colour it wears; keys you hold yourself are lime
     pub hand: Option<Hand>,
 }
 
-#[allow(dead_code)]
-fn shade(c: [f32; 3], f: f32) -> Color {
-    Color::new((c[0] * f).min(1.0), (c[1] * f).min(1.0), (c[2] * f).min(1.0), 1.0)
+pub type KeyLights = [Option<KeyLight>; 128];
+
+/// what to write on the keys
+pub struct KeyWords<'a> {
+    pub fonts: &'a Fonts,
+    pub kind: LabelKind,
+    pub key_sig: i8,
 }
 
-pub fn hand_color(pair: &ColorPair, hand: Hand) -> [f32; 3] {
-    match hand {
-        Hand::L => pair.left,
-        Hand::R => pair.right,
-    }
-}
+/// Draw the keyboard: white and black, with thin lines between the keys.
+/// Those that sound are filled with the colour of their hand.
+pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette, words: Option<&KeyWords>) {
+    let Rect { x: left, y: top, w: wide, h: kh } = layout.rect;
+    let s = kh / 184.0;
+    let between = rgb(0xD6D6DA);
+    let light = |p: u8| lights[p as usize].filter(|l| l.on > 0.01);
+    let color = |l: &KeyLight| l.hand.map(|h| palette.sounding(h)).unwrap_or(LIME);
+    let edge = |c: Color| if c == LIME { LIME_EDGE } else { rich(c, 0.42, 1.0) };
 
-/// Draw the keyboard. `lights` holds per-pitch intensity 0..1 and the hand.
-pub fn draw_keyboard(layout: &PianoLayout, lit: &[Option<KeyLight>; 128], pair: &ColorPair, _screen_h: f32) {
-    let top = layout.top;
-    let kh = layout.keys_h;
+    draw_rectangle(left, top, wide, kh, between);
 
-    // the bed the keys sit on
-    draw_rectangle(0.0, top, layout.white_w * 52.0 + 2.0, kh + 2.0, Color::new(0.03, 0.03, 0.035, 1.0));
-
-    // white keys
-    for p in LOWEST..=HIGHEST {
-        if is_black(p) {
-            continue;
-        }
-        let x = layout.x[p as usize];
-        let w = layout.w[p as usize];
-        let light = lit[p as usize].and_then(|l| if l.on > 0.01 { Some(l) } else { None });
-        let sink = light.map(|l| l.on * 2.5).unwrap_or(0.0);
-
-        // body: ivory with a soft shadow at the very top
-        let steps = 8;
-        for s in 0..steps {
-            let t0 = s as f32 / steps as f32;
-            let y0 = top + (kh - 4.0) * t0;
-            let hh = (kh - 4.0) / steps as f32 + 0.5;
-            let shade_t = 0.82 + 0.18 * (t0 * 3.0).min(1.0);
-            let warm = Color::new(0.96 * shade_t, 0.94 * shade_t, 0.90 * shade_t, 1.0);
-            draw_rectangle(x + 0.5, y0 + sink, w - 1.0, hh, warm);
+    let gap = (layout.white_w * 0.02).clamp(0.4, 0.75);
+    let round = (6.0 * s).min(layout.white_w * 0.2);
+    for p in (LOWEST..=HIGHEST).filter(|p| !is_black(*p)) {
+        let rect = Rect::new(layout.x[p as usize] + gap, top, layout.white_w - gap * 2.0, kh - 1.0);
+        let key = Shape::radii(rect, 0.0, round);
+        let lit = light(p);
+        key.fill(WHITE);
+        // the front edge catches less light
+        key.cut(top + kh - 5.0 * s, f32::MAX).fill(rgb(0xEDEDEF));
+        if let Some(l) = lit {
+            let c = color(&l);
+            key.fill(fade(c, l.on));
+            key.outline((1.5 * s).max(1.0), fade(edge(c), l.on));
         }
 
-        if let Some(l) = light {
-            let rgb = hand_color(pair, l.hand.unwrap_or(Hand::R));
-            // the colour wells up from the bottom of the key
-            let glow_h = (kh - 4.0) * (0.35 + 0.65 * l.on);
-            let gy = top + (kh - 4.0) - glow_h + sink;
-            let steps = 6;
-            for s in 0..steps {
-                let t = s as f32 / steps as f32;
-                let alpha = t * l.on * 0.85;
-                draw_rectangle(
-                    x + 0.5,
-                    gy + glow_h * t,
-                    w - 1.0,
-                    glow_h / steps as f32 + 0.5,
-                    Color::new(rgb[0], rgb[1], rgb[2], alpha.min(1.0)),
-                );
-            }
-            // bright lip at the bottom edge
-            draw_rectangle(x + 0.5, top + kh - 7.0 + sink, w - 1.0, 3.0, Color::new(rgb[0], rgb[1], rgb[2], l.on));
-        }
-
-        // the gap between keys
-        draw_rectangle(x + w - 1.0, top, 1.0, kh - 4.0, Color::new(0.10, 0.10, 0.11, 1.0));
-    }
-
-    // black keys
-    for p in LOWEST..=HIGHEST {
-        if !is_black(p) {
-            continue;
-        }
-        let x = layout.x[p as usize];
-        let w = layout.w[p as usize];
-        let bh = kh * 0.62;
-        let light = lit[p as usize].and_then(|l| if l.on > 0.01 { Some(l) } else { None });
-        let sink = light.map(|l| l.on * 2.0).unwrap_or(0.0);
-
-        // body: near-black with a lighter face towards the bottom edge
-        let steps = 6;
-        for s in 0..steps {
-            let t0 = s as f32 / steps as f32;
-            let y0 = top + (bh - 4.0) * t0;
-            let hh = (bh - 4.0) / steps as f32 + 0.5;
-            let base = 0.06 + 0.10 * t0;
-            draw_rectangle(x, y0 + sink, w, hh, Color::new(base, base, base * 1.15, 1.0));
-        }
-        // front face highlight strip
-        draw_rectangle(x, top + bh - 5.0 + sink, w, 2.0, Color::new(0.28, 0.28, 0.3, 1.0));
-
-        if let Some(l) = light {
-            let rgb = hand_color(pair, l.hand.unwrap_or(Hand::R));
-            let alpha = (l.on * 0.9).min(1.0);
-            draw_rectangle(x, top + sink, w, bh - 4.0, Color::new(rgb[0] * 0.55, rgb[1] * 0.55, rgb[2] * 0.55, alpha * 0.8));
-            draw_rectangle(x, top + bh - 6.0 + sink, w, 3.0, Color::new(rgb[0], rgb[1], rgb[2], alpha));
-        }
-    }
-}
-
-/// written on the keys themselves — note names at the bottom of the whites,
-/// octave numbers on the C's, whatever the label kind asks for
-pub fn draw_key_labels(layout: &PianoLayout, kind: crate::labels::LabelKind, key_sig: i8, font: &Font) {
-    if kind == crate::labels::LabelKind::None {
-        return;
-    }
-    let kh = layout.keys_h;
-    for p in LOWEST..=HIGHEST {
-        let Some(text) = crate::labels::label_for(kind, p, key_sig, None) else { continue };
-        let black = is_black(p);
-        let size = if black { 8u16 } else { 10u16 };
-        let dims = measure_text(&text, Some(font), size, 1.0);
-        let w = layout.w[p as usize];
-        if dims.width > w + 4.0 {
-            continue;
-        }
-        let x = layout.x[p as usize] + (w - dims.width) / 2.0;
-        // whites carry their words near the bottom; blacks, on the front face
-        let y = if black {
-            layout.top + kh * 0.62 - 6.0
-        } else {
-            layout.top + kh - 8.0
+        let Some(words) = words else { continue };
+        let struck = lit.is_some_and(|l| l.on > 0.5);
+        let written = match words.kind {
+            LabelKind::None => (p == 60).then(|| "C4".to_string()),
+            kind => label_for(kind, p, words.key_sig, None),
         };
-        let color = if black {
-            Color::new(0.75, 0.72, 0.66, 0.55)
-        } else {
-            Color::new(0.20, 0.19, 0.17, 0.5)
-        };
-        draw_text_ex(
-            &text,
-            x,
-            y,
-            TextParams { font: Some(font), font_size: size, color, ..Default::default() },
-        );
+        let name = if struck { written.or_else(|| label_for(LabelKind::English, p, words.key_sig, None)) } else { written };
+        let size = (12.5 * s).min(rect.w * 0.56);
+        if let Some(name) = name.filter(|_| size >= 6.0) {
+            let size = size * (rect.w * 0.9 / words.fonts.width(&name, size, Weight::Medium)).min(1.0);
+            let (weight, strength) = if struck { (Weight::Semi, 1.0) } else { (Weight::Regular, SOFT) };
+            words.fonts.centred(&name, rect.x + rect.w / 2.0, top + kh - 18.0 * s, size, weight, alpha(INK, strength));
+        }
+    }
+
+    let tall = kh * BLACK_REACH;
+    for p in (LOWEST..=HIGHEST).filter(|p| is_black(*p)) {
+        let key = Shape::radii(Rect::new(layout.x[p as usize], top, layout.w[p as usize], tall), 0.0, (4.0 * s).min(layout.w[p as usize] * 0.25));
+        key.fill(INK);
+        if let Some(l) = light(p) {
+            key.fill(fade(color(&l), l.on));
+            key.outline((1.5 * s).max(1.0), fade(edge(color(&l)), l.on));
+        }
+    }
+
+    // the line the notes land on
+    draw_rectangle(left, top - 1.0, wide, 2.0, INK);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_eighty_eight_keys_fit_the_width() {
+        let layout = PianoLayout::fit(Rect::new(10.0, 100.0, 1040.0, 92.0));
+        assert_eq!(layout.x[LOWEST as usize], 10.0);
+        let last = HIGHEST as usize;
+        assert!((layout.x[last] + layout.w[last] - 1050.0).abs() < 0.01);
+        // the black key between C4 and D4 straddles the line between them
+        let edge = layout.x[62];
+        assert!((layout.centre(61) - edge).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_mouse_finds_black_keys_first() {
+        let layout = PianoLayout::fit(Rect::new(0.0, 100.0, 1040.0, 100.0));
+        let on_c_sharp = layout.centre(61);
+        assert_eq!(layout.key_at(on_c_sharp, 110.0), Some(61));
+        assert!(!is_black(layout.key_at(on_c_sharp, 190.0).unwrap()), "below the black keys only whites remain");
+        assert_eq!(layout.key_at(on_c_sharp, 90.0), None);
     }
 }

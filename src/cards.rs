@@ -1,0 +1,368 @@
+//! Cards: what is laid over the whole window until you have answered it. They
+//! look and work the same on Home and in the player.
+
+use macroquad::prelude::*;
+
+use crate::app::App;
+use crate::extension::{Action, Capability, Extension};
+use crate::keys;
+use crate::landing::reached;
+use crate::library::{describe_last_played, fmt_hours_minutes, Attempt, PieceEntry};
+use crate::render::gfx::{disc, fill, stroke};
+use crate::render::palette::{EDGE, IDLE, INK, LINE, SOFT};
+use crate::render::words::Weight;
+use crate::ui::{Face, Ui};
+
+/// above everything else that floats
+const LAYER: u8 = 9;
+
+pub enum Card {
+    /// before someone else's program runs for the first time; `then` is what
+    /// you were about to have it do, and with which piece
+    Allow { extension: Extension, then: Option<(Action, String)> },
+    /// the choices that come with an action
+    Act { extension: Extension, action: Action, chosen: Vec<usize>, piece: String },
+    RemoveExtension(Extension),
+    /// a piece by its id, and what its names are being changed to
+    Rename { piece: String, title: String, composer: String },
+    RemovePiece(String),
+    /// how a piece is coming along
+    Progress(String),
+}
+
+/// is something in front of everything?
+pub fn showing(app: &App) -> bool {
+    app.card.is_some() || app.shoot.is_some()
+}
+
+/// before anything answers the mouse
+pub fn announce(app: &App, ui: &mut Ui, sw: f32, sh: f32) {
+    if showing(app) {
+        ui.cover(LAYER, Rect::new(0.0, 0.0, sw, sh));
+    }
+}
+
+pub fn update_and_draw(app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
+    if !showing(app) {
+        return;
+    }
+    ui.on_layer(LAYER);
+    draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.32));
+    let place = Place { sw, sh };
+    if app.shoot.is_some() {
+        filming(app, ui, place);
+    } else if let Some(card) = app.card.take() {
+        // Escape is the same as saying no
+        let left = !ui.typing() && keys::pressed(KeyCode::Escape);
+        if let Some(card) = draw(app, ui, place, card).filter(|_| !left) {
+            app.card = Some(card);
+        }
+    }
+    ui.on_layer(0);
+}
+
+#[derive(Clone, Copy)]
+struct Place {
+    sw: f32,
+    sh: f32,
+}
+
+impl Place {
+    /// room for a card this wide, inside its edges
+    fn inner(self, w: f32) -> f32 {
+        w.min(self.sw - 32.0) - 64.0
+    }
+
+    /// the card itself, in the middle; returns where its contents begin
+    fn card(self, ui: &Ui, inner: f32, h: f32) -> (Rect, f32) {
+        let w = inner + 64.0;
+        let card = Rect::new(((self.sw - w) / 2.0).round(), ((self.sh - h) / 2.0).max(8.0).round(), w, h.round());
+        ui.sheet(card, 20.0);
+        (card, card.x + 32.0)
+    }
+}
+
+/// how tall a paragraph will be
+fn tall(ui: &Ui, text: &str, size: f32, room: f32) -> f32 {
+    ui.fonts.wrap(text, size, Weight::Regular, room).len() as f32 * (size * 1.45).round() + size * 0.3
+}
+
+/// two buttons along the foot of a card: `Some(true)` for the second
+fn answer(ui: &mut Ui, card: Rect, no: &str, yes: &str) -> Option<bool> {
+    let half = (card.w - 64.0 - 10.0) / 2.0;
+    let (x, y) = (card.x + 32.0, card.y + card.h - 72.0);
+    if ui.button(Rect::new(x, y, half, 40.0), None, no, Face::Plain) {
+        Some(false)
+    } else if ui.button(Rect::new(x + half + 10.0, y, half, 40.0), None, yes, Face::Primary) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// gives the card back if it stays
+fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
+    match card {
+        Card::Allow { extension, then } => match allow(ui, place, &extension) {
+            None => Some(Card::Allow { extension, then }),
+            Some(yes) => {
+                if yes {
+                    app.allow_extension(&extension);
+                }
+                if let Some((action, piece)) = then.filter(|_| yes && app.host.is_running(&extension.id)) {
+                    app.act(&extension, &action, &piece);
+                }
+                // which may have put up a card of its own
+                app.card.take()
+            }
+        },
+        Card::Act { extension, action, mut chosen, piece } => {
+            let title = app.library.piece(&piece).filter(|_| action.is_for_a_piece()).map(|p| p.title.clone()).unwrap_or_default();
+            match act(ui, place, &action, &mut chosen, &title) {
+                None => Some(Card::Act { extension, action, chosen, piece }),
+                Some(yes) => {
+                    if yes {
+                        app.perform(&extension, &action, &chosen, &piece);
+                    }
+                    None
+                }
+            }
+        }
+        Card::RemoveExtension(extension) => {
+            let words = "Its files are deleted from this app. A file you added it from stays where it is.";
+            match question(ui, place, &format!("Remove {}?", extension.name), words, "Keep it", "Remove") {
+                None => Some(Card::RemoveExtension(extension)),
+                Some(yes) => {
+                    if yes {
+                        app.remove_extension(&extension);
+                    }
+                    None
+                }
+            }
+        }
+        Card::RemovePiece(piece) => {
+            let entry = app.library.piece(&piece)?;
+            let words = "Its grades, bookmarks and practice time go with it, and so does the app's own copy. A file you added it from stays where it is.";
+            match question(ui, place, &format!("Remove “{}”?", entry.title), words, "Keep it", "Remove") {
+                None => Some(Card::RemovePiece(piece)),
+                Some(yes) => {
+                    if yes {
+                        app.remove_piece(&piece);
+                    }
+                    None
+                }
+            }
+        }
+        Card::Progress(piece) => {
+            let done = progress(ui, place, app.library.piece(&piece)?);
+            (!done).then_some(Card::Progress(piece))
+        }
+        Card::Rename { piece, mut title, mut composer } => match rename(ui, place, &mut title, &mut composer) {
+            None => Some(Card::Rename { piece, title, composer }),
+            Some(yes) => {
+                if yes {
+                    app.rename_piece(&piece, &title, &composer);
+                }
+                ui.stop_typing();
+                None
+            }
+        },
+    }
+}
+
+fn question(ui: &mut Ui, place: Place, title: &str, words: &str, no: &str, yes: &str) -> Option<bool> {
+    let inner = place.inner(460.0);
+    let (card, x) = place.card(ui, inner, 66.0 + tall(ui, words, 14.0, inner) + 98.0);
+    ui.text(&ui.fonts.fit(title, 20.0, Weight::Semi, inner), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    ui.paragraph(words, x, card.y + 66.0, inner, 14.0, SOFT);
+    answer(ui, card, no, yes)
+}
+
+fn allow(ui: &mut Ui, place: Place, extension: &Extension) -> Option<bool> {
+    let capabilities: Vec<Capability> = extension.program.as_ref().map(|p| p.capabilities.clone()).unwrap_or_default();
+    let warning = "It runs its own program on this computer, able to do anything an app you open can do. Turn it on only if you trust where it came from.";
+    let inner = place.inner(460.0);
+    let list = if capabilities.is_empty() { 0.0 } else { 34.0 + capabilities.len() as f32 * 28.0 };
+    let (card, x) = place.card(ui, inner, 66.0 + tall(ui, warning, 14.0, inner) + 8.0 + list + 98.0);
+    let title = ui.fonts.fit(&format!("Turn on {}?", extension.name), 20.0, Weight::Semi, inner);
+    ui.text(&title, x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    let mut y = ui.paragraph(warning, x, card.y + 66.0, inner, 14.0, SOFT) + 14.0;
+    if !capabilities.is_empty() {
+        ui.text("In the player it can", x, y + 14.0, 14.0, Weight::Semi, 1.0);
+        y += 28.0;
+        for capability in capabilities {
+            disc(x + 4.0, y + 10.0, 2.5, ui.ink(1.0));
+            ui.text(capability.meaning(), x + 18.0, y + 15.0, 14.0, Weight::Regular, 1.0);
+            y += 28.0;
+        }
+    }
+    answer(ui, card, "Not now", "Turn it on")
+}
+
+/// an integration's own card: a name, a sentence, and rows to choose from
+fn act(ui: &mut Ui, place: Place, action: &Action, chosen: &mut [usize], piece: &str) -> Option<bool> {
+    let inner = place.inner(520.0);
+    let named = if piece.is_empty() { 0.0 } else { 26.0 };
+    let hint = if action.hint.is_empty() { 0.0 } else { tall(ui, &action.hint, 14.0, inner) + 4.0 };
+    // a low window has the rows closer together, so that the buttons fit
+    let (count, rest) = (action.choices.len() as f32, 68.0 + named + hint + 92.0);
+    let row = ((place.sh - 16.0 - rest) / count.max(1.0)).clamp(66.0, 80.0);
+    let (card, x) = place.card(ui, inner, rest + count * row);
+    ui.text(&ui.fonts.fit(&action.label, 20.0, Weight::Semi, inner), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    let mut y = card.y + 68.0;
+    if named > 0.0 {
+        ui.text(&ui.fonts.fit(piece, 14.0, Weight::Regular, inner), x, y + 8.0, 14.0, Weight::Regular, SOFT);
+        y += named;
+    }
+    if hint > 0.0 {
+        ui.paragraph(&action.hint, x, y - 4.0, inner, 14.0, SOFT);
+        y += hint;
+    }
+    for (choice, chosen) in action.choices.iter().zip(chosen) {
+        ui.text(&choice.label, x, y + 16.0, 14.0, Weight::Semi, 1.0);
+        let options: Vec<&str> = choice.options.iter().map(String::as_str).collect();
+        if let Some(i) = ui.segments(Rect::new(x, y + 26.0, inner, 38.0), &options, *chosen) {
+            *chosen = i;
+        }
+        y += row;
+    }
+    let go = if action.button.is_empty() { "Start" } else { &action.button };
+    answer(ui, card, "Cancel", go)
+}
+
+fn rename(ui: &mut Ui, place: Place, title: &mut String, composer: &mut String) -> Option<bool> {
+    let inner = place.inner(460.0);
+    let (card, x) = place.card(ui, inner, 312.0);
+    ui.text("Rename", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    // Enter says yes, but not on the frame it only finished a field
+    let enter = keys::pressed(KeyCode::Enter);
+    let mut y = card.y + 72.0;
+    for (id, label, value) in [("rename-title", "Title", title), ("rename-composer", "Composer", composer)] {
+        ui.text(label, x, y + 14.0, 14.0, Weight::Semi, 1.0);
+        ui.text_field(id, Rect::new(x, y + 24.0, inner, 42.0), value, "", None);
+        y += 80.0;
+    }
+    if enter { Some(true) } else { answer(ui, card, "Cancel", "Save") }
+}
+
+/// The best grade, the time put in and how far you have got, then every graded
+/// pass in a row. True once you are done looking.
+fn progress(ui: &mut Ui, place: Place, piece: &PieceEntry) -> bool {
+    const PLOT: f32 = 140.0;
+    let inner = place.inner(600.0);
+    let none = piece.attempts.is_empty();
+    let (card, x) = place.card(ui, inner, if none { 386.0 } else { 520.0 });
+    ui.text("Progress", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    ui.text(&ui.fonts.fit(&piece.title, 14.0, Weight::Regular, inner), x, card.y + 72.0, 14.0, Weight::Regular, SOFT);
+    ui.text_right(&describe_last_played(piece.last_played, miniquad::date::now()), x + inner, card.y + 48.0, 13.0, Weight::Regular, SOFT);
+
+    let (bar, share) = reached(piece);
+    let (minutes, days) = piece.practised();
+    let figures = [
+        ("Best grade", piece.best().map_or("None yet".into(), |a| a.grade.clone()), piece.best().map_or(String::new(), |a| format!("{} right", percent(a.accuracy)))),
+        ("Practice time", fmt_hours_minutes(minutes), match days {
+            // earlier versions only counted all the pieces together
+            0 => "Counted from now on".into(),
+            _ if minutes < 0.5 => "Less than a minute so far".into(),
+            1 => "On 1 day".into(),
+            n => format!("On {n} days"),
+        }),
+        ("Reached", percent(share), bar),
+    ];
+    let y = card.y + 118.0;
+    let column = inner / 3.0;
+    for (i, (label, value, more)) in figures.iter().enumerate() {
+        let x = x + i as f32 * column;
+        ui.text(label, x, y, 13.0, Weight::Regular, SOFT);
+        ui.text(&ui.fonts.fit(value, 26.0, Weight::Semi, column - 12.0), x, y + 36.0, 26.0, Weight::Semi, 1.0);
+        ui.text(&ui.fonts.fit(more, 13.0, Weight::Regular, column - 12.0), x, y + 60.0, 13.0, Weight::Regular, SOFT);
+    }
+
+    let y = y + 104.0;
+    ui.text("Notes you got right", x, y, 14.0, Weight::Semi, 1.0);
+    let plot = Rect::new(x + 48.0, y + 24.0, inner - 58.0, PLOT);
+    if none {
+        let words = "Play it to the end in Melody, Rhythm or Recital, and the result shows here. The next one goes beside it.";
+        ui.paragraph(words, x, y + 12.0, inner, 14.0, SOFT);
+    } else {
+        passes(ui, plot, &piece.attempts, (x + inner, y));
+    }
+    ui.button(Rect::new(x, card.y + card.h - 72.0, inner, 40.0), None, "Done", Face::Primary)
+}
+
+/// every graded pass, oldest first, each as far from the next. The words beside
+/// the heading are about the latest one, or the one under the mouse.
+fn passes(ui: &mut Ui, plot: Rect, passes: &[Attempt], words_at: (f32, f32)) {
+    for share in [0.0, 0.5, 1.0] {
+        let y = plot.y + plot.h * (1.0 - share);
+        draw_rectangle(plot.x, y.round(), plot.w, 1.0, LINE);
+        ui.text_right(&percent(share), plot.x - 10.0, y + 5.0, 13.0, Weight::Regular, SOFT);
+    }
+    let last = passes.len() - 1;
+    // a dot keeps clear of either end; a single one stands in the middle
+    let (from, wide) = (plot.x + 8.0, plot.w - 16.0);
+    let at = |i: usize| {
+        let along = if last == 0 { 0.5 } else { i as f32 / last as f32 };
+        vec2(from + wide * along, plot.y + plot.h * (1.0 - passes[i].accuracy.clamp(0.0, 1.0)))
+    };
+    let around = Rect::new(plot.x - 6.0, plot.y - 14.0, plot.w + 12.0, plot.h + 28.0);
+    let pointed = ui.hovering(around).then(|| ((ui.mouse.x - from) / wide * last as f32).round().clamp(0.0, last as f32) as usize);
+
+    if let Some(i) = pointed {
+        draw_rectangle(at(i).x.round(), plot.y, 1.0, plot.h, IDLE);
+    }
+    let points: Vec<Vec2> = (0..=last).map(at).collect();
+    stroke(&points, false, 2.0, INK);
+    let shown = pointed.unwrap_or(last);
+    for (i, p) in points.iter().enumerate() {
+        let r = if i == shown { 5.5 } else { 4.0 };
+        disc(p.x, p.y, r + 2.0, WHITE);
+        disc(p.x, p.y, r, INK);
+    }
+
+    let now = miniquad::date::now();
+    let when = |i: usize| describe_last_played(Some(passes[i].date), now);
+    let pass = &passes[shown];
+    let mut mode = pass.mode.clone();
+    if let Some(first) = mode.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let words = format!("{}: {}, graded {} in {mode}", when(shown), percent(pass.accuracy), pass.grade);
+    ui.text_right(&words, words_at.0, words_at.1, 13.0, Weight::Regular, SOFT);
+    let below = plot.y + plot.h + 22.0;
+    if last > 0 && when(0) != when(last) {
+        ui.text(&when(0), plot.x, below, 13.0, Weight::Regular, SOFT);
+        ui.text_right(&when(last), plot.x + plot.w, below, 13.0, Weight::Regular, SOFT);
+    }
+}
+
+/// a share in whole percent; all of it only when it is
+fn percent(share: f32) -> String {
+    let rounded = (share * 100.0).round();
+    format!("{:.0}%", if share < 1.0 { rounded.min(99.0) } else { rounded })
+}
+
+/// how a film is coming along
+fn filming(app: &mut App, ui: &mut Ui, place: Place) {
+    let Some(shoot) = &app.shoot else { return };
+    let (along, left, name) = (shoot.along(), shoot.seconds_left(), shoot.title.clone());
+    let inner = place.inner(460.0);
+    let (card, x) = place.card(ui, inner, 250.0);
+    ui.text("Making the video", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    ui.text(&ui.fonts.fit(&name, 14.0, Weight::Regular, inner), x, card.y + 76.0, 14.0, Weight::Regular, SOFT);
+    let y = card.y + 108.0;
+    fill(x, y, inner, 6.0, 3.0, EDGE);
+    fill(x, y, (inner * along).max(6.0), 6.0, 3.0, INK);
+    let words = match left {
+        _ if along >= 1.0 => "Finishing".to_string(),
+        None => "Getting ready".into(),
+        Some(s) if s < 60.0 => "Less than a minute left".into(),
+        Some(s) if s < 120.0 => "About a minute left".into(),
+        Some(s) => format!("About {:.0} minutes left", s / 60.0),
+    };
+    ui.text(&words, x, y + 32.0, 13.0, Weight::Regular, SOFT);
+    ui.text_right(&format!("{:.0}%", along * 100.0), x + inner, y + 32.0, 13.0, Weight::Regular, 1.0);
+    if ui.button(Rect::new(x, card.y + card.h - 72.0, inner, 40.0), None, "Stop", Face::Plain) {
+        app.stop_filming();
+    }
+}

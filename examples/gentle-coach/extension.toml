@@ -1,0 +1,10 @@
+[extension]
+id = "gentle-coach"
+name = "Gentle coach"
+version = "1.0.0"
+kind = "integration"
+
+[integration]
+engine = "process"
+entry = "coach.py"
+capabilities = ["events.subscribe", "player.control"]

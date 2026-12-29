@@ -86,26 +86,40 @@ fn tick_seconds(tempo_map: &[(u64, u32)], division: u16, tick: u64) -> f32 {
     (seconds + (tick - last_tick) as f64 * rate as f64 / division as f64 / 1e6) as f32
 }
 
+/// reads one track's bytes and never past its end: a damaged file gives
+/// `None`, and the track keeps whatever was read before the damage
 struct Reader<'a> {
     data: &'a [u8],
-    i: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn varlen(&mut self) -> u64 {
+    fn byte(&mut self) -> Option<u8> {
+        let (&first, rest) = self.data.split_first()?;
+        self.data = rest;
+        Some(first)
+    }
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if n > self.data.len() {
+            return None;
+        }
+        let (taken, rest) = self.data.split_at(n);
+        self.data = rest;
+        Some(taken)
+    }
+    /// at most four bytes, says the format
+    fn varlen(&mut self) -> Option<u64> {
         let mut value = 0u64;
-        loop {
-            let byte = self.data[self.i];
-            self.i += 1;
+        for _ in 0..4 {
+            let byte = self.byte()?;
             value = value << 7 | (byte & 0x7F) as u64;
             if byte < 0x80 {
-                return value;
+                return Some(value);
             }
         }
+        None
     }
 }
 
-#[allow(dead_code)]
 enum Ev {
     Note { tick: u64, ch: u8, on: bool, pitch: u8, vel: u8 },
     Pedal { tick: u64, ch: u8, down: bool },
@@ -115,92 +129,90 @@ enum Ev {
     /// a small text event holding a digit — some editors write fingerings
     /// this way: 1 for the thumb, 5 for the little finger
     FingerHint { tick: u64, finger: u8 },
-    Name(String),
 }
 
 /// Read one track's events. Tempo/key/time come back too; everything else is skipped.
-fn track_events(data: &[u8], start: usize, end: usize) -> (Vec<Ev>, Option<String>) {
-    let mut r = Reader { data, i: start };
-    let mut tick = 0u64;
-    let mut status = 0u8;
+fn track_events(data: &[u8]) -> (Vec<Ev>, Option<String>) {
     let mut out = Vec::new();
     let mut name = None;
-    while r.i < end {
-        let delta = r.varlen();
-        tick += delta;
-        if data[r.i] >= 0x80 {
-            status = data[r.i];
-            r.i += 1;
-        }
-        if status == 0xFF {
-            let kind = data[r.i];
-            r.i += 1;
-            let size = r.varlen() as usize;
-            let payload = &data[r.i..(r.i + size).min(data.len())];
-            match kind {
-                0x51 if payload.len() >= 3 => {
-                    let micros = u32::from_be_bytes([0, payload[0], payload[1], payload[2]]);
-                    out.push(Ev::Tempo { tick, micros });
-                }
-                0x59 if !payload.is_empty() => {
-                    out.push(Ev::KeySig { tick, sharps: payload[0] as i8 });
-                }
-                0x58 if payload.len() >= 2 => {
-                    out.push(Ev::TimeSig { tick, beats: payload[0], unit: payload[1] });
-                }
-                0x03 => {
-                    if name.is_none() {
-                        name = Some(String::from_utf8_lossy(payload).trim().to_string());
+    let mut r = Reader { data };
+    let mut tick = 0u64;
+    let mut running = 0u8;
+    while next_event(&mut r, &mut tick, &mut running, &mut out, &mut name).is_some() {}
+    (out, name)
+}
+
+/// `running` is the last note-style status byte. Later messages may leave
+/// theirs out, and text or system messages in between don't change it.
+fn next_event(
+    r: &mut Reader,
+    tick: &mut u64,
+    running: &mut u8,
+    out: &mut Vec<Ev>,
+    name: &mut Option<String>,
+) -> Option<()> {
+    *tick += r.varlen()?;
+    let tick = *tick;
+    let status = if *r.data.first()? >= 0x80 { r.byte()? } else { *running };
+    match status {
+        0xFF => {
+            let kind = r.byte()?;
+            let size = r.varlen()? as usize;
+            let payload = r.take(size)?;
+            match (kind, payload) {
+                (0x2F, _) => return None, // end of track
+                (0x51, &[a, b, c, ..]) => {
+                    let micros = u32::from_be_bytes([0, a, b, c]);
+                    if micros > 0 {
+                        out.push(Ev::Tempo { tick, micros });
                     }
                 }
-                0x01 | 0x05 => {
-                    let text = String::from_utf8_lossy(payload).trim().to_string();
-                    let digit = text
-                        .strip_prefix("fh:")
-                        .or_else(|| text.strip_prefix("finger:"))
-                        .unwrap_or(&text)
-                        .trim()
-                        .parse::<u8>()
-                        .ok()
-                        .filter(|f| (1..=5).contains(f));
-                    if let Some(finger) = digit {
+                (0x59, &[sharps, ..]) if (-7..=7).contains(&(sharps as i8)) => {
+                    out.push(Ev::KeySig { tick, sharps: sharps as i8 });
+                }
+                (0x58, &[beats, unit, ..]) if (1..=32).contains(&beats) && unit <= 5 => {
+                    out.push(Ev::TimeSig { tick, beats, unit });
+                }
+                (0x03, _) if name.is_none() => {
+                    *name = Some(String::from_utf8_lossy(payload).trim().to_string());
+                }
+                (0x01 | 0x05, _) => {
+                    let text = String::from_utf8_lossy(payload);
+                    let text = text.trim();
+                    let digit = text.strip_prefix("fh:").or_else(|| text.strip_prefix("finger:")).unwrap_or(text);
+                    if let Some(finger) = digit.trim().parse::<u8>().ok().filter(|f| (1..=5).contains(f)) {
                         out.push(Ev::FingerHint { tick, finger });
                     }
                 }
                 _ => {}
             }
-            r.i += size;
-        } else if status == 0xF0 || status == 0xF7 {
-            let size = r.varlen() as usize;
-            r.i += size;
-        } else {
-            let kindm = status >> 4;
-            let channel = status & 0xF;
-            let size = if kindm == 0xC || kindm == 0xD { 1 } else { 2 };
-            let d = &data[r.i..(r.i + size).min(data.len())];
-            if d.len() == size {
-                match kindm {
-                    0x9 if d[1] > 0 => out.push(Ev::Note { tick, ch: channel, on: true, pitch: d[0], vel: d[1] }),
-                    0x8 | 0x9 => out.push(Ev::Note { tick, ch: channel, on: false, pitch: d[0], vel: 0 }),
-                    0xB if d[0] == SUSTAIN_PEDAL => out.push(Ev::Pedal { tick, ch: channel, down: d[1] >= 64 }),
-                    _ => {}
-                }
-            }
-            r.i += size;
         }
+        0xF0 | 0xF7 => {
+            let size = r.varlen()? as usize;
+            r.take(size)?;
+        }
+        0x80..=0xEF => {
+            *running = status;
+            let ch = status & 0xF;
+            let first = r.byte()? & 0x7F;
+            let second = if matches!(status >> 4, 0xC | 0xD) { 0 } else { r.byte()? & 0x7F };
+            match status >> 4 {
+                0x9 if second > 0 => out.push(Ev::Note { tick, ch, on: true, pitch: first, vel: second }),
+                0x8 | 0x9 => out.push(Ev::Note { tick, ch, on: false, pitch: first, vel: 0 }),
+                0xB if first == SUSTAIN_PEDAL => out.push(Ev::Pedal { tick, ch, down: second >= 64 }),
+                _ => {}
+            }
+        }
+        // data with no message to belong to, or a message files can't hold
+        _ => return None,
     }
-    (out, name)
+    Some(())
 }
 
+#[derive(Default)]
 pub struct MidiOptions {
     /// a pitch that divides the hands, for files that hold both hands in one part
     pub split: Option<u8>,
-}
-
-impl Default for MidiOptions {
-    fn default() -> Self {
-        MidiOptions { split: None }
-    }
 }
 
 /// Parse a MIDI file into a Score: notes sorted by start time, plus engraving data.
@@ -212,24 +224,32 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     if division & 0x8000 != 0 {
         return Err("uses film timecode timing, which is not supported".into());
     }
+    if division == 0 {
+        return Err("has no timing in it".into());
+    }
 
     let header_size = u32::from_be_bytes([data[4], data[5], data[6], data[7]]) as usize;
     let mut i = 8 + header_size;
     let mut tempos: Vec<(u64, u32)> = Vec::new();
-    let mut key_sig = 0i8;
-    let mut time_sig = (4u8, 2u8);
+    // the page is engraved in one key and one metre: the ones the piece opens in
+    let mut key_sig: Option<(u64, i8)> = None;
+    let mut time_sig: Option<(u64, (u8, u8))> = None;
     let mut tracks: Vec<(Vec<Ev>, String)> = Vec::new();
 
     while i + 8 <= data.len() {
         let size = u32::from_be_bytes([data[i + 4], data[i + 5], data[i + 6], data[i + 7]]) as usize;
         if &data[i..i + 4] == b"MTrk" {
             let end = (i + 8 + size).min(data.len());
-            let (events, name) = track_events(data, i + 8, end);
+            let (events, name) = track_events(&data[i + 8..end]);
             for ev in &events {
                 match ev {
                     Ev::Tempo { tick, micros } => tempos.push((*tick, *micros)),
-                    Ev::KeySig { sharps, .. } => key_sig = *sharps,
-                    Ev::TimeSig { beats, unit, .. } => time_sig = (*beats, *unit),
+                    Ev::KeySig { tick, sharps } if key_sig.is_none_or(|(t, _)| *tick < t) => {
+                        key_sig = Some((*tick, *sharps));
+                    }
+                    Ev::TimeSig { tick, beats, unit } if time_sig.is_none_or(|(t, _)| *tick < t) => {
+                        time_sig = Some((*tick, (*beats, *unit)));
+                    }
                     _ => {}
                 }
             }
@@ -238,7 +258,14 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         i += 8 + size;
     }
     tempos.sort_by_key(|&(t, _)| t);
-    tempos.dedup_by_key(|&mut (t, _)| t);
+    // two tempos at one moment: the later one in the file is the one that holds
+    tempos.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            kept.1 = later.1;
+        }
+        same
+    });
 
     // Turn each track's events into notes, remembering the pedal for each channel.
     struct Raw {
@@ -262,7 +289,6 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         let last_tick = events.iter().map(|e| match *e {
             Ev::Note { tick, .. } | Ev::Pedal { tick, .. } => tick,
             Ev::Tempo { tick, .. } | Ev::KeySig { tick, .. } | Ev::TimeSig { tick, .. } | Ev::FingerHint { tick, .. } => tick,
-            Ev::Name(_) => 0,
         }).max().unwrap_or(0);
         let mut track_notes: Vec<Raw> = Vec::new();
 
@@ -345,10 +371,9 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     }
 
     // Hands. The parts (tracks, or channels when there is only one track) are
-    // grouped by mean pitch: parts that sit clearly below the middle of the
-    // music are the left hand. With two parts this is just "the lower one is
-    // the left hand"; with more, a bass line shared across several tracks
-    // still lands in the left hand.
+    // grouped by mean pitch: parts that sit below the middle are the left hand.
+    // With two parts this is just "the lower one is the left hand"; with more,
+    // a bass line shared across several tracks still lands in the left hand.
     let multi_track = raw.iter().map(|n| n.track).collect::<std::collections::HashSet<_>>().len() > 1;
     let part_of = move |n: &Raw| if multi_track { n.track } else { n.ch as usize };
     let mut counts: std::collections::HashMap<usize, (f64, usize)> = std::collections::HashMap::new();
@@ -359,7 +384,11 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     }
     let means: std::collections::HashMap<usize, f64> =
         counts.iter().map(|(&k, &(s, c))| (k, s / c as f64)).collect();
-    let global_mean = raw.iter().map(|n| n.pitch as f64).sum::<f64>() / raw.len() as f64;
+    // halfway between the lowest part and the highest. Every part counts once,
+    // however many notes it has, so a busy accompaniment can't drag the line down
+    let lowest = means.values().copied().fold(f64::INFINITY, f64::min);
+    let highest = means.values().copied().fold(f64::NEG_INFINITY, f64::max);
+    let middle = (lowest + highest) / 2.0;
 
     // when the whole file is one part it is usually two hands written into
     // the same stream: find the widest silent gap in the piano's middle
@@ -373,8 +402,8 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         let mut best_gap = 0usize;
         let mut best_at = 60u8;
         let mut run = 0usize;
-        for p in 48..=72usize {
-            if present[p] {
+        for (p, here) in present.iter().enumerate().take(73).skip(48) {
+            if *here {
                 if run > best_gap {
                     best_gap = run;
                     best_at = (p - run / 2) as u8;
@@ -396,8 +425,7 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         if let Some(split) = single_split {
             return if n.pitch >= split { Hand::R } else { Hand::L };
         }
-        // a part belongs to the left hand when its centre of gravity is in the bass
-        if means[&part_of(n)] < global_mean - 4.0 {
+        if means[&part_of(n)] < middle {
             Hand::L
         } else {
             Hand::R
@@ -438,27 +466,18 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     let mut kept: Vec<Note> = Vec::with_capacity(out.len());
     let mut latest: std::collections::HashMap<u8, usize> = std::collections::HashMap::new();
     for n in out {
-        if let Some(&bi) = latest.get(&n.p) {
-            if kept[bi].t == n.t {
-                if n.d > kept[bi].d {
-                    kept[bi].d = n.d;
-                }
-                if n.s > kept[bi].s {
-                    kept[bi].s = n.s;
-                }
-                if n.v > kept[bi].v {
-                    kept[bi].v = n.v;
-                }
+        if let Some(before) = latest.get(&n.p).map(|&i| &mut kept[i]) {
+            if before.t == n.t {
+                before.d = before.d.max(n.d);
+                before.s = before.s.max(n.s);
+                before.v = before.v.max(n.v);
+                before.tick_off = before.tick_off.max(n.tick_off);
                 continue;
             }
-            let gap = (n.t - kept[bi].t * 1.0) as f32;
-            let gap = (gap * 10000.0).round() / 10000.0;
-            if kept[bi].d > gap {
-                kept[bi].d = gap;
-            }
-            if kept[bi].s > gap {
-                kept[bi].s = gap;
-            }
+            let gap = ((n.t - before.t) * 10000.0).round() / 10000.0;
+            before.d = before.d.min(gap);
+            before.s = before.s.min(gap);
+            before.tick_off = before.tick_off.min(n.tick_on);
         }
         latest.insert(n.p, kept.len());
         kept.push(n);
@@ -469,8 +488,8 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         notes: kept,
         division,
         tempo_map: if tempos.is_empty() { vec![(0, 500_000)] } else { tempos },
-        key_sig,
-        time_sig,
+        key_sig: key_sig.map_or(0, |(_, k)| k),
+        time_sig: time_sig.map_or((4, 2), |(_, m)| m),
         track_names,
         duration,
     })
@@ -628,6 +647,91 @@ mod tests {
         let score = read_midi(&data, &MidiOptions::default()).unwrap();
         let got: Vec<(f32, f32)> = score.notes.iter().map(|n| (n.t, n.d)).collect();
         assert_eq!(got, vec![(0.0, 0.5)], "{got:?}");
+    }
+
+    fn hold(pitch: u8, from: u64, to: u64) -> Vec<(u64, Vec<u8>)> {
+        vec![(from, vec![0x90, pitch, 90]), (to, vec![0x80, pitch, 0])]
+    }
+
+    #[test]
+    fn broken_files_are_refused_not_fatal() {
+        let whole = midi(vec![track(hold(60, 0, 480)), track(hold(48, 0, 480))], 480);
+        for cut in 0..whole.len() {
+            let _ = read_midi(&whole[..cut], &MidiOptions::default());
+        }
+        // every single byte damaged, every way that tends to matter
+        for i in 0..whole.len() {
+            for bad in [0x00, 0x7F, 0x80, 0xF0, 0xFF] {
+                let mut data = whole.clone();
+                data[i] = bad;
+                if let Ok(score) = read_midi(&data, &MidiOptions::default()) {
+                    assert!(score.duration.is_finite());
+                    assert!(score.measure_ticks() > 0);
+                }
+            }
+        }
+        assert!(read_midi(&midi(vec![track(hold(60, 0, 480))], 0), &MidiOptions::default()).is_err());
+    }
+
+    #[test]
+    fn the_opening_key_and_metre_win() {
+        let mut events = hold(60, 0, 480);
+        events.push((0, vec![0xff, 0x59, 2, 2, 0]));
+        events.push((0, vec![0xff, 0x58, 4, 3, 2, 24, 8]));
+        events.push((960, vec![0xff, 0x59, 2, 0xFD, 0]));
+        events.push((960, vec![0xff, 0x58, 4, 4, 2, 24, 8]));
+        events.extend(hold(62, 960, 1200));
+        let score = read_midi(&midi(vec![track(events)], 480), &MidiOptions::default()).unwrap();
+        assert_eq!((score.key_sig, score.time_sig), (2, (3, 2)));
+        // nonsense is ignored rather than believed
+        let mut events = hold(60, 0, 480);
+        events.push((0, vec![0xff, 0x59, 2, 99, 0]));
+        events.push((0, vec![0xff, 0x58, 4, 0, 200, 24, 8]));
+        let score = read_midi(&midi(vec![track(events)], 480), &MidiOptions::default()).unwrap();
+        assert_eq!((score.key_sig, score.time_sig), (0, (4, 2)));
+    }
+
+    #[test]
+    fn the_last_tempo_at_a_moment_counts() {
+        let mut events = vec![(0, tempo(120.0)), (0, tempo(60.0))];
+        events.extend(hold(60, 0, 480));
+        let score = read_midi(&midi(vec![track(events)], 480), &MidiOptions::default()).unwrap();
+        assert_eq!(score.notes[0].d, 1.0);
+    }
+
+    #[test]
+    fn a_text_event_does_not_derail_running_status() {
+        let events = vec![
+            (0, vec![0x90, 60, 90]),
+            (120, vec![0xff, 0x06, 1, b'A']),
+            (240, vec![60, 0]), // still the note message from before the marker
+            (480, vec![0x90, 62, 90]),
+            (720, vec![62, 0]),
+        ];
+        let score = read_midi(&midi(vec![track(events)], 480), &MidiOptions::default()).unwrap();
+        assert_eq!(score.notes.len(), 2);
+        assert_eq!(score.notes[0].tick_off, 240);
+    }
+
+    #[test]
+    fn of_two_parts_the_lower_is_the_left_hand() {
+        // close hands, and a left hand with many more notes than the right
+        let right = hold(64, 0, 1920);
+        let left: Vec<_> = (0..16).flat_map(|i| hold(60 + (i % 3) as u8, i * 120, i * 120 + 100)).collect();
+        let score = read_midi(&midi(vec![track(right), track(left)], 480), &MidiOptions::default()).unwrap();
+        for n in &score.notes {
+            assert_eq!(n.hand, if n.track == 0 { Hand::R } else { Hand::L }, "pitch {}", n.p);
+        }
+    }
+
+    #[test]
+    fn the_page_and_the_keys_agree_on_lengths() {
+        // the same key in two parts: one overlaps the next strike, one doubles it
+        let a = [hold(60, 0, 960), hold(60, 1920, 2160)].concat();
+        let b = [hold(60, 480, 720), hold(60, 1920, 2400)].concat();
+        let score = read_midi(&midi(vec![track(a), track(b)], 480), &MidiOptions::default()).unwrap();
+        let got: Vec<_> = score.notes.iter().map(|n| (n.tick_on, n.tick_off)).collect();
+        assert_eq!(got, vec![(0, 480), (480, 720), (1920, 2400)]);
     }
 
     #[test]

@@ -2,8 +2,12 @@
 //! keyboard, or the mouse on the on-screen keys — all three arrive as
 //! the same little events, so the practice engine cannot tell them apart.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
+
+use macroquad::prelude::KeyCode;
+
+use crate::midi::SUSTAIN_PEDAL;
 
 /// one key going down or coming up, from any source
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +18,13 @@ pub struct InputNote {
     pub on: bool,
 }
 
+/// what comes from a keyboard: keys, and the sustain pedal, 0 up to 127
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Key(InputNote),
+    Pedal(u8),
+}
+
 #[derive(Clone, Debug)]
 pub struct MidiDeviceInfo {
     pub index: usize,
@@ -22,7 +33,7 @@ pub struct MidiDeviceInfo {
 
 /// raw events wait in a thread-safe queue; the audio callback and the MIDI
 /// thread are both in a hurry, so nobody locks for long
-type Queue = Arc<Mutex<VecDeque<InputNote>>>;
+type Queue = Arc<Mutex<VecDeque<Input>>>;
 
 pub struct InputHub {
     queue: Queue,
@@ -30,11 +41,20 @@ pub struct InputHub {
     /// the device we are listening to, if any — kept as a name so the
     /// settings can remember it across runs
     pub connected_name: Option<String>,
+    /// the pitch each typing key is sounding. Shifting the octave while a key
+    /// is down must not change which note its release lets go
+    typing: HashMap<KeyCode, u8>,
+}
+
+impl Default for InputHub {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InputHub {
     pub fn new() -> Self {
-        InputHub { queue: Arc::new(Mutex::new(VecDeque::new())), connection: None, connected_name: None }
+        InputHub { queue: Arc::new(Mutex::new(VecDeque::new())), connection: None, connected_name: None, typing: HashMap::new() }
     }
 
     /// every input device the system can see right now
@@ -67,9 +87,9 @@ impl InputHub {
                 port,
                 "subarashi-in",
                 move |_stamp, message, _| {
-                    if let Some(note) = parse_message(message) {
+                    if let Some(input) = parse_message(message) {
                         if let Ok(mut q) = queue.lock() {
-                            q.push_back(note);
+                            q.push_back(input);
                         }
                     }
                 },
@@ -83,13 +103,35 @@ impl InputHub {
 
     /// typing-keyboard and mouse notes join the queue too — same river
     pub fn push_local(&self, note: InputNote) {
+        self.push(Input::Key(note));
+    }
+
+    pub fn push(&self, input: Input) {
         if let Ok(mut q) = self.queue.lock() {
-            q.push_back(note);
+            q.push_back(input);
         }
     }
 
+    /// a letter key went down or came up
+    pub fn typing_key(&mut self, key: KeyCode, down: bool, base_octave: i32) {
+        if down {
+            if let Some(pitch) = typing_key_to_pitch(key, base_octave) {
+                self.typing.insert(key, pitch);
+                self.push_local(InputNote { pitch, vel: 92, on: true });
+            }
+        } else if let Some(pitch) = self.typing.remove(&key) {
+            self.push_local(InputNote { pitch, vel: 0, on: false });
+        }
+    }
+
+    /// forget everything in flight: queued notes and keys thought to be down
+    pub fn clear(&mut self) {
+        self.typing.clear();
+        self.drain();
+    }
+
     /// everything that arrived since the last drain
-    pub fn drain(&self) -> Vec<InputNote> {
+    pub fn drain(&self) -> Vec<Input> {
         match self.queue.lock() {
             Ok(mut q) => q.drain(..).collect(),
             Err(_) => Vec::new(),
@@ -97,28 +139,23 @@ impl InputHub {
     }
 }
 
-/// midi bytes to a note event; note-on with velocity zero is a note-off,
+/// midi bytes to something played; note-on with velocity zero is a note-off,
 /// the oldest trick in the book
-fn parse_message(message: &[u8]) -> Option<InputNote> {
-    if message.len() < 3 {
-        return None;
-    }
-    let kind = message[0] & 0xF0;
-    match kind {
-        0x90 => Some(InputNote {
-            pitch: message[1],
-            vel: message[2],
-            on: message[2] > 0,
-        }),
-        0x80 => Some(InputNote { pitch: message[1], vel: message[2], on: false }),
+fn parse_message(message: &[u8]) -> Option<Input> {
+    let &[status, a, b, ..] = message else { return None };
+    let (a, b) = (a & 0x7F, b & 0x7F);
+    match status & 0xF0 {
+        0x90 => Some(Input::Key(InputNote { pitch: a, vel: b, on: b > 0 })),
+        0x80 => Some(Input::Key(InputNote { pitch: a, vel: b, on: false })),
+        0xB0 if a == SUSTAIN_PEDAL => Some(Input::Pedal(b)),
         _ => None,
     }
 }
 
 /// the typing keyboard as two octaves of piano: the upper row starts at C,
 /// the lower row an octave below — the layout every virtual piano uses
-pub fn typing_key_to_pitch(key: macroquad::prelude::KeyCode, base_octave: i32) -> Option<u8> {
-    use macroquad::prelude::KeyCode::*;
+pub fn typing_key_to_pitch(key: KeyCode, base_octave: i32) -> Option<u8> {
+    use KeyCode::*;
     // (key, semitones above the row's C)
     let upper = [
         (Q, 0), (W, 2), (E, 4), (R, 5), (T, 7), (Y, 9), (U, 11), (I, 12),
@@ -145,23 +182,34 @@ pub fn typing_key_to_pitch(key: macroquad::prelude::KeyCode, base_octave: i32) -
     None
 }
 
-/// the keys that make notes, for "is this keypress music or a command"
-pub fn is_typing_note_key(key: macroquad::prelude::KeyCode) -> bool {
-    typing_key_to_pitch(key, 4).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn note_on_zero_velocity_is_off() {
-        let on = parse_message(&[0x90, 60, 100]).unwrap();
-        assert!(on.on && on.pitch == 60 && on.vel == 100);
-        let off = parse_message(&[0x90, 60, 0]).unwrap();
-        assert!(!off.on);
-        let real_off = parse_message(&[0x80, 60, 64]).unwrap();
-        assert!(!real_off.on);
+        let key = |vel, on| Some(Input::Key(InputNote { pitch: 60, vel, on }));
+        assert_eq!(parse_message(&[0x90, 60, 100]), key(100, true));
+        assert_eq!(parse_message(&[0x90, 60, 0]), key(0, false));
+        assert_eq!(parse_message(&[0x83, 60, 64]), key(64, false));
+    }
+
+    #[test]
+    fn the_sustain_pedal_is_heard_and_other_controls_are_not() {
+        assert_eq!(parse_message(&[0xB0, 64, 127]), Some(Input::Pedal(127)));
+        assert_eq!(parse_message(&[0xB2, 64, 0]), Some(Input::Pedal(0)));
+        assert_eq!(parse_message(&[0xB0, 1, 90]), None);
+        assert_eq!(parse_message(&[0xFE]), None);
+    }
+
+    #[test]
+    fn shifting_the_octave_does_not_strand_a_note() {
+        let mut hub = InputHub::new();
+        hub.typing_key(KeyCode::Q, true, 4);
+        hub.typing_key(KeyCode::Q, false, 5);
+        let got: Vec<_> = hub.drain();
+        let key = |vel, on| Input::Key(InputNote { pitch: 60, vel, on });
+        assert_eq!(got, vec![key(92, true), key(0, false)]);
     }
 
     #[test]

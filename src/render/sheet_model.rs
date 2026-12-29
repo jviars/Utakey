@@ -1,30 +1,30 @@
 //! Turns a Score into something that can be engraved: measures, positions,
-//! diatonic steps, note values. Pure logic, no drawing — heavily tested.
+//! diatonic steps, note values, accidentals and beams. Pure logic, no drawing.
 
-use crate::midi::{Hand, Score};
+use std::collections::{BTreeMap, HashMap};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+use crate::midi::{Hand, Note, Score};
+
+/// written note values, shortest first
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Dur {
-    Whole,
-    Half,
-    Quarter,
-    Eighth,
     Sixteenth,
+    Eighth,
+    Quarter,
+    Half,
+    Whole,
 }
 
 impl Dur {
     /// does this note value carry a flag when stemmed (eighth and shorter)?
     pub fn flagged(self) -> bool {
-        matches!(self, Dur::Eighth | Dur::Sixteenth)
-    }
-    pub fn hollow(self) -> bool {
-        matches!(self, Dur::Whole | Dur::Half)
+        self <= Dur::Eighth
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct EngNote {
-    /// which staff the note lives on — one per source track, highest first
+    /// which staff the note lives on, highest first
     pub staff: usize,
     pub measure: usize,
     /// position inside the measure, 0..1
@@ -32,21 +32,26 @@ pub struct EngNote {
     pub pitch: u8,
     /// diatonic step: octave * 7 + letter (C=0..B=6)
     pub step: i32,
-    /// accidental needed beyond the key signature: 1 sharp, -1 flat, 0 none/key
+    /// semitones above the plain letter: 1 for a sharp, -1 for a flat
     pub alter: i32,
+    /// whether a sign has to be written: the key signature and what came
+    /// earlier in the bar don't already say it
+    pub marked: bool,
     pub dur: Dur,
     pub dotted: bool,
     pub hand: Hand,
     /// seconds from song start — for colouring played notes and click-to-seek
     pub t: f32,
     pub end_t: f32,
-    pub velocity: f32,
 }
 
 pub struct Engraving {
+    /// in the order they begin
     pub notes: Vec<EngNote>,
-    /// start time of each measure in seconds
+    /// start time of each measure in seconds, with a few to spare past the end
     pub measure_times: Vec<f32>,
+    /// how many bars the piece has
+    pub bars: usize,
     pub key_sig: i8,
     pub time_sig: (u8, u8),
     /// mean pitch per staff, highest first — the renderer picks clefs from it
@@ -55,69 +60,51 @@ pub struct Engraving {
 
 /// letter positions: C D E F G A B -> semitones within the octave
 const LETTER_SEMITONES: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+/// letters in the order sharps are added to a key signature, F C G D A E B
+const SHARP_ORDER: [usize; 7] = [3, 0, 4, 1, 5, 2, 6];
 
-/// Split a pitch into (diatonic step, semitone-alteration from the natural).
-/// Sharp keys spell with sharps, flat keys with flats.
+/// Split a pitch into (diatonic step, alteration from the plain letter).
+///
+/// Notes are lined up a fifth apart — B♭ F C G D A E B F♯ — and the key picks
+/// which twelve in a row are in use: its own seven, five of its neighbours. So
+/// A minor gets G♯ and C minor gets B♮, as a player would expect to read them.
 pub fn spell(pitch: u8, key_sig: i8) -> (i32, i32) {
-    let octave = pitch as i32 / 12 - 1;
-    let pc = pitch as i32 % 12;
-    if key_sig >= 0 {
-        // sharps: choose the letter at or just below the pitch class
-        let mut best = 0usize;
-        for (i, &s) in LETTER_SEMITONES.iter().enumerate() {
-            if s <= pc {
-                best = i;
-            }
-        }
-        let letter = best as i32;
-        let alter = pc - LETTER_SEMITONES[best];
-        (octave * 7 + letter, alter)
-    } else {
-        // flats: choose the letter at or just above the pitch class
-        let mut best = 6usize;
-        for (i, &s) in LETTER_SEMITONES.iter().enumerate() {
-            if s >= pc {
-                best = i;
-                break;
-            }
-        }
-        let letter = best as i32;
-        let mut alter = pc - LETTER_SEMITONES[best];
-        let mut step = octave * 7 + letter;
-        // e.g. B flat spelled as the B position lowered
-        if alter > 0 {
-            alter -= 0; // keep as-is; negative alterations arise naturally
-        }
-        let _ = &mut step;
-        (step, alter)
-    }
+    let key = key_sig as i32;
+    let fifths = (key - 3..=key + 8).find(|f| (f * 7).rem_euclid(12) == pitch as i32 % 12).unwrap_or(0);
+    let letter = SHARP_ORDER[(fifths + 1).rem_euclid(7) as usize];
+    let alter = (fifths + 1).div_euclid(7);
+    let octave = (pitch as i32 - 12 - LETTER_SEMITONES[letter] - alter).div_euclid(12);
+    (octave * 7 + letter as i32, alter)
 }
 
-/// accidentals that the key signature itself provides for each letter.
-/// returns array indexed by letter (C=0): +1 sharp, -1 flat, 0 natural
+/// what the key signature does to each letter, C first: 1 sharp, -1 flat
 pub fn key_alterations(key_sig: i8) -> [i32; 7] {
     let mut out = [0i32; 7];
-    // sharps order: F C G D A E B ; flats order: B E A D G C F
-    let sharp_order = [3usize, 0, 4, 1, 5, 2, 6]; // F=3? letters C=0 D=1 E=2 F=3 G=4 A=5 B=6
-    let flat_order = [6usize, 2, 5, 1, 4, 0, 3];
+    let count = (key_sig.unsigned_abs() as usize).min(7);
     if key_sig > 0 {
-        for i in 0..(key_sig as usize).min(7) {
-            out[sharp_order[i]] = 1;
-        }
-    } else if key_sig < 0 {
-        for i in 0..((-key_sig) as usize).min(7) {
-            out[flat_order[i]] = -1;
-        }
+        SHARP_ORDER.iter().take(count).for_each(|&l| out[l] = 1);
+    } else {
+        SHARP_ORDER.iter().rev().take(count).for_each(|&l| out[l] = -1);
     }
     out
 }
 
+/// The written value of a length, and whether it is dotted. Triplets are
+/// written as the plain value they are played three to the space of two of.
 fn duration_of(ticks: u64, division: u16) -> (Dur, bool) {
-    // measure in sixteenths: division ticks per quarter, 4 sixteenths per quarter
-    let per16 = division as f64 / 4.0;
-    let sixteenths = (ticks as f64 / per16).round() as i32;
-    match sixteenths {
-        16..=i32::MAX => (Dur::Whole, false),
+    let sixteenths = ticks as f64 * 4.0 / division as f64;
+    let near = |v: f64| (sixteenths - v).abs() < v * 0.06;
+    if near(4.0 / 3.0) {
+        return (Dur::Eighth, false);
+    }
+    if near(8.0 / 3.0) {
+        return (Dur::Quarter, false);
+    }
+    if near(16.0 / 3.0) {
+        return (Dur::Half, false);
+    }
+    match sixteenths.round() as i64 {
+        16.. => (Dur::Whole, false),
         12..=15 => (Dur::Half, true),
         8..=11 => (Dur::Half, false),
         6..=7 => (Dur::Quarter, true),
@@ -128,101 +115,119 @@ fn duration_of(ticks: u64, division: u16) -> (Dur, bool) {
     }
 }
 
+/// How much of a bar one group of beamed notes covers: a beat, where 6/8, 9/8
+/// and 12/8 count in threes and 3/8 is a single beat.
+pub fn beam_span(time_sig: (u8, u8)) -> f32 {
+    let (beats, unit) = (time_sig.0.max(1) as f32, time_sig.1);
+    match unit {
+        3.. if time_sig.0 % 3 == 0 => 3.0 / beats,
+        3.. => (2.0 / beats).min(1.0),
+        // in 2/2 the beat is a half note, but quarters are what the eye wants
+        _ => 1.0 / (beats * f32::from(4u8 >> unit)),
+    }
+}
+
+/// which staff each note belongs to, and the mean pitch of each staff.
+///
+/// A multi-track file gives each track its own staff, ordered by pitch — a
+/// string canon becomes a little score. A single-track piano piece holds both
+/// hands in one stream, so there the hands divide into a grand staff instead.
+fn staves(score: &Score) -> (HashMap<usize, usize>, Vec<f32>, bool) {
+    let mut tracks: Vec<usize> = score.notes.iter().map(|n| n.track).collect();
+    tracks.sort_unstable();
+    tracks.dedup();
+    let by_track = tracks.len() > 1;
+    let mut sums: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
+    for n in &score.notes {
+        let sum = sums.entry(part_of(n, by_track)).or_default();
+        sum.0 += n.p as f32;
+        sum.1 += 1.0;
+    }
+    let mut parts: Vec<(usize, f32)> = sums.into_iter().map(|(part, (sum, count))| (part, sum / count)).collect();
+    parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let staff_of = parts.iter().enumerate().map(|(staff, (part, _))| (*part, staff)).collect();
+    (staff_of, parts.iter().map(|p| p.1).collect(), by_track)
+}
+
+fn part_of(n: &Note, by_track: bool) -> usize {
+    if by_track { n.track } else { (n.hand == Hand::R) as usize }
+}
+
 pub fn engrave(score: &Score) -> Engraving {
     let measure_ticks = score.measure_ticks().max(1);
-    let key_alts = key_alterations(score.key_sig);
+    let end = score.notes.iter().map(|n| n.tick_off).max().unwrap_or(0);
+    // a note that ends on a bar line doesn't open another bar
+    let bars = (end.saturating_sub(1) / measure_ticks + 1) as usize;
+    let measure_times = (0..bars as u64 + 2).map(|m| score.tick_seconds(m * measure_ticks)).collect();
+    let (staff_of, staff_mean_pitch, by_track) = staves(score);
 
-    // measure start times until the end of the song
-    let total_ticks = score.notes.iter().map(|n| n.tick_off).max().unwrap_or(0) + measure_ticks;
-    let count = (total_ticks / measure_ticks + 2) as usize;
-    let measure_times: Vec<f32> = (0..count)
-        .map(|m| score.tick_seconds(m as u64 * measure_ticks))
-        .collect();
+    let mut order: Vec<(usize, &Note)> = score.notes.iter().map(|n| (staff_of[&part_of(n, by_track)], n)).collect();
+    order.sort_by_key(|(staff, n)| (n.tick_on, *staff, n.p));
 
-    // Staves. A multi-track file gives each track its own staff, ordered by
-    // mean pitch — a string canon becomes a little score. A single-track
-    // piano piece holds both hands in one stream, so there the hands divide
-    // into a grand staff instead.
-    use std::collections::HashMap;
-    let track_count = score.notes.iter().map(|n| n.track).collect::<std::collections::HashSet<_>>().len();
-    let part_of = |n: &crate::midi::Note| -> usize {
-        if track_count > 1 {
-            n.track
-        } else {
-            match n.hand {
-                crate::midi::Hand::R => 1,
-                crate::midi::Hand::L => 0,
-            }
-        }
-    };
-    let mut acc: HashMap<usize, (f64, usize)> = HashMap::new();
-    for n in &score.notes {
-        let e = acc.entry(part_of(n)).or_insert((0.0, 0));
-        e.0 += n.p as f64;
-        e.1 += 1;
-    }
-    let mut tracks: Vec<usize> = acc.keys().copied().collect();
-    tracks.sort_by_key(|t| {
-        let (sum, count) = acc[t];
-        -(sum / count.max(1) as f64 * 100.0) as i64
-    });
-    let mut staff_of: HashMap<usize, usize> = HashMap::new();
-    let mut staff_mean_pitch: Vec<f32> = Vec::new();
-    for (i, t) in tracks.iter().enumerate() {
-        staff_of.insert(*t, i);
-        let (sum, count) = acc[t];
-        staff_mean_pitch.push((sum / count.max(1) as f64) as f32);
+    // each staff is written as one voice, so a note lasts at most until the
+    // next one begins; and a note let go a little early is still a full one
+    let mut next_on: HashMap<usize, (u64, Option<u64>)> = HashMap::new();
+    let mut lengths = vec![0; order.len()];
+    for (i, (staff, n)) in order.iter().enumerate().rev() {
+        let (latest, after) = next_on.get(staff).copied().unwrap_or((u64::MAX, None));
+        let next = if latest == n.tick_on { after } else { Some(latest).filter(|t| *t != u64::MAX) };
+        next_on.insert(*staff, (n.tick_on, next));
+        let held = n.tick_off.saturating_sub(n.tick_on).max(1);
+        lengths[i] = match next.map(|t| t - n.tick_on) {
+            Some(gap) if held * 10 >= gap * 7 => gap,
+            _ => held,
+        };
     }
 
-    let mut notes = Vec::with_capacity(score.notes.len());
-    for n in &score.notes {
+    let in_key = key_alterations(score.key_sig);
+    // what a line or space currently means, bar by bar
+    let mut signs: HashMap<(usize, i32), i32> = HashMap::new();
+    let mut signs_bar = 0;
+    let mut notes = Vec::with_capacity(order.len());
+    for ((staff, n), length) in order.into_iter().zip(lengths) {
         let measure = (n.tick_on / measure_ticks) as usize;
-        let in_measure = n.tick_on - measure as u64 * measure_ticks;
-        let pos = in_measure as f32 / measure_ticks as f32;
-        let (step, raw_alter) = spell(n.p, score.key_sig);
-        let letter = (step % 7 + 7) % 7;
-        // accidental shown only when the note departs from what the key gives
-        let alter = if raw_alter == key_alts[letter as usize] { 0 } else { raw_alter };
-        let dur_ticks = n.tick_off.saturating_sub(n.tick_on).max(1);
-        let (dur, dotted) = duration_of(dur_ticks, score.division);
-        let staff = staff_of.get(&part_of(n)).copied().unwrap_or(0);
+        if measure != signs_bar {
+            signs.clear();
+            signs_bar = measure;
+        }
+        let (step, alter) = spell(n.p, score.key_sig);
+        let standing = signs.insert((staff, step), alter).unwrap_or(in_key[step.rem_euclid(7) as usize]);
+        let (dur, dotted) = duration_of(length, score.division);
         notes.push(EngNote {
             staff,
             measure,
-            pos,
+            pos: (n.tick_on % measure_ticks) as f32 / measure_ticks as f32,
             pitch: n.p,
             step,
             alter,
+            marked: alter != standing,
             dur,
             dotted,
             hand: n.hand,
             t: n.t,
             end_t: n.t + n.d,
-            velocity: n.v,
         });
     }
 
-    Engraving { notes, measure_times, key_sig: score.key_sig, time_sig: score.time_sig, staff_mean_pitch }
+    Engraving { notes, measure_times, bars, key_sig: score.key_sig, time_sig: score.time_sig, staff_mean_pitch }
 }
 
 impl Engraving {
-    /// measure index playing at time t (seconds)
+    /// the bar playing at time t (seconds), counted from 0
     pub fn measure_at(&self, t: f32) -> usize {
-        let mut m = 0;
-        for (i, &mt) in self.measure_times.iter().enumerate() {
-            if mt <= t {
-                m = i;
-            } else {
-                break;
-            }
-        }
-        m
+        self.measure_times.partition_point(|start| *start <= t).saturating_sub(1).min(self.bars - 1)
     }
 
-    /// seconds where a measure starts; interpolates position inside the measure
+    /// how far through its bar a moment is, 0..1
+    pub fn place_in_measure(&self, measure: usize, t: f32) -> f32 {
+        let (start, end) = (self.measure_times[measure], self.measure_times[measure + 1]);
+        ((t - start) / (end - start).max(0.001)).clamp(0.0, 1.0)
+    }
+
+    /// the moment `frac` of the way through a bar
     pub fn time_in_measure(&self, measure: usize, frac: f32) -> f32 {
-        let start = *self.measure_times.get(measure).unwrap_or(&0.0);
-        let end = *self.measure_times.get(measure + 1).unwrap_or(&(start + 4.0));
+        let measure = measure.min(self.bars - 1);
+        let (start, end) = (self.measure_times[measure], self.measure_times[measure + 1]);
         start + (end - start) * frac.clamp(0.0, 1.0)
     }
 }
@@ -233,7 +238,7 @@ mod tests {
 
     #[test]
     fn spells_c_major_naturals() {
-        assert_eq!(spell(60, 0), (4 * 7 + 0, 0), "C4"); // C4 -> step 28
+        assert_eq!(spell(60, 0), (4 * 7, 0), "C4"); // C4 -> step 28
         assert_eq!(spell(64, 0), (4 * 7 + 2, 0), "E4");
         assert_eq!(spell(59, 0), (3 * 7 + 6, 0), "B3");
     }
@@ -299,5 +304,75 @@ mod tests {
         let first = &eng.notes.iter().min_by(|a, b| a.t.partial_cmp(&b.t).unwrap()).unwrap();
         assert_eq!(first.measure, 0);
         assert_eq!(first.pos, 0.0);
+    }
+
+    /// a one-track piece from (tick on, tick off, pitch), 480 ticks to a quarter
+    fn piece(notes: &[(u64, u64, u8)], key_sig: i8, time_sig: (u8, u8)) -> Score {
+        let seconds = |tick: u64| tick as f32 / 960.0;
+        let mut score = crate::midi::read_midi(include_bytes!("../../assets/canon-mids/canon_per_3_violini_e_basso.mid"), &Default::default()).unwrap();
+        let like = score.notes[0].clone();
+        score.notes = notes
+            .iter()
+            .map(|&(on, off, p)| Note { t: seconds(on), d: seconds(off - on), p, tick_on: on, tick_off: off, track: 0, hand: Hand::R, ..like.clone() })
+            .collect();
+        score.division = 480;
+        score.key_sig = key_sig;
+        score.time_sig = time_sig;
+        score
+    }
+
+    /// the signs written, note by note
+    fn marks(notes: &[(u64, u64, u8)], key_sig: i8) -> Vec<Option<i32>> {
+        engrave(&piece(notes, key_sig, (4, 2))).notes.iter().map(|n| n.marked.then_some(n.alter)).collect()
+    }
+
+    #[test]
+    fn a_natural_cancels_the_key() {
+        // F natural in D major, then F sharp again, then in the next bar
+        let notes = [(0, 480, 77), (480, 960, 78), (960, 1440, 78), (1920, 2400, 78)];
+        assert_eq!(marks(&notes, 2), [Some(0), Some(1), None, None]);
+    }
+
+    #[test]
+    fn a_sign_lasts_to_the_end_of_the_bar() {
+        // three G sharps in C: one sign in the first bar, a fresh one in the next
+        let notes = [(0, 480, 68), (480, 960, 68), (1920, 2400, 68)];
+        assert_eq!(marks(&notes, 0), [Some(1), None, Some(1)]);
+    }
+
+    #[test]
+    fn minor_keys_get_their_leading_note() {
+        let letter = |(step, alter): (i32, i32)| (step.rem_euclid(7), alter);
+        assert_eq!(letter(spell(68, 0)), (4, 1), "G sharp in A minor");
+        assert_eq!(letter(spell(71, -3)), (6, 0), "B natural in C minor");
+        assert_eq!(letter(spell(66, -1)), (3, 1), "F sharp in D minor");
+        assert_eq!(letter(spell(70, 0)), (6, -1), "B flat, not A sharp, in C");
+        assert_eq!(spell(71, -7), (5 * 7, -1), "C flat belongs to the octave above B");
+        assert_eq!(spell(60, 7), (3 * 7 + 6, 1), "B sharp to the one below C");
+    }
+
+    #[test]
+    fn a_piece_that_ends_on_a_bar_line_has_no_extra_bar() {
+        assert_eq!(engrave(&piece(&[(0, 1920, 60)], 0, (4, 2))).bars, 1);
+        assert_eq!(engrave(&piece(&[(0, 1921, 60)], 0, (4, 2))).bars, 2);
+    }
+
+    #[test]
+    fn beams_follow_the_metre() {
+        assert_eq!(beam_span((4, 2)), 1.0 / 4.0);
+        assert_eq!(beam_span((3, 2)), 1.0 / 3.0);
+        assert_eq!(beam_span((2, 1)), 1.0 / 4.0, "cut time");
+        assert_eq!(beam_span((6, 3)), 1.0 / 2.0);
+        assert_eq!(beam_span((12, 3)), 1.0 / 4.0);
+        assert_eq!(beam_span((3, 3)), 1.0);
+        assert_eq!(beam_span((5, 3)), 2.0 / 5.0);
+    }
+
+    #[test]
+    fn written_lengths_fill_the_gap_to_the_next_note() {
+        // a quarter let go early, one held into the next, and a triplet
+        let eng = engrave(&piece(&[(0, 400, 60), (480, 1400, 62), (960, 1120, 64), (1120, 1280, 65), (1280, 1440, 67)], 0, (4, 2)));
+        let written: Vec<Dur> = eng.notes.iter().map(|n| n.dur).collect();
+        assert_eq!(written, [Dur::Quarter, Dur::Quarter, Dur::Eighth, Dur::Eighth, Dur::Eighth]);
     }
 }

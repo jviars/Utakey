@@ -110,11 +110,19 @@ pub struct PassScore {
 }
 
 impl PassScore {
+    /// your notes that came and went, struck or not
+    pub fn judged(&self) -> u32 {
+        self.hits + self.misses
+    }
+
+    /// the share of what you did that was right: notes you missed and keys
+    /// nobody asked for both count against it, notes you never reached don't
     pub fn accuracy(&self) -> f32 {
-        if self.total_notes == 0 {
+        let all = self.judged() + self.extras;
+        if all == 0 {
             return 0.0;
         }
-        self.hits as f32 / self.total_notes as f32
+        self.hits as f32 / all as f32
     }
 
     pub fn mean_abs_timing_ms(&self) -> f32 {
@@ -127,7 +135,7 @@ impl PassScore {
     /// the letter a teacher would write at the top
     pub fn grade(&self) -> &'static str {
         let a = self.accuracy();
-        if self.total_notes == 0 {
+        if self.judged() == 0 {
             return "—";
         }
         if a >= 0.97 {
@@ -176,8 +184,16 @@ pub struct Practice {
     pub max_loop_errors: u32,
     /// set when the loop should restart because of errors
     pub wants_loop_restart: bool,
+    /// keys pressed just before a loop turns, for its next lap
+    early: Vec<StampedNote>,
     /// onset index the melody mode is waiting on, if any
     pub waiting_on: Option<usize>,
+}
+
+impl Default for Practice {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Practice {
@@ -192,6 +208,7 @@ impl Practice {
             loop_errors: 0,
             max_loop_errors: 0,
             wants_loop_restart: false,
+            early: Vec::new(),
             waiting_on: None,
         }
     }
@@ -249,16 +266,16 @@ impl Practice {
         self.loop_errors = 0;
         self.wants_loop_restart = false;
         self.waiting_on = None;
+        self.early.clear();
     }
 
     /// everything before `to` is already played — used when you seek forward
     pub fn mark_played_until(&mut self, to: f32) {
         for o in &mut self.onsets {
-            if o.t < to - timing_window(self.mode) {
-                if !o.completed {
-                    o.completed = true;
-                    o.expired = true; // silent: no judgement for skipped music
-                }
+            // a hair of slack, so a note on the very bar line you land on is yours
+            if o.t < to - 0.01 && !o.completed {
+                o.completed = true;
+                o.expired = true; // silent: no judgement for skipped music
             }
         }
         self.waiting_on = None;
@@ -305,22 +322,59 @@ impl Practice {
     }
 
     /// feed the input events of one frame, all stamped in song seconds
-    pub fn handle_input(&mut self, events: &[StampedNote], position: f32) {
+    pub fn handle_input(&mut self, events: &[StampedNote]) {
         for ev in events {
             let n = ev.note;
             if n.on {
                 self.held.insert(n.pitch, ev.at);
-                self.on_press(n.pitch, ev.at, position);
-            } else {
-                if let Some(pressed_at) = self.held.remove(&n.pitch) {
-                    self.on_release(n.pitch, pressed_at, ev.at);
-                }
+                self.on_press(n.pitch, ev.at);
+            } else if self.held.remove(&n.pitch).is_some() {
+                self.on_release(n.pitch, ev.at);
             }
         }
     }
 
-    /// a key went down at `at`; the music is at `position`
-    fn on_press(&mut self, pitch: u8, at: f32, position: f32) {
+    /// A key moved while a loop is about to turn. If no note left in this lap
+    /// wants it, it was meant for the first beat of the next one, and waits.
+    pub fn handle_near_turn(&mut self, event: StampedNote, (from, to): (f32, f32)) {
+        let note = event.note;
+        let late = event.at >= to - timing_window(self.mode) && !self.wants(note.pitch, event.at, to);
+        let waits = if note.on { late } else { self.early.iter().any(|e| e.note.pitch == note.pitch) };
+        if !waits {
+            return self.handle_input(&[event]);
+        }
+        if note.on {
+            self.held.insert(note.pitch, event.at);
+        } else {
+            self.held.remove(&note.pitch);
+        }
+        self.early.push(StampedNote { note, at: event.at - to + from });
+    }
+
+    /// would a key pressed at `at` be taken for a note before `end`?
+    fn wants(&self, pitch: u8, at: f32, end: f32) -> bool {
+        let window = timing_window(self.mode);
+        let fits = |o: &Onset| o.t < end - 0.01 && at >= o.t - window && o.pitches.iter().any(|p| p.pitch == pitch && p.hit_at.is_none());
+        match self.mode {
+            PracticeMode::Watch => true,
+            PracticeMode::Melody => self.waiting_on.and_then(|i| self.onsets.get(i)).is_some_and(fits),
+            PracticeMode::Rhythm | PracticeMode::Recital => self.onsets.iter().any(|o| !o.completed && !o.expired && at <= o.t + window && fits(o)),
+        }
+    }
+
+    /// the loop has turned: a fresh pass from where it begins, with the keys
+    /// that were pressed a moment early for it
+    pub fn go_round(&mut self, from: f32) {
+        let early = std::mem::take(&mut self.early);
+        self.reset_pass();
+        self.mark_played_until(from);
+        // so that melody practice is waiting for the first note already
+        self.melody_hold_seconds(from, true);
+        self.handle_input(&early);
+    }
+
+    /// a key went down when the music was at `at`
+    fn on_press(&mut self, pitch: u8, at: f32) {
         match self.mode {
             PracticeMode::Watch => {}
             PracticeMode::Melody => {
@@ -329,10 +383,11 @@ impl Practice {
                     // anything, so a stray key is just a sound, not a mistake
                     return;
                 };
-                // only presses after the music arrived count — you cannot
-                // play a note before its time
+                // playing along in time lands a little either side of the beat,
+                // so a press just before the music arrives counts
+                let window = timing_window(self.mode);
                 let Some(onset) = self.onsets.get_mut(i) else { return };
-                if at + 0.001 >= onset.t {
+                if at >= onset.t - window {
                     if let Some(p) = onset.pitches.iter_mut().find(|p| p.pitch == pitch && p.hit_at.is_none()) {
                         p.hit_at = Some(at);
                         self.pass.hits += 1;
@@ -377,13 +432,12 @@ impl Practice {
                         self.loop_errors += 1;
                     }
                 }
-                let _ = position;
             }
         }
     }
 
     /// a key came up — lengths are judged in the flowing modes
-    fn on_release(&mut self, pitch: u8, _pressed_at: f32, released_at: f32) {
+    fn on_release(&mut self, pitch: u8, released_at: f32) {
         if !matches!(self.mode, PracticeMode::Rhythm | PracticeMode::Recital) {
             return;
         }
@@ -442,6 +496,10 @@ impl Practice {
     /// notes whose moment has passed unplayed become misses — only in the
     /// flowing modes, where the music does not wait
     pub fn expire_passed(&mut self, position: f32) {
+        // too many wrong strikes in a loop pass and the music turns around
+        if self.max_loop_errors > 0 && self.loop_errors >= self.max_loop_errors {
+            self.wants_loop_restart = true;
+        }
         if !matches!(self.mode, PracticeMode::Rhythm | PracticeMode::Recital) {
             return;
         }
@@ -466,10 +524,6 @@ impl Practice {
                 o.completed = true;
             }
         }
-        // too many wrong strikes in a loop pass and the music turns around
-        if self.max_loop_errors > 0 && self.loop_errors >= self.max_loop_errors {
-            self.wants_loop_restart = true;
-        }
     }
 
     /// the piece has ended — bank the pass and start a clean one
@@ -479,6 +533,14 @@ impl Practice {
         }
         self.finished = Some(self.pass.clone());
         self.reset_pass();
+        // nothing more is asked of you until you go back for it. Otherwise
+        // the playhead, still at the end, would mark the whole piece missed
+        self.mark_played_until(f32::INFINITY);
+    }
+
+    /// your hands are off the keys, whatever the hardware last said
+    pub fn release_held(&mut self) {
+        self.held.clear();
     }
 
     /// is every note accounted for — the piece is done
@@ -538,6 +600,60 @@ mod tests {
         assert_eq!(practice.pass.total_notes, 4);
     }
 
+    /// a loop from 1 to 3: C on its first beat, E just before it turns, and a D
+    /// right after it that is not part of it
+    fn looping(mode: PracticeMode) -> Practice {
+        let mut practice = Practice::new();
+        practice.mode = mode;
+        practice.assign(&score_with(vec![(1.0, 0.5, 60, Hand::R), (2.9, 0.1, 64, Hand::R), (3.0, 0.5, 62, Hand::R)]));
+        practice.mark_played_until(1.0);
+        practice.melody_hold_seconds(2.5, true);
+        practice
+    }
+    const LOOP: (f32, f32) = (1.0, 3.0);
+
+    #[test]
+    fn the_last_note_of_a_loop_counts_once() {
+        let mut practice = looping(PracticeMode::Rhythm);
+        practice.handle_near_turn(press(64, 2.92), LOOP);
+        assert_eq!((practice.pass.hits, practice.pass.extras), (1, 0));
+        practice.go_round(1.0);
+        assert_eq!((practice.pass.hits, practice.pass.extras), (0, 0));
+    }
+
+    #[test]
+    fn a_key_pressed_early_for_the_next_lap_counts_there() {
+        for mode in [PracticeMode::Rhythm, PracticeMode::Recital, PracticeMode::Melody] {
+            let mut practice = looping(mode);
+            practice.handle_near_turn(press(64, 2.9), LOOP);
+            practice.melody_hold_seconds(2.92, true);
+            practice.handle_near_turn(press(60, 2.95), LOOP);
+            // not a mistake in this lap
+            assert_eq!((practice.pass.hits, practice.pass.extras, practice.held_pitches().len()), (1, 0, 2));
+            practice.go_round(1.0);
+            assert_eq!((practice.pass.hits, practice.pass.extras), (1, 0), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_let_go_before_the_loop_turns_is_not_left_down() {
+        let mut practice = looping(PracticeMode::Rhythm);
+        practice.handle_near_turn(press(60, 2.9), LOOP);
+        practice.handle_near_turn(StampedNote { note: InputNote { pitch: 60, vel: 0, on: false }, at: 2.97 }, LOOP);
+        practice.go_round(1.0);
+        assert!(practice.held_pitches().is_empty());
+        assert_eq!(practice.pass.hits, 1);
+    }
+
+    #[test]
+    fn the_note_after_a_loop_is_not_part_of_it() {
+        let mut practice = looping(PracticeMode::Rhythm);
+        practice.handle_near_turn(press(62, 2.98), LOOP);
+        assert_eq!((practice.pass.hits, practice.pass.extras), (0, 0));
+        practice.go_round(1.0);
+        assert_eq!((practice.pass.hits, practice.pass.extras), (0, 1));
+    }
+
     #[test]
     fn hands_filter_the_assignment() {
         let mut practice = Practice::new();
@@ -561,11 +677,11 @@ mod tests {
         let hold = practice.melody_hold_seconds(0.99, true);
         assert_eq!(hold, Some(1.0));
         // one key down — not yet complete; the freeze sits where the music is
-        practice.handle_input(&[press(60, 1.02)], 1.02);
+        practice.handle_input(&[press(60, 1.02)]);
         let hold = practice.melody_hold_seconds(1.02, true);
         assert_eq!(hold, Some(1.02));
         // both keys down — the moment completes and the hold lifts
-        practice.handle_input(&[press(64, 1.05)], 1.05);
+        practice.handle_input(&[press(64, 1.05)]);
         let hold = practice.melody_hold_seconds(1.05, true);
         assert_eq!(hold, None);
         assert_eq!(practice.pass.hits, 2);
@@ -581,7 +697,7 @@ mod tests {
         let hold = practice.melody_hold_seconds(0.18, true);
         assert_eq!(hold, Some(0.18));
         assert_eq!(practice.waiting_on, Some(0));
-        practice.handle_input(&[press(60, 0.19)], 0.19);
+        practice.handle_input(&[press(60, 0.19)]);
         assert_eq!(practice.pass.hits, 1);
         assert_eq!(practice.pass.extras, 0);
     }
@@ -593,7 +709,7 @@ mod tests {
         practice.assign(&score_with(vec![(1.0, 0.5, 60, Hand::R)]));
         practice.melody_hold_seconds(1.0, true);
         // a press stamped before the onset cannot count
-        practice.handle_input(&[press(60, 0.8)], 1.0);
+        practice.handle_input(&[press(60, 0.8)]);
         assert_eq!(practice.pass.hits, 0);
         assert_eq!(practice.pass.extras, 1);
     }
@@ -604,11 +720,11 @@ mod tests {
         practice.mode = PracticeMode::Rhythm;
         practice.assign(&score_with(vec![(1.0, 0.5, 60, Hand::R)]));
         // strike 60ms late — inside the rhythm window
-        practice.handle_input(&[press(60, 1.06)], 1.06);
+        practice.handle_input(&[press(60, 1.06)]);
         assert_eq!(practice.pass.hits, 1);
         assert!((practice.pass.timing_errs[0] - 0.06).abs() < 0.001);
         // a strike with no note near it is an extra
-        practice.handle_input(&[press(72, 3.0)], 3.0);
+        practice.handle_input(&[press(72, 3.0)]);
         assert_eq!(practice.pass.extras, 1);
     }
 
@@ -629,18 +745,71 @@ mod tests {
         practice.mode = PracticeMode::Melody;
         practice.assign(&score_with(vec![(1.0, 0.5, 60, Hand::R)]));
         // a press while nothing is waiting is neither hit nor error
-        practice.handle_input(&[press(60, 0.2)], 0.2);
+        practice.handle_input(&[press(60, 0.2)]);
         assert_eq!(practice.pass.hits, 0);
         assert_eq!(practice.pass.extras, 0);
     }
 
     #[test]
+    fn melody_forgives_a_hair_early() {
+        // playing along in time means landing a few hundredths either side
+        let mut practice = Practice::new();
+        practice.mode = PracticeMode::Melody;
+        practice.assign(&score_with(vec![(1.0, 0.5, 60, Hand::R), (2.0, 0.5, 62, Hand::R)]));
+        practice.melody_hold_seconds(0.94, true);
+        practice.handle_input(&[press(60, 0.94)]);
+        assert_eq!((practice.pass.hits, practice.pass.extras), (1, 0));
+        assert_eq!(practice.melody_hold_seconds(0.95, true), Some(2.0), "and the music flows on");
+    }
+
+    #[test]
+    fn wrong_keys_turn_a_loop_around_in_melody_too() {
+        let mut practice = Practice::new();
+        practice.mode = PracticeMode::Melody;
+        practice.max_loop_errors = 2;
+        practice.assign(&score_with(vec![(1.0, 0.5, 60, Hand::R)]));
+        practice.melody_hold_seconds(1.0, true);
+        practice.handle_input(&[press(61, 1.0), press(62, 1.0)]);
+        practice.expire_passed(1.0);
+        assert!(practice.wants_loop_restart);
+    }
+
+    #[test]
+    fn a_loop_asks_only_for_notes_inside_it() {
+        let mut practice = Practice::new();
+        practice.mode = PracticeMode::Melody;
+        practice.assign(&score_with(vec![(1.9, 0.1, 60, Hand::R), (2.0, 0.5, 62, Hand::R)]));
+        practice.mark_played_until(2.0);
+        practice.melody_hold_seconds(2.0, true);
+        assert_eq!(practice.expected_pitches(2.0), vec![62]);
+    }
+
+    #[test]
+    fn you_are_graded_on_what_you_played() {
+        // one clean page of a long piece is not a failure…
+        let page = PassScore { total_notes: 400, hits: 40, ..Default::default() };
+        assert_eq!(page.grade(), "S");
+        // …and hitting everything by pressing every key is not a triumph
+        let mash = PassScore { total_notes: 100, hits: 100, extras: 300, ..Default::default() };
+        assert_eq!(mash.grade(), "F");
+        assert_eq!(PassScore { total_notes: 9, ..Default::default() }.grade(), "—");
+    }
+
+    #[test]
+    fn a_finished_piece_is_not_failed_afterwards() {
+        let mut practice = Practice::new();
+        practice.mode = PracticeMode::Rhythm;
+        practice.assign(&score_with(vec![(1.0, 0.5, 60, Hand::R)]));
+        practice.handle_input(&[press(60, 1.0)]);
+        practice.finish_pass();
+        assert_eq!(practice.finished.take().unwrap().hits, 1);
+        practice.expire_passed(10.0); // the playhead is still at the end
+        assert_eq!(practice.pass.misses, 0);
+    }
+
+    #[test]
     fn grades_follow_accuracy() {
-        let mut pass = PassScore { total_notes: 100, hits: 95, ..Default::default() };
-        assert_eq!(pass.grade(), "A");
-        pass.hits = 98;
-        assert_eq!(pass.grade(), "S");
-        pass.hits = 55;
-        assert_eq!(pass.grade(), "D");
+        let grade = |hits| PassScore { total_notes: 100, hits, misses: 100 - hits, ..Default::default() }.grade();
+        assert_eq!((grade(95), grade(98), grade(55)), ("A", "S", "D"));
     }
 }

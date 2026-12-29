@@ -4,12 +4,13 @@
 //! rendered as friendly words — "today", "yesterday", a weekday — because
 //! that is how people remember playing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::extension::config_dir;
+use crate::store;
 
 /// one judged pass through the piece, kept small: how it went, not why
 #[derive(Clone, Serialize, Deserialize)]
@@ -17,7 +18,7 @@ pub struct Attempt {
     pub date: f64,
     /// "melody", "rhythm" or "recital"
     pub mode: String,
-    /// 0..1 share of your notes struck
+    /// 0..1 share of what you played that was right
     pub accuracy: f32,
     pub grade: String,
     /// average absolute timing error in milliseconds, when the mode judges time
@@ -37,6 +38,12 @@ pub struct PieceEntry {
     /// the furthest the music has ever reached, in seconds and bars
     pub furthest_second: f32,
     pub furthest_bar: usize,
+    /// where you last stopped, in seconds. Files saved before this was kept
+    /// fall back to the furthest point
+    #[serde(default)]
+    pub stopped_second: Option<f32>,
+    #[serde(default)]
+    pub stopped_bar: usize,
     pub last_played: Option<f64>,
     pub added_at: f64,
     /// judged passes, newest last — trimmed to the most recent few dozen
@@ -48,6 +55,9 @@ pub struct PieceEntry {
     /// moments worth jumping back to, in seconds
     #[serde(default)]
     pub bookmarks: Vec<f32>,
+    /// practice seconds per day, keyed "YYYY-MM-DD"
+    #[serde(default)]
+    pub practice: BTreeMap<String, f32>,
 }
 
 impl PieceEntry {
@@ -59,8 +69,24 @@ impl PieceEntry {
         self.duration > 0.0 && self.furthest_second >= self.duration - 6.0
     }
 
-    pub fn seconds_left(&self) -> f32 {
-        (self.duration - self.furthest_second).max(0.0)
+    /// where "Continue" picks up, in seconds and bars: where you stopped, or
+    /// the beginning if that was the end
+    pub fn resume(&self) -> (f32, usize) {
+        let (second, bar) = match self.stopped_second {
+            Some(second) => (second, self.stopped_bar),
+            None => (self.furthest_second, self.furthest_bar),
+        };
+        if second >= self.duration - 6.0 { (0.0, 0) } else { (second.max(0.0), bar) }
+    }
+
+    /// the pass with the most right; of two the same, the later one
+    pub fn best(&self) -> Option<&Attempt> {
+        self.attempts.iter().max_by(|a, b| a.accuracy.total_cmp(&b.accuracy))
+    }
+
+    /// how long you have practised it, in minutes, and on how many days
+    pub fn practised(&self) -> (f32, usize) {
+        (self.practice.values().sum::<f32>() / 60.0, self.practice.len())
     }
 }
 
@@ -82,20 +108,13 @@ impl Default for Library {
 
 impl Library {
     pub fn load() -> Self {
-        let path = config_dir().join("library.json");
-        let mut lib: Library = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let mut lib: Library = store::load(&config_dir().join("library.json"));
         lib.ensure_bundled();
         lib
     }
 
     pub fn save(&self) {
-        let path = config_dir().join("library.json");
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, text);
-        }
+        store::save(&config_dir().join("library.json"), self);
     }
 
     /// the Canon ships with the app and always has a place in the library
@@ -114,11 +133,14 @@ impl Library {
                 total_bars: 0,
                 furthest_second: 0.0,
                 furthest_bar: 0,
+                stopped_second: None,
+                stopped_bar: 0,
                 last_played: None,
                 added_at: 0.0,
                 attempts: Vec::new(),
                 loop_region: None,
                 bookmarks: Vec::new(),
+                practice: BTreeMap::new(),
             },
         );
     }
@@ -142,16 +164,17 @@ impl Library {
     /// add a midi file, or return the existing entry for the same bytes.
     /// the file is copied into the library folder so moving the original
     /// does not break anything
-    pub fn add_file(&mut self, source: &std::path::Path, data: &[u8], title: String, duration: f32, total_bars: usize, now: f64) -> String {
+    pub fn add_file(&mut self, data: &[u8], title: String, duration: f32, total_bars: usize, now: f64) -> Result<String, String> {
         let id = format!("file.{:016x}", fnv(data));
-        if self.pieces.iter().any(|p| p.id == id) {
-            return id;
-        }
         let dir = config_dir().join("pieces");
-        let _ = std::fs::create_dir_all(&dir);
         let dest = dir.join(format!("{}.mid", &id[5..]));
-        let _ = std::fs::write(&dest, data);
-        let _ = source; // the copy is what matters from here on
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&dest, data))
+            .map_err(|e| format!("couldn't be copied into the library: {e}"))?;
+        // adding a piece again also repairs its copy, should that have gone missing
+        if self.pieces.iter().any(|p| p.id == id) {
+            return Ok(id);
+        }
         self.pieces.push(PieceEntry {
             id: id.clone(),
             path: Some(dest),
@@ -161,18 +184,57 @@ impl Library {
             total_bars,
             furthest_second: 0.0,
             furthest_bar: 0,
+            stopped_second: None,
+            stopped_bar: 0,
             last_played: None,
             added_at: now,
             attempts: Vec::new(),
             loop_region: None,
             bookmarks: Vec::new(),
+            practice: BTreeMap::new(),
         });
-        id
+        Ok(id)
     }
 
-    /// the furthest position only ever moves forward
+    /// a blank title is no title; a blank composer is fine
+    pub fn rename(&mut self, id: &str, title: Option<&str>, composer: Option<&str>) {
+        let tidy = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect::<String>();
+        if let Some(p) = self.piece_mut(id) {
+            if let Some(title) = title.map(tidy).filter(|t| !t.is_empty()) {
+                p.title = title;
+            }
+            if let Some(composer) = composer.map(tidy) {
+                p.subtitle = composer;
+            }
+        }
+    }
+
+    /// Forget a piece and delete the library's copy of its file. Gives its
+    /// title. The one that ships with the app stays.
+    pub fn remove(&mut self, id: &str) -> Result<String, String> {
+        let entry = self.piece(id).ok_or("That piece isn't in the library")?;
+        let title = entry.title.clone();
+        let Some(path) = &entry.path else { return Err(format!("“{title}” comes with the app and stays")) };
+        // only ever the copy made by `add_file`
+        if path.parent() == Some(config_dir().join("pieces").as_path()) {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("“{title}” couldn't be removed: {e}")),
+                _ => {}
+            }
+        }
+        self.pieces.retain(|p| p.id != id);
+        if self.current_id == id {
+            let last = self.pieces.iter().max_by(|a, b| a.last_played.unwrap_or(0.0).total_cmp(&b.last_played.unwrap_or(0.0)));
+            self.current_id = last.map(|p| p.id.clone()).unwrap_or_default();
+        }
+        Ok(title)
+    }
+
+    /// where you are now; the furthest position only ever moves forward
     pub fn record_progress(&mut self, id: &str, second: f32, bar: usize) {
         if let Some(p) = self.piece_mut(id) {
+            p.stopped_second = Some(second);
+            p.stopped_bar = bar;
             if second > p.furthest_second {
                 p.furthest_second = second;
                 p.furthest_bar = p.furthest_bar.max(bar);
@@ -219,11 +281,14 @@ impl Library {
         }
     }
 
-    pub fn record_practice(&mut self, seconds: f32, now: f64) {
+    pub fn record_practice(&mut self, id: &str, seconds: f32, now: f64) {
         if seconds <= 0.0 {
             return;
         }
         *self.practice.entry(day_key(now)).or_insert(0.0) += seconds;
+        if let Some(p) = self.piece_mut(id) {
+            *p.practice.entry(day_key(now)).or_insert(0.0) += seconds;
+        }
     }
 
     /// minutes practised on each day of the current week, monday first
@@ -231,7 +296,7 @@ impl Library {
         let mut out = [0.0f32; 7];
         let today = days_since_epoch(now);
         let dow = weekday(today); // 0 = monday
-        let monday = today - dow as i64;
+        let monday = today - dow;
         for i in 0..7i64 {
             let key = day_key_from_days(monday + i);
             if let Some(s) = self.practice.get(&key) {
@@ -243,20 +308,6 @@ impl Library {
 
     pub fn week_total_minutes(&self, now: f64) -> f32 {
         self.week_minutes(now).iter().sum()
-    }
-
-    /// minutes practised in the week before this one
-    pub fn last_week_total_minutes(&self, now: f64) -> f32 {
-        let today = days_since_epoch(now);
-        let monday = today - weekday(today) as i64;
-        let mut total = 0.0;
-        for i in 0..7i64 {
-            let key = day_key_from_days(monday - 7 + i);
-            if let Some(s) = self.practice.get(&key) {
-                total += s / 60.0;
-            }
-        }
-        total
     }
 }
 
@@ -271,8 +322,32 @@ fn fnv(data: &[u8]) -> u64 {
 
 // ---- civil calendar arithmetic, no dependencies ----
 
+/// the calendar day where you are: practice at nine in the evening belongs to
+/// today, whatever the date already is in Greenwich
 pub fn days_since_epoch(unix: f64) -> i64 {
-    (unix / 86400.0).floor() as i64
+    let time = unix as libc::time_t;
+    // SAFETY: both pointers are to live locals, and an all-zero `tm` is valid
+    let (ok, tm) = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        #[cfg(unix)]
+        let ok = !libc::localtime_r(&time, &mut tm).is_null();
+        #[cfg(windows)]
+        let ok = libc::localtime_s(&mut tm, &time) == 0;
+        (ok, tm)
+    };
+    if !ok {
+        return (unix / 86400.0).floor() as i64;
+    }
+    days_from_civil(tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64)
+}
+
+/// the inverse of `civil_from_days`
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
 /// 0 = monday … 6 = sunday. 1970-01-01 was a thursday.
@@ -358,9 +433,43 @@ mod tests {
         // new year's day 2024 was a monday too
         assert_eq!(civil_from_days(19723), (2024, 1, 1));
         assert_eq!(weekday(19723), 0);
+        for day in [-1000, 0, 58, 59, 60, 19723, 19782, 20816] {
+            let (y, m, d) = civil_from_days(day);
+            assert_eq!(days_from_civil(y, m as i64, d as i64), day);
+        }
         // 1970-01-01, thursday
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(weekday(0), 3);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn days_follow_the_local_clock() {
+        // just before and after midnight in Greenwich; the system's own `date`
+        // says which day that is here
+        for unix in [19737 * 86400 - 1800, 19737 * 86400 + 1800, 19900 * 86400 - 60] {
+            let out = std::process::Command::new("date").args(["-r", &unix.to_string(), "+%Y-%m-%d"]).output().unwrap();
+            assert_eq!(day_key(unix as f64), String::from_utf8_lossy(&out.stdout).trim());
+        }
+    }
+
+    #[test]
+    fn continue_picks_up_where_you_stopped() {
+        let mut lib = Library::default();
+        lib.ensure_bundled();
+        lib.measure("bundled.canon", 200.0, 50);
+        lib.record_progress("bundled.canon", 150.0, 37);
+        lib.record_progress("bundled.canon", 20.0, 5);
+        assert_eq!(lib.piece("bundled.canon").unwrap().resume(), (20.0, 5));
+        lib.record_progress("bundled.canon", 199.0, 49);
+        assert_eq!(lib.piece("bundled.canon").unwrap().resume(), (0.0, 0));
+        // a library saved by an earlier version has no such field
+        let old: PieceEntry = serde_json::from_str(
+            r#"{"id":"a","path":null,"title":"","subtitle":"","duration":200.0,"total_bars":50,
+                "furthest_second":90.0,"furthest_bar":22,"last_played":null,"added_at":0.0}"#,
+        )
+        .unwrap();
+        assert_eq!(old.resume(), (90.0, 22));
     }
 
     #[test]
@@ -381,16 +490,27 @@ mod tests {
         let mut lib = Library::default();
         // monday 2024-01-15, noon
         let monday_noon = 19737.0 * 86400.0 + 43200.0;
-        lib.record_practice(1800.0, monday_noon);
+        lib.record_practice("", 1800.0, monday_noon);
         // friday of the same week
-        lib.record_practice(600.0, monday_noon + 4.0 * 86400.0);
+        lib.record_practice("", 600.0, monday_noon + 4.0 * 86400.0);
         let week = lib.week_minutes(monday_noon + 4.0 * 86400.0);
         assert_eq!(week[0], 30.0);
         assert_eq!(week[4], 10.0);
         assert_eq!(lib.week_total_minutes(monday_noon + 4.0 * 86400.0), 40.0);
-        // the week before is empty; the week after, this becomes last week
-        assert_eq!(lib.last_week_total_minutes(monday_noon), 0.0);
-        assert_eq!(lib.last_week_total_minutes(monday_noon + 7.0 * 86400.0), 40.0);
+        // a new week starts from nothing
+        assert_eq!(lib.week_total_minutes(monday_noon + 7.0 * 86400.0), 0.0);
+    }
+
+    #[test]
+    fn a_piece_knows_how_long_it_was_practised() {
+        let mut lib = Library::default();
+        lib.ensure_bundled();
+        let noon = 19737.0 * 86400.0 + 43200.0;
+        assert_eq!(lib.piece("bundled.canon").unwrap().practised(), (0.0, 0));
+        for (seconds, day) in [(60.0, 0.0), (120.0, 0.0), (180.0, 2.0)] {
+            lib.record_practice("bundled.canon", seconds, noon + day * 86400.0);
+        }
+        assert_eq!(lib.piece("bundled.canon").unwrap().practised(), (6.0, 2));
     }
 
     #[test]
@@ -407,6 +527,7 @@ mod tests {
         lib.add_bookmark("bundled.canon", 8.0);
         let p = lib.piece("bundled.canon").unwrap();
         assert_eq!(p.attempts.len(), 1);
+        assert_eq!(p.best().map(|a| a.grade.as_str()), Some("A"));
         assert_eq!(p.loop_region, Some((12.0, 30.0)));
         assert_eq!(p.bookmarks, vec![8.0, 42.0]);
     }

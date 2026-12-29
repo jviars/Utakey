@@ -2,695 +2,650 @@
 //!
 //! Every source track gets its own staff — the bundled Canon in D shows the
 //! three violins over the cello like a miniature score, while a two-hand piano
-//! arrangement naturally falls out as a grand staff. Notes are coloured by the
-//! hand that plays them once their moment has passed, the page turns a bar
-//! early, and clicking the strip jumps playback.
+//! arrangement naturally falls out as a grand staff. It is black on white like
+//! any page of music, with a band of lime over the moment that sounds. The page
+//! turns a bar early, and clicking jumps.
 //!
-//! Geometry is in staff spaces (sp): a SMuFL em square is exactly 4 staff
-//! spaces. Glyph origins: noteheads and accidentals are vertically centered on
-//! their staff position, the G clef's origin is the G line, the F clef's the F
-//! line, flags hang from the stem tip.
+//! Heights on a staff are counted in spaces from its bottom line, and a SMuFL
+//! em is exactly four of those spaces.
 
 use macroquad::prelude::*;
-use std::collections::BTreeMap;
 
-use crate::registry::ColorPair;
-use crate::render::piano::hand_color;
-use crate::render::sheet_model::{Dur, EngNote, Engraving};
+use crate::midi::Hand;
+use crate::render::gfx::{alpha, clip_to, disc, fill, pixels_per_point, quad};
+use crate::render::palette::{INK, LIME, SOFT};
+use crate::render::sheet_model::{beam_span, Dur, EngNote, Engraving};
+use crate::render::words::{glyph, Fonts, Weight};
 
+const BRACE: char = '\u{E000}';
 const G_CLEF: char = '\u{E050}';
 const F_CLEF: char = '\u{E062}';
-const HEAD_WHOLE: char = '\u{E0A2}';
-const HEAD_HALF: char = '\u{E0A3}';
-const HEAD_BLACK: char = '\u{E0A4}';
-const ACC_SHARP: char = '\u{E262}';
-const ACC_FLAT: char = '\u{E260}';
-const FLAG8_UP: char = '\u{E240}';
-const FLAG8_DOWN: char = '\u{E241}';
-const FLAG16_UP: char = '\u{E242}';
-const FLAG16_DOWN: char = '\u{E243}';
-const TIMESIG_ZERO: u32 = 0xE080;
+const TIME_DIGITS: u32 = 0xE080;
+const HEAD_W: f32 = 1.18;
 
-// key signature step tables, treble then bass, sharps then flats
-const TREBLE_SHARP_STEPS: [i32; 7] = [38, 35, 32, 36, 33, 37, 34];
-const BASS_SHARP_STEPS: [i32; 7] = [24, 21, 25, 22, 19, 23, 20];
-const TREBLE_FLAT_STEPS: [i32; 7] = [34, 37, 33, 36, 32, 35, 31];
-const BASS_FLAT_STEPS: [i32; 7] = [20, 23, 19, 22, 18, 21, 24];
+/// the sign for an alteration
+fn accidental(alter: i32) -> char {
+    match alter {
+        ..=-2 => '\u{E264}',
+        -1 => '\u{E260}',
+        0 => '\u{E261}',
+        1 => '\u{E262}',
+        2.. => '\u{E263}',
+    }
+}
 
-#[derive(Clone, Copy, PartialEq)]
+fn head(dur: Dur) -> char {
+    match dur {
+        Dur::Whole => '\u{E0A2}',
+        Dur::Half => '\u{E0A3}',
+        _ => '\u{E0A4}',
+    }
+}
+
+fn flag(dur: Dur, up: bool) -> char {
+    match (dur, up) {
+        (Dur::Sixteenth, true) => '\u{E242}',
+        (Dur::Sixteenth, false) => '\u{E243}',
+        (_, true) => '\u{E240}',
+        (_, false) => '\u{E241}',
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Clef {
     Treble,
     Bass,
 }
 
 impl Clef {
-    /// staff position in spaces above the bottom line for a diatonic step
-    fn pos(self, step: i32) -> f32 {
+    /// the step on the bottom line
+    fn foot(self) -> i32 {
         match self {
-            Clef::Treble => (step - 30) as f32 / 2.0,
-            Clef::Bass => (step - 18) as f32 / 2.0,
+            Clef::Treble => 30, // E4
+            Clef::Bass => 18,   // G2
         }
     }
-    fn sharp_table(self) -> &'static [i32; 7] {
-        match self {
-            Clef::Treble => &TREBLE_SHARP_STEPS,
-            Clef::Bass => &BASS_SHARP_STEPS,
-        }
+
+    fn height(self, step: i32) -> f32 {
+        (step - self.foot()) as f32 / 2.0
     }
-    fn flat_table(self) -> &'static [i32; 7] {
-        match self {
-            Clef::Treble => &TREBLE_FLAT_STEPS,
-            Clef::Bass => &BASS_FLAT_STEPS,
-        }
-    }
-    #[allow(dead_code)]
-    fn bottom_step(self) -> i32 {
-        match self {
-            Clef::Treble => 30,
-            Clef::Bass => 18,
-        }
+
+    /// Where the signs of a key signature go, in the order they are written.
+    fn signature(self, key_sig: i8) -> impl Iterator<Item = f32> {
+        // F C G D A E B on a treble staff; B E A D G C F for flats
+        const SHARPS: [i32; 7] = [38, 35, 39, 36, 33, 37, 34];
+        const FLATS: [i32; 7] = [34, 37, 33, 36, 32, 35, 31];
+        let steps = if key_sig > 0 { SHARPS } else { FLATS };
+        // the same shape sits two letters, less two octaves, lower in the bass
+        let lower = if self == Clef::Bass { 14 } else { 0 };
+        steps.into_iter().take(key_sig.unsigned_abs() as usize).map(move |step| self.height(step - lower))
     }
 }
 
-pub struct SheetRenderer {
-    pub font: Font,
-    pub eng: Engraving,
-    pub clefs: Vec<Clef>,
-    pub window_start: usize,
-    pub window_anim: f32,
-    pub flipping_from: Option<usize>,
-}
-
-#[derive(Clone, Copy)]
+/// Where the strip and everything on it sits.
+#[derive(Clone)]
 pub struct SheetLayout {
-    pub strip_h: f32,
-    pub sp: f32,
-    pub staff_count: usize,
-    pub stride: f32,
-    pub first_bottom: f32,
-    pub measures_x: f32,
-    pub measures_w: f32,
-    pub measures_per_page: usize,
+    pub area: Rect,
+    /// one staff space
+    sp: f32,
+    /// from one staff to the next
+    stride: f32,
+    first_foot: f32,
+    staves: usize,
+    pub lane: Rect,
+    pub bars_shown: usize,
+    bar_w: f32,
 }
 
 impl SheetLayout {
-    pub fn new(sw: f32, sh: f32, enabled: bool, staff_count: usize) -> SheetLayout {
-        let count = staff_count.max(1);
-        let strip_h = if enabled {
-            let base = sh * if count > 2 { 0.34 } else { 0.24 };
-            base.clamp(170.0, 330.0)
-        } else {
-            0.0
-        };
-        // stride: distance between neighbouring staff bottom lines
-        // budget: count staves of 4sp each plus breathing room for ledger lines
-        let sp = (strip_h / (count as f32 * 9.4 + 4.0)).clamp(5.0, 11.5);
-        let stride = sp * 9.4;
-        let span = (count - 1) as f32 * stride;
-        let first_bottom = strip_h * 0.52 - span / 2.0;
-        let measures_x = sw * 0.055 + sp * 9.5;
-        let measures_w = sw - measures_x - sw * 0.03;
-        let measures_per_page = if sw > 1300.0 { 3 } else { 2 };
-        SheetLayout { strip_h, sp, staff_count: count, stride, first_bottom, measures_x, measures_w, measures_per_page }
+    /// a piano score has air between its staves; a bigger ensemble is closer set
+    fn apart(staves: usize) -> f32 {
+        if staves > 2 { 8.4 } else { 10.2 }
     }
 
-    pub fn staff_bottom(&self, staff: usize) -> f32 {
-        self.first_bottom + staff as f32 * self.stride
+    /// how tall the music is, counted in the space between two lines
+    pub fn spaces(eng: &Engraving) -> f32 {
+        let staves = eng.staff_mean_pitch.len().max(1);
+        5.4 + (staves - 1) as f32 * Self::apart(staves) + 9.0
+    }
+
+    pub fn new(top: f32, sw: f32, sh: f32, eng: &Engraving) -> SheetLayout {
+        let spaces = Self::spaces(eng);
+        // whole pixels between lines, so all five look the same
+        let dpi = pixels_per_point();
+        let sp = (sh * 0.0079).min(sh * 0.27 / spaces).clamp(4.0, 11.0);
+        let sp = (sp * dpi).round() / dpi;
+        let margin = (sw * 0.0334).clamp(20.0, 48.0);
+        Self::fit(Rect::new(margin, top, sw - margin * 2.0, (spaces * sp).round()), sp, 40.0, eng)
+    }
+
+    /// The music within a box, `sp` from line to line. A bar is `bar` of those
+    /// wide, or a little more or less to fill the box
+    pub fn fit(area: Rect, sp: f32, bar: f32, eng: &Engraving) -> SheetLayout {
+        let staves = eng.staff_mean_pitch.len().max(1);
+        let apart = Self::apart(staves);
+        let top = area.y;
+        let (beats, _) = eng.time_sig;
+        let signs = eng.key_sig.unsigned_abs() as f32 * 1.05;
+        let front = sp * (1.0 + 2.7 + 0.9 + signs + 0.5 + if beats > 9 { 3.2 } else { 1.8 } + 0.8);
+        let lane = Rect::new(area.x + front, top, area.w - front, area.h);
+        let bars_shown = ((lane.w / (sp * bar)) as usize).clamp(1, eng.bars.max(1));
+        SheetLayout {
+            area,
+            sp,
+            stride: (apart * sp).round(),
+            first_foot: (top + 5.4 * sp).round() + 4.0 * sp,
+            staves,
+            lane,
+            bars_shown,
+            bar_w: lane.w / bars_shown as f32,
+        }
+    }
+
+    fn foot(&self, staff: usize) -> f32 {
+        self.first_foot + staff as f32 * self.stride
+    }
+
+    fn y(&self, staff: usize, height: f32) -> f32 {
+        self.foot(staff) - height * self.sp
     }
 }
 
-/// one chord or single note at one onset on one staff
+/// Where the moments of one bar sit across it. Playing time and the page run
+/// at different paces, and this turns one into the other, both ways.
+struct Spacing(Vec<(f32, f32)>);
+
+impl Spacing {
+    /// `moments` are the places in the bar where notes begin, in order, and
+    /// whether any of them needs room for a sign
+    fn new(moments: &[(f32, bool)], bar_w: f32, sp: f32) -> Self {
+        let (front, tail) = (2.2 * sp, 1.6 * sp);
+        let even = |pos: f32| front + pos * (bar_w - front - tail * 0.5);
+        let mut at: Vec<(f32, f32)> = Vec::with_capacity(moments.len() + 2);
+        for &(pos, signed) in moments {
+            let room = if signed { 2.8 } else { 1.7 } * sp;
+            let x = at.last().map_or(even(pos), |(_, x)| even(pos).max(x + room));
+            at.push((pos, x));
+        }
+        // too much for the bar: close everything up alike
+        let last = at.last().map_or(front, |p| p.1);
+        if last > bar_w - tail {
+            let squeeze = (bar_w - tail - front) / (last - front);
+            at.iter_mut().for_each(|p| p.1 = front + (p.1 - front) * squeeze);
+        }
+        if at.first().is_none_or(|p| p.0 > 0.001) {
+            at.insert(0, (0.0, front));
+        }
+        // the end of this bar is the first note of the next
+        at.push((1.0, bar_w + front));
+        Spacing(at)
+    }
+
+    fn along(&self, from: f32, key: impl Fn(&(f32, f32)) -> (f32, f32)) -> f32 {
+        let after = self.0.partition_point(|p| key(p).0 <= from).clamp(1, self.0.len() - 1);
+        let ((a, x), (b, y)) = (key(&self.0[after - 1]), key(&self.0[after]));
+        x + (y - x) * ((from - a) / (b - a).max(0.0001)).clamp(0.0, 1.0)
+    }
+
+    fn x(&self, pos: f32) -> f32 {
+        self.along(pos, |p| *p)
+    }
+
+    fn pos(&self, x: f32) -> f32 {
+        self.along(x, |p| (p.1, p.0))
+    }
+}
+
+/// everything one staff plays at one moment
 struct Chord<'a> {
-    notes: Vec<&'a EngNote>,
-    pos: f32,
     x: f32,
+    pos: f32,
+    /// from the lowest up
+    notes: Vec<&'a EngNote>,
+    low: f32,
+    high: f32,
     dur: Dur,
 }
 
+pub struct SheetRenderer {
+    pub eng: Engraving,
+    clefs: Vec<Clef>,
+    /// indices into `eng.notes` where each bar begins
+    bar_starts: Vec<usize>,
+    /// the first bar on the page
+    first: usize,
+    /// where the page has slid to on its way there
+    view: f32,
+}
+
 impl SheetRenderer {
-    pub fn new(font: Font, eng: Engraving) -> Self {
-        let clefs = eng
-            .staff_mean_pitch
-            .iter()
-            .map(|mean| if *mean >= 57.0 { Clef::Treble } else { Clef::Bass })
-            .collect();
-        SheetRenderer { font, eng, clefs, window_start: 0, window_anim: 0.0, flipping_from: None }
+    pub fn new(eng: Engraving) -> Self {
+        let clefs = eng.staff_mean_pitch.iter().map(|mean| if *mean >= 57.0 { Clef::Treble } else { Clef::Bass }).collect();
+        let bar_starts = (0..=eng.bars).map(|bar| eng.notes.partition_point(|n| n.measure < bar)).collect();
+        SheetRenderer { eng, clefs, bar_starts, first: 0, view: 0.0 }
     }
 
-    /// keep the window on the playing measure, turning the page one bar early
-    pub fn follow(&mut self, t: f32, layout: &SheetLayout) {
-        let m = self.eng.measure_at(t);
-        let next = window_for_measure(self.window_start, m, layout.measures_per_page);
-        if next != self.window_start {
-            self.flipping_from = Some(self.window_start);
-            self.window_start = next;
-            self.window_anim = 0.0;
-        }
+    fn bar_notes(&self, bar: usize) -> &[EngNote] {
+        &self.eng.notes[self.bar_starts[bar]..self.bar_starts[bar + 1]]
     }
 
-    fn glyph(&self, ch: char, x: f32, y: f32, size: u16, color: Color) {
-        draw_text_ex(
-            &ch.to_string(),
-            x,
-            y,
-            TextParams { font: Some(&self.font), font_size: size, color, ..Default::default() },
-        );
+    fn spacing(&self, bar: usize, layout: &SheetLayout) -> Spacing {
+        let mut moments: Vec<(f32, bool)> = Vec::new();
+        for n in self.bar_notes(bar) {
+            match moments.last_mut() {
+                Some((pos, signed)) if (n.pos - *pos).abs() < 0.0005 => *signed |= n.marked,
+                _ => moments.push((n.pos, n.marked)),
+            }
+        }
+        Spacing::new(&moments, layout.bar_w, layout.sp)
     }
 
-    fn sy(bottom: f32, pos: f32, sp: f32) -> f32 {
-        bottom - pos * sp
-    }
-
-    pub fn draw(&mut self, layout: &SheetLayout, t: f32, sw: f32, pair: &ColorPair, ink: Color, dt: f32) {
-        let sp = layout.sp;
-        let font_px = (sp * 4.0).round() as u16;
-        self.window_anim = (self.window_anim + dt * 3.2).min(1.0);
-
-        // backing band: dark at the top, dissolving downwards
-        let steps = 12;
-        for s in 0..steps {
-            let tt = s as f32 / steps as f32;
-            let a = 0.70 + (0.12 - 0.70) * tt;
-            draw_rectangle(0.0, layout.strip_h * tt, sw, layout.strip_h / steps as f32 + 0.5, Color::new(0.015, 0.02, 0.02, a));
-        }
-
-        let page_alpha = if self.flipping_from.is_some() { 0.35 + 0.65 * self.window_anim } else { 1.0 };
-        let ink = Color::new(ink.r, ink.g, ink.b, ink.a * page_alpha);
-
-        let mpp = layout.measures_per_page;
-        let first = self.window_start;
-        let last = first + mpp;
-        let measure_w = layout.measures_w / mpp as f32;
-
-        let line_c = Color::new(ink.r, ink.g, ink.b, 0.42 * ink.a);
-        let staff_line = (sp * 0.13).max(1.0);
-        let left = layout.measures_x - sp * 1.2;
-        let right = layout.measures_x + layout.measures_w;
-        let clef_x = sw * 0.055 * 0.35 + sp * 0.7;
-
-        // staves, clefs, key and time signatures
-        for staff in 0..layout.staff_count.min(self.clefs.len()) {
-            let bottom = layout.staff_bottom(staff);
-            let clef = self.clefs[staff];
-            for l in 0..5 {
-                let y = bottom - l as f32 * sp;
-                draw_rectangle(left, y - staff_line / 2.0, right - left, staff_line, line_c);
-            }
-            match clef {
-                Clef::Treble => self.glyph(G_CLEF, clef_x, Self::sy(bottom, 1.0, sp), font_px, ink),
-                Clef::Bass => self.glyph(F_CLEF, clef_x, Self::sy(bottom, 3.0, sp), font_px, ink),
-            }
-
-            // key signature
-            let ks = self.eng.key_sig;
-            let mut kx = clef_x + sp * 3.3;
-            let (table, acc) = if ks > 0 { (clef.sharp_table(), ACC_SHARP) } else { (clef.flat_table(), ACC_FLAT) };
-            for i in 0..(ks.unsigned_abs() as usize).min(7) {
-                let pos = clef.pos(table[i]);
-                self.glyph(acc, kx, Self::sy(bottom, pos, sp), font_px, ink);
-                kx += sp * 1.3;
-            }
-            if ks == 0 {
-                kx = clef_x + sp * 3.3;
-            }
-
-            // time signature
-            let (beats, unit_power) = self.eng.time_sig;
-            let denom = 2u32.pow(unit_power as u32);
-            let tsx = kx + sp * 1.0;
-            self.draw_digits(beats as u32, tsx, Self::sy(bottom, 3.0, sp), font_px, ink);
-            self.draw_digits(denom, tsx, Self::sy(bottom, 1.0, sp), font_px, ink);
-        }
-
-        // barlines span the whole system
-        let top_y = layout.staff_bottom(0) - 4.0 * sp;
-        let bot_y = layout.staff_bottom(layout.staff_count.min(self.clefs.len()) - 1);
-        draw_rectangle(left - 0.5, top_y, 1.0, bot_y - top_y, line_c);
-        for m in (first + 1)..last {
-            let x = layout.measures_x + (m - first) as f32 * measure_w;
-            draw_rectangle(x - 0.5, top_y, 1.0, bot_y - top_y, line_c);
-        }
-
-        // per-measure spacing maps: notation-style horizontal allocation.
-        // every onset gets room proportional to its time gap but never less
-        // than a minimum, so dense passages stretch open
-        let mut spacing: BTreeMap<usize, Vec<(f32, f32)>> = BTreeMap::new();
-        for m in first..last {
-            let mut onsets: Vec<f32> = self
-                .eng
-                .notes
-                .iter()
-                .filter(|n| n.measure == m)
-                .map(|n| n.pos)
-                .collect();
-            onsets.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            onsets.dedup_by(|a, b| (*a - *b).abs() < 0.0005);
-            spacing.insert(m, build_spacing(&onsets, measure_w, sp));
-        }
-
-        // group visible notes into chords per staff and onset
-        let mut groups: BTreeMap<(usize, i64), Vec<&EngNote>> = BTreeMap::new();
-        for n in &self.eng.notes {
-            if n.measure < first || n.measure >= last {
-                continue;
-            }
-            let onset = (n.measure as i64) * 4096 + (n.pos * 4096.0).round() as i64;
-            groups.entry((n.staff, onset)).or_default().push(n);
-        }
-
-        let mut per_staff: BTreeMap<usize, Vec<Chord>> = BTreeMap::new();
-        for ((staff, _onset), group) in &groups {
-            let first_note = group[0];
-            let frac = spacing
-                .get(&first_note.measure)
-                .and_then(|map| map_spacing(map, first_note.pos))
-                .unwrap_or(first_note.pos);
-            let measure_w_inner = measure_w * 0.94;
-            let x = layout.measures_x
-                + (first_note.measure - first) as f32 * measure_w
-                + frac * measure_w_inner
-                + measure_w * 0.03;
-            let dur = group.iter().map(|n| n.dur).min_by_key(|d| *d as u8).unwrap_or(Dur::Quarter);
-            per_staff.entry(*staff).or_default().push(Chord { notes: group.clone(), pos: first_note.pos, x, dur });
-        }
-
-        for (staff, mut chords) in per_staff {
-            chords.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
-            let clef = self.clefs.get(staff).copied().unwrap_or(Clef::Treble);
-            self.draw_staff_voice(&mut chords, staff, clef, layout, t, pair, ink, font_px);
-        }
-    }
-
-    fn draw_digits(&self, n: u32, x: f32, y: f32, font_px: u16, color: Color) {
-        for (i, d) in n.to_string().chars().enumerate() {
-            if let Some(digit) = d.to_digit(10) {
-                let ch = char::from_u32(TIMESIG_ZERO + digit).unwrap();
-                self.glyph(ch, x + i as f32 * font_px as f32 * 0.30, y, font_px, color);
-            }
-        }
-    }
-
-    /// draw one staff's chords, beaming consecutive short notes per beat
-    #[allow(clippy::too_many_arguments)]
-    fn draw_staff_voice(&self, chords: &mut [Chord], staff: usize, clef: Clef, layout: &SheetLayout, t: f32, pair: &ColorPair, ink: Color, font_px: u16) {
-        // figure out beam groups: runs of flagged chords inside one beat
-        let mut beam_id = vec![-1i32; chords.len()];
-        let mut next_beam = 0i32;
-        let mut i = 0;
-        while i < chords.len() {
-            if !chords[i].dur.flagged() {
-                i += 1;
-                continue;
-            }
-            let measure = chords[i].notes[0].measure;
-            let beat = (chords[i].pos * 4.0).floor() as i32;
-            let mut j = i;
-            let mut count = 0;
-            while j < chords.len()
-                && chords[j].notes[0].measure == measure
-                && (chords[j].pos * 4.0).floor() as i32 == beat
-                && chords[j].dur.flagged()
-            {
-                count += 1;
-                j += 1;
-            }
-            if count >= 2 {
-                for k in i..j {
-                    beam_id[k] = next_beam;
-                }
-                next_beam += 1;
-            }
-            i = j.max(i + 1);
-        }
-
-        for (idx, chord) in chords.iter().enumerate() {
-            self.draw_chord(chord, staff, clef, layout, t, pair, ink, font_px, beam_id[idx] >= 0);
-        }
-
-        // beams over each group
-        let mut idx = 0;
-        while idx < chords.len() {
-            if beam_id[idx] < 0 {
-                idx += 1;
-                continue;
-            }
-            let id = beam_id[idx];
-            let mut group = Vec::new();
-            while idx < chords.len() && beam_id[idx] == id {
-                group.push(&chords[idx]);
-                idx += 1;
-            }
-            self.draw_beam(&group, staff, clef, layout, t, pair, ink);
-        }
-    }
-
-    /// played notes wear the hand colour, sounding notes burn a little brighter
-    fn note_color(&self, chord: &Chord, t: f32, pair: &ColorPair, ink: Color) -> Color {
-        let first = chord.notes[0];
-        let played = t >= first.t - 0.02;
-        let sounding = t >= first.t && t < first.end_t;
-        if played {
-            let rgb = hand_color(pair, first.hand);
-            let lift = if sounding { 1.3 } else { 1.0 };
-            Color::new((rgb[0] * lift).min(1.0), (rgb[1] * lift).min(1.0), (rgb[2] * lift).min(1.0), 0.95 * ink.a)
+    /// turn to the page `t` is on, a bar before the last one runs out
+    pub fn follow(&mut self, t: f32, layout: &SheetLayout, dt: f32) {
+        self.first = first_bar(self.first, self.eng.measure_at(t), layout.bars_shown, self.eng.bars);
+        let target = self.first as f32;
+        let away = target - self.view;
+        if away.abs() > layout.bars_shown as f32 || away.abs() < 0.002 {
+            self.view = target;
         } else {
-            Color::new(ink.r, ink.g, ink.b, 0.82 * ink.a)
+            self.view += away * (1.0 - (-8.0 * dt).exp());
         }
     }
 
-    fn stem_dir(&self, chord: &Chord, clef: Clef) -> (bool, f32, f32) {
-        let positions: Vec<f32> = chord.notes.iter().map(|n| clef.pos(n.step)).collect();
-        let mean = positions.iter().sum::<f32>() / positions.len() as f32;
-        let stem_up = mean < 2.2;
-        let attach = if stem_up {
-            positions.iter().cloned().fold(f32::MIN, f32::max)
-        } else {
-            positions.iter().cloned().fold(f32::MAX, f32::min)
-        };
-        (stem_up, attach, mean)
+    /// open at a bar and stay there
+    pub fn open_at(&mut self, bar: usize) {
+        self.first = bar.min(self.eng.bars.saturating_sub(1));
+        self.view = self.first as f32;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_chord(&self, chord: &Chord, staff: usize, clef: Clef, layout: &SheetLayout, t: f32, pair: &ColorPair, ink: Color, font_px: u16, in_beam: bool) {
-        let sp = layout.sp;
-        let bottom = layout.staff_bottom(staff);
-        let color = self.note_color(chord, t, pair, ink);
-        let x = chord.x;
+    /// where bar `bar` is on the page
+    pub fn bar_place(&self, layout: &SheetLayout, bar: usize) -> Rect {
+        Rect::new(layout.lane.x + (bar as f32 - self.view) * layout.bar_w, layout.area.y, layout.bar_w, layout.area.h)
+    }
 
-        let dur = chord.dur;
-        let hollow = dur.hollow();
-        let head = if dur == Dur::Whole {
-            HEAD_WHOLE
-        } else if hollow {
-            HEAD_HALF
-        } else {
-            HEAD_BLACK
-        };
-        let has_stem = dur != Dur::Whole;
-        let head_w = 1.18 * sp;
-
-        let positions: Vec<f32> = chord.notes.iter().map(|n| clef.pos(n.step)).collect();
-        let (stem_up, attach_pos, _) = self.stem_dir(chord, clef);
-        let stem_x = if stem_up { x + head_w - sp * 0.06 } else { x + sp * 0.06 };
-
-        // accidentals
-        for (i, n) in chord.notes.iter().enumerate() {
-            if n.alter != 0 {
-                let y = Self::sy(bottom, positions[i], sp);
-                let acc = if n.alter > 0 { ACC_SHARP } else { ACC_FLAT };
-                let stagger = if chord.notes.len() > 1 && i % 2 == 1 { sp * 0.9 } else { 0.0 };
-                self.glyph(acc, x - sp * 1.55 - stagger, y, font_px, color);
-            }
+    /// the moment under a click on the page
+    pub fn time_at(&self, layout: &SheetLayout, x: f32) -> Option<f32> {
+        if !(layout.lane.x..layout.lane.x + layout.lane.w).contains(&x) {
+            return None;
         }
+        let across = (x - layout.lane.x) / layout.bar_w + self.view;
+        let bar = (across as usize).min(self.eng.bars - 1);
+        let pos = self.spacing(bar, layout).pos((across - bar as f32) * layout.bar_w);
+        Some(self.eng.time_in_measure(bar, pos))
+    }
 
-        // noteheads and ledger lines
-        for (i, n) in chord.notes.iter().enumerate() {
-            let pos = positions[i];
-            let y = Self::sy(bottom, pos, sp);
-            let second_offset = chord.notes.iter().enumerate().any(|(j, m)| j != i && (n.step - m.step).abs() == 1 && n.step < m.step);
-            let ox = if second_offset {
-                if stem_up { -head_w * 0.98 } else { head_w * 0.98 }
-            } else {
-                0.0
+    /// the bar under a point on the page, or the nearest
+    pub fn bar_at(&self, layout: &SheetLayout, x: f32) -> usize {
+        let across = (x - layout.lane.x) / layout.bar_w + self.view;
+        (across.max(0.0) as usize).min(self.eng.bars - 1)
+    }
+
+    /// The part of the page a stretch of the piece covers, if it is in view,
+    /// and whether its end is.
+    pub fn stretch(&self, layout: &SheetLayout, (from, to): (f32, f32)) -> Option<(Rect, bool)> {
+        // a stretch of whole bars goes from line to line
+        let edge = |t: f32| {
+            let bar = self.eng.measure_at(t + 0.01);
+            let place = self.eng.place_in_measure(bar, t);
+            let across = match place {
+                p if p < 0.01 => 0.0,
+                p if p > 0.99 => layout.bar_w,
+                p => self.spacing(bar, layout).x(p),
             };
-            self.glyph(head, x + ox, y, font_px, color);
-
-            // ledger lines wherever the notehead reaches past the staff
-            let lw = (sp * 0.16).max(1.0);
-            for p in ledger_positions(pos) {
-                let ly = Self::sy(bottom, p, sp);
-                draw_rectangle(x + ox - sp * 0.35, ly - lw / 2.0, head_w + sp * 0.7, lw, color);
-            }
-        }
-
-        // stem, unless beamed (the beam pass draws the stems then)
-        if has_stem && !in_beam {
-            let base_y = Self::sy(bottom, attach_pos, sp);
-            let tip_pos = if stem_up { attach_pos + 3.4 } else { attach_pos - 3.4 };
-            let tip_y = Self::sy(bottom, tip_pos, sp);
-            let stem_w = (sp * 0.12).max(1.0);
-            draw_rectangle(stem_x - stem_w / 2.0, tip_y.min(base_y), stem_w, (base_y - tip_y).abs() + stem_w, color);
-
-            if dur.flagged() {
-                let flag = match (stem_up, dur) {
-                    (true, Dur::Eighth) => FLAG8_UP,
-                    (true, _) => FLAG16_UP,
-                    (false, Dur::Eighth) => FLAG8_DOWN,
-                    (false, _) => FLAG16_DOWN,
-                };
-                self.glyph(flag, stem_x - sp * 0.06, tip_y, font_px, color);
-            }
-        }
-
-        // augmentation dot
-        if chord.notes.iter().any(|n| n.dotted) {
-            let pos = positions[0];
-            let on_line = (pos * 2.0).round() as i32 % 2 == 0;
-            let dot_pos = if on_line { pos + 0.5 } else { pos };
-            let dot_y = Self::sy(bottom, dot_pos, sp);
-            draw_circle(x + head_w + sp * 0.85, dot_y, sp * 0.2, color);
-        }
+            layout.lane.x + (bar as f32 - self.view) * layout.bar_w + across
+        };
+        let (left, right) = (layout.lane.x, layout.lane.x + layout.lane.w);
+        let (a, b) = (edge(from), edge(to));
+        let (x, end) = (a.max(left), b.min(right));
+        let area = layout.area;
+        (end - x > 1.0).then(|| (Rect::new(x, area.y, end - x, area.h), b <= right + 1.0))
     }
 
-    /// a beam across a run of short notes: one thick bar the stems all reach
-    fn draw_beam(&self, group: &[&Chord], staff: usize, clef: Clef, layout: &SheetLayout, t: f32, pair: &ColorPair, ink: Color) {
-        if group.len() < 2 {
+    /// `t` is the moment that sounds; without it, the page just lies there
+    pub fn draw(&self, layout: &SheetLayout, t: Option<f32>, hands: (bool, bool), fonts: &Fonts) {
+        let sp = layout.sp;
+        let em = sp * 4.0;
+        let music = &fonts.music;
+        let staves = layout.staves.min(self.clefs.len());
+        let (top, foot) = (layout.y(0, 4.0), layout.foot(staves - 1));
+        let left = layout.area.x;
+
+        // the front of the page, which stays put
+        for (staff, clef) in self.clefs.iter().enumerate() {
+            for line in 0..5 {
+                draw_rectangle(left, layout.y(staff, line as f32) - 0.5, layout.area.w, 1.0, alpha(INK, 0.55));
+            }
+            let (sign, line) = if *clef == Clef::Treble { (G_CLEF, 1.0) } else { (F_CLEF, 3.0) };
+            glyph(music, sign, left + sp, layout.y(staff, line), em, INK);
+            let mut x = left + sp * 4.6;
+            for height in clef.signature(self.eng.key_sig) {
+                glyph(music, accidental(self.eng.key_sig.signum() as i32), x, layout.y(staff, height), em, INK);
+                x += sp * 1.05;
+            }
+            let (beats, unit) = self.eng.time_sig;
+            let middle = x + sp * if beats > 9 { 2.1 } else { 1.4 };
+            for (number, line) in [(beats as u32, 3.0), (1 << unit, 1.0)] {
+                let digits: Vec<char> = number.to_string().chars().filter_map(|d| char::from_u32(TIME_DIGITS + d.to_digit(10)?)).collect();
+                let start = middle - digits.len() as f32 * sp * 0.88;
+                for (i, digit) in digits.iter().enumerate() {
+                    glyph(music, *digit, start + i as f32 * sp * 1.76, layout.y(staff, line), em, INK);
+                }
+            }
+        }
+        draw_rectangle(left, top - 0.5, 1.5, foot - top + 1.0, INK);
+        if staves == 2 {
+            let tall = foot - top;
+            glyph(music, BRACE, left - 4.0 - tall * 0.08, foot, tall, INK);
+        } else if staves > 2 {
+            draw_rectangle(left - sp, top - sp * 0.3, sp * 0.45, foot - top + sp * 0.6, INK);
+        }
+
+        // the bars, sliding past the front when the page turns
+        let slid = layout.lane;
+        clip_to(Rect::new(slid.x - 2.0, slid.y - 40.0, slid.w + 4.0, slid.h + 60.0), || {
+            if let Some(t) = t {
+                let bar = self.eng.measure_at(t);
+                let place = self.spacing(bar, layout).x(self.eng.place_in_measure(bar, t));
+                let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w + place;
+                let wide = sp * 3.4;
+                fill(x - wide / 2.0, top - sp * 2.2, wide, foot - top + sp * 5.2, sp * 0.9, LIME);
+            }
+            let last = ((self.view + layout.bars_shown as f32).ceil() as usize).min(self.eng.bars);
+            for bar in self.view as usize..last {
+                let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w;
+                let spacing = self.spacing(bar, layout);
+                if t.is_some() {
+                    fonts.draw(&(bar + 1).to_string(), x + 3.0, layout.area.y + 14.0, 12.0, Weight::Regular, alpha(INK, SOFT));
+                }
+                if bar + 1 == self.eng.bars {
+                    let end = x + layout.bar_w;
+                    draw_rectangle(end - sp * 1.3, top, 1.0, foot - top, INK);
+                    draw_rectangle(end - sp * 0.6, top, sp * 0.6, foot - top, INK);
+                }
+                if bar > 0 {
+                    draw_rectangle(x - 0.5, top, 1.0, foot - top, alpha(INK, 0.8));
+                }
+                self.draw_bar(bar, x, &spacing, layout, hands, music);
+            }
+        });
+    }
+
+    fn draw_bar(&self, bar: usize, x: f32, spacing: &Spacing, layout: &SheetLayout, hands: (bool, bool), music: &Font) {
+        let span = beam_span(self.eng.time_sig);
+        for (staff, clef) in self.clefs.iter().enumerate() {
+            let mut chords: Vec<Chord> = Vec::new();
+            for n in self.bar_notes(bar).iter().filter(|n| n.staff == staff) {
+                let height = clef.height(n.step);
+                match chords.last_mut() {
+                    Some(c) if (c.pos - n.pos).abs() < 0.0005 => {
+                        c.notes.push(n);
+                        c.low = c.low.min(height);
+                        c.high = c.high.max(height);
+                        c.dur = c.dur.min(n.dur);
+                    }
+                    _ => chords.push(Chord { x: x + spacing.x(n.pos), pos: n.pos, notes: vec![n], low: height, high: height, dur: n.dur }),
+                }
+            }
+            chords.iter_mut().for_each(|c| c.notes.sort_by_key(|n| (n.step, n.alter)));
+
+            let mut rest = &chords[..];
+            while let Some(first) = rest.first() {
+                let beat = |c: &Chord| (c.pos / span + 0.001) as u32;
+                let joined = if first.dur.flagged() { rest.iter().take_while(|c| c.dur.flagged() && beat(c) == beat(first)).count() } else { 1 };
+                let (group, after) = rest.split_at(joined);
+                rest = after;
+                Group { chords: group, staff, layout, hands, music }.draw(*clef);
+            }
+        }
+    }
+}
+
+/// chords that share a beam, or one on its own
+struct Group<'a> {
+    chords: &'a [Chord<'a>],
+    staff: usize,
+    layout: &'a SheetLayout,
+    /// left, right; a muted hand is printed fainter
+    hands: (bool, bool),
+    music: &'a Font,
+}
+
+impl Group<'_> {
+    fn ink(&self, chord: &Chord) -> Color {
+        let plays = if chord.notes[0].hand == Hand::L { self.hands.0 } else { self.hands.1 };
+        alpha(INK, if plays { 1.0 } else { 0.35 })
+    }
+
+    fn draw(&self, clef: Clef) {
+        let sp = self.layout.sp;
+        let low = self.chords.iter().map(|c| c.low).fold(f32::MAX, f32::min);
+        let high = self.chords.iter().map(|c| c.high).fold(f32::MIN, f32::max);
+        // stems point towards the middle of the staff
+        let up = high - 2.0 < 2.0 - low;
+        for chord in self.chords {
+            self.draw_heads(chord, clef, up);
+        }
+
+        let thin = (sp * 0.13).max(1.0);
+        let stem_x = |c: &Chord| c.x + if up { HEAD_W * 0.5 * sp - thin } else { -HEAD_W * 0.5 * sp };
+        // the note nearest the end of the stem, and the one furthest from it
+        let near = |c: &Chord| self.layout.y(self.staff, if up { c.high } else { c.low });
+        let far = |c: &Chord| self.layout.y(self.staff, if up { c.low } else { c.high });
+        let dir = if up { -1.0 } else { 1.0 };
+        let stem = |c: &Chord, tip: f32| {
+            let (a, b) = (far(c).min(tip), far(c).max(tip));
+            draw_rectangle(stem_x(c), a, thin, b - a, self.ink(c));
+        };
+
+        let (first, last) = (&self.chords[0], &self.chords[self.chords.len() - 1]);
+        if self.chords.len() == 1 {
+            if first.dur != Dur::Whole {
+                let middle = self.layout.y(self.staff, 2.0);
+                // long enough to reach the middle line
+                let tip = near(first) + dir * 3.4 * sp;
+                let tip = if up { tip.min(middle) } else { tip.max(middle) };
+                stem(first, tip);
+                if first.dur.flagged() {
+                    glyph(self.music, flag(first.dur, up), stem_x(first), tip, sp * 4.0, self.ink(first));
+                }
+            }
             return;
         }
-        let sp = layout.sp;
-        let bottom = layout.staff_bottom(staff);
 
-        let geom: Vec<(bool, f32, f32)> = group.iter().map(|c| self.stem_dir(c, clef)).collect();
-        let stem_up = geom[0].0;
-        let head_w = 1.18 * sp;
-        let xs: Vec<f32> = group
-            .iter()
-            .map(|c| if stem_up { c.x + head_w - sp * 0.06 } else { c.x + sp * 0.06 })
-            .collect();
-
-        // beam height: a stem's length beyond the notehead closest to the beam,
-        // never crossing a notehead in the group
-        let extreme = if stem_up {
-            geom.iter().map(|g| g.1).fold(f32::MIN, f32::max)
-        } else {
-            geom.iter().map(|g| g.1).fold(f32::MAX, f32::min)
+        // the beam leans the way the notes go, gently, and clears every head
+        let across = (stem_x(last) - stem_x(first)).max(1.0);
+        let lean = ((near(last) - near(first)) * 0.45).clamp(-1.3 * sp, 1.3 * sp) / across;
+        let fast = self.chords.iter().any(|c| c.dur == Dur::Sixteenth);
+        let clearance = dir * sp * if fast { 3.2 } else { 2.7 };
+        let needed = self.chords.iter().map(|c| near(c) + clearance - lean * (stem_x(c) - stem_x(first)));
+        let base = if up { needed.fold(f32::MAX, f32::min) } else { needed.fold(f32::MIN, f32::max) };
+        let beam_y = |x: f32| base + lean * (x - stem_x(first));
+        let thick = sp * 0.5;
+        let beam = |from: f32, to: f32, level: f32, color: Color| {
+            // measured from the tips of the stems back towards the heads
+            let (a, b) = (level * 0.8 * sp, level * 0.8 * sp + thick);
+            let at = |x: f32, off: f32| vec2(x, beam_y(x) - dir * off);
+            quad([at(from, a), at(to, a), at(to, b), at(from, b)], color);
         };
-        let beam_pos = if stem_up { extreme + 3.1 } else { extreme - 3.1 };
-        // keep beams inside the strip so nothing clips at the edges
-        let beam_y_raw = Self::sy(bottom, beam_pos, sp);
-        let beam_y = beam_y_raw.clamp(3.0, layout.strip_h - 4.0);
-        let beam_pos_eff = (bottom - beam_y) / sp;
-
-        let beam_h = (sp * 0.5).max(2.0);
-        let x0 = *xs.first().unwrap();
-        let x1 = *xs.last().unwrap();
-        let stem_w = (sp * 0.12).max(1.0);
-
-        for (c, (g, sx)) in group.iter().zip(geom.iter().zip(&xs)) {
-            let ccolor = self.note_color(c, t, pair, ink);
-            let base_y = Self::sy(bottom, g.1, sp);
-            let top = beam_y.min(base_y);
-            draw_rectangle(sx - stem_w / 2.0, top, stem_w, (base_y - beam_y).abs() + stem_w, ccolor);
-        }
-
-        // the beam is drawn in segments so the played/unplayed colour
-        // boundary can fall mid-beam, right where the music is
-        let y0 = beam_y - beam_h / 2.0;
-        let any16 = group.iter().any(|c| c.dur == Dur::Sixteenth);
-        let offset = beam_h + sp * 0.35;
-        let y1 = if stem_up { y0 + offset } else { y0 - offset };
-        for i in 0..group.len() {
-            let seg_color = self.note_color(group[i], t, pair, ink);
-            let seg_x0 = xs[i] - stem_w / 2.0;
-            let seg_x1 = if i + 1 < group.len() { xs[i + 1] + stem_w / 2.0 } else { xs[i] + stem_w / 2.0 };
-            draw_rectangle(seg_x0, y0, seg_x1 - seg_x0, beam_h, seg_color);
-            if any16 {
-                draw_rectangle(seg_x0, y1, seg_x1 - seg_x0, beam_h, seg_color);
+        for (i, chord) in self.chords.iter().enumerate() {
+            stem(chord, beam_y(stem_x(chord)));
+            let color = self.ink(chord);
+            let x = stem_x(chord);
+            let next = self.chords.get(i + 1);
+            if let Some(next) = next {
+                beam(x, stem_x(next) + thin, 0.0, color);
+            }
+            if chord.dur == Dur::Sixteenth {
+                let short = |c: Option<&Chord>| c.is_some_and(|c| c.dur == Dur::Sixteenth);
+                let before = i.checked_sub(1).and_then(|i| self.chords.get(i));
+                match next {
+                    Some(next) if next.dur == Dur::Sixteenth => beam(x, stem_x(next) + thin, 1.0, color),
+                    // alone among longer notes: a stub, towards the group
+                    Some(_) if !short(before) => beam(x, x + sp * 1.1, 1.0, color),
+                    None if !short(before) => beam(x - sp * 1.1, x + thin, 1.0, color),
+                    _ => {}
+                }
             }
         }
-        let _ = (x0, x1);
-        let _ = beam_pos_eff;
     }
 
-    /// a click in the strip: which moment does it point at?
-    pub fn time_at(&self, layout: &SheetLayout, x: f32) -> Option<f32> {
-        time_at_click(&self.eng, self.window_start, layout, x)
-    }
-}
+    fn draw_heads(&self, chord: &Chord, clef: Clef, up: bool) {
+        let (sp, staff) = (self.layout.sp, self.staff);
+        let color = self.ink(chord);
+        let half = HEAD_W * 0.5 * sp;
 
-/// which window start should be showing while `measure` plays, given the
-/// page turns one bar before the playing measure would fall off the end
-pub fn window_for_measure(current: usize, measure: usize, measures_per_page: usize) -> usize {
-    if measure < current || (measure >= current + measures_per_page - 1 && measure != current) {
-        measure
-    } else {
-        current
-    }
-}
+        // two notes a step apart can't share a side of the stem
+        let count = chord.notes.len();
+        let mut aside = vec![false; count];
+        let order: Vec<usize> = if up { (0..count).collect() } else { (0..count).rev().collect() };
+        for pair in order.windows(2) {
+            aside[pair[1]] = !aside[pair[0]] && (chord.notes[pair[0]].step - chord.notes[pair[1]].step).abs() <= 1;
+        }
+        let shift = |i: usize| if !aside[i] { 0.0 } else if up { half * 1.9 } else { -half * 1.9 };
 
-/// where in time a click in the strip points
-pub fn time_at_click(eng: &Engraving, window_start: usize, layout: &SheetLayout, x: f32) -> Option<f32> {
-    if x < layout.measures_x || x > layout.measures_x + layout.measures_w {
-        return None;
-    }
-    let mpp = layout.measures_per_page;
-    let measure_w = layout.measures_w / mpp as f32;
-    let rel = x - layout.measures_x;
-    let measure = window_start + (rel / measure_w) as usize;
-    let frac = (rel % measure_w) / measure_w;
-    Some(eng.time_in_measure(measure, frac / 0.94))
-}
+        let widest = aside.contains(&true);
+        let (from, to) = (chord.x - half - if widest && !up { half * 1.9 } else { 0.0 }, chord.x + half + if widest && up { half * 1.9 } else { 0.0 });
+        for line in ledger_lines(chord.low, chord.high) {
+            draw_rectangle(from - sp * 0.4, self.layout.y(staff, line) - 0.5, to - from + sp * 0.8, 1.0, color);
+        }
 
-/// which ledger-line positions a notehead at `pos` needs, in staff spaces.
-/// lines continue their integer rhythm past the staff: a head centred on a
-/// line gets the line through it, a head in a space gets the line beside it
-pub fn ledger_positions(pos: f32) -> Vec<f32> {
-    let mut out = Vec::new();
-    // staff lines sit at integer positions 0..=4; the rhythm continues past
-    // the staff, and every integer line out to the note is drawn
-    let mut p = -1.0f32;
-    while p >= pos - 0.01 {
-        out.push(p);
-        p -= 1.0;
-    }
-    let mut p = 5.0f32;
-    while p <= pos + 0.01 {
-        out.push(p);
-        p += 1.0;
-    }
-    out
-}
-
-/// time positions -> horizontal fraction within the measure, engraving style:
-/// gaps proportional to time but with a floor so dense writing stays readable
-fn build_spacing(onsets: &[f32], measure_w: f32, sp: f32) -> Vec<(f32, f32)> {
-    if onsets.is_empty() {
-        return vec![(0.0, 0.0), (1.0, 1.0)];
-    }
-    let inner = measure_w * 0.94;
-    let min_gap_px = sp * 3.0;
-    let mut px: Vec<f32> = Vec::with_capacity(onsets.len());
-    let mut prev = 0.0f32;
-    for (i, o) in onsets.iter().enumerate() {
-        let time_px = o * inner;
-        let v = if i == 0 { time_px.max(0.0) } else { time_px.max(prev + min_gap_px) };
-        px.push(v);
-        prev = v;
-    }
-    let tail = min_gap_px * 1.6;
-    let end_px = *px.last().unwrap() + tail;
-    let scale = if end_px > inner { inner / end_px } else { 1.0 };
-    onsets.iter().zip(&px).map(|(o, p)| (*o, p * scale / inner)).collect()
-}
-
-/// look up the horizontal fraction for a time position inside a measure
-fn map_spacing(map: &[(f32, f32)], pos: f32) -> Option<f32> {
-    if map.is_empty() {
-        return Some(pos);
-    }
-    for (t, f) in map {
-        if (t - pos).abs() < 0.0005 {
-            return Some(*f);
+        // signs stack leftwards when they would touch
+        let mut columns: Vec<f32> = Vec::new();
+        for (i, n) in chord.notes.iter().enumerate().rev() {
+            let height = clef.height(n.step);
+            let y = self.layout.y(staff, height);
+            glyph(self.music, head(n.dur), chord.x - half + shift(i), y, sp * 4.0, color);
+            if n.dotted {
+                let on_line = height.fract() == 0.0;
+                disc(to + sp * 0.55, self.layout.y(staff, height + if on_line { 0.5 } else { 0.0 }), (sp * 0.2).max(1.0), color);
+            }
+            if n.marked {
+                let column = columns.iter().position(|lowest| lowest - height >= 3.0).unwrap_or(columns.len());
+                if column == columns.len() {
+                    columns.push(height);
+                } else {
+                    columns[column] = height;
+                }
+                glyph(self.music, accidental(n.alter), from - sp * (1.25 + 1.1 * column as f32), y, sp * 4.0, color);
+            }
         }
     }
-    for w in map.windows(2) {
-        let (t0, f0) = w[0];
-        let (t1, f1) = w[1];
-        if pos >= t0 && pos <= t1 {
-            let u = if (t1 - t0).abs() < 1e-6 { 0.0 } else { (pos - t0) / (t1 - t0) };
-            return Some(f0 + (f1 - f0) * u);
-        }
-    }
-    if pos < map[0].0 {
-        return Some(map[0].1 * pos / map[0].0.max(1e-6));
-    }
-    let (lt, lf) = *map.last().unwrap();
-    if pos >= lt {
-        let span = (1.0 - lt).max(1e-6);
-        return Some((lf + (pos - lt) / span * (1.0 - lf)).min(1.0));
-    }
-    Some(pos)
+}
+
+/// The first bar to show while `playing` sounds. The page turns as its last bar
+/// begins, so the next one is always in sight, and the final page is full.
+fn first_bar(current: usize, playing: usize, shown: usize, bars: usize) -> usize {
+    let on_page = playing >= current && (playing + 1 < current + shown || shown == 1 && playing == current);
+    let first = if on_page { current } else { playing };
+    first.min(bars.saturating_sub(shown))
+}
+
+/// the lines a chord needs beyond the five of the staff, as heights
+fn ledger_lines(low: f32, high: f32) -> impl Iterator<Item = f32> {
+    let below = (low.ceil() as i32..0).map(|line| line as f32);
+    let above = (5..=high.floor() as i32).map(|line| line as f32);
+    below.chain(above)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::midi::{read_midi, MidiOptions};
-    use crate::render::sheet_model::engrave;
+    use crate::render::sheet_model::{engrave, key_alterations};
 
-    fn canon() -> Engraving {
+    fn canon() -> SheetRenderer {
         let data = include_bytes!("../../assets/canon-mids/canon_per_3_violini_e_basso.mid");
-        let score = read_midi(data, &MidiOptions::default()).unwrap();
-        engrave(&score)
+        SheetRenderer::new(engrave(&read_midi(data, &MidiOptions::default()).unwrap()))
     }
 
     fn layout() -> SheetLayout {
-        SheetLayout { strip_h: 200.0, sp: 8.0, staff_count: 4, stride: 70.0, first_bottom: 60.0, measures_x: 100.0, measures_w: 1200.0, measures_per_page: 3 }
+        SheetLayout {
+            area: Rect::new(20.0, 80.0, 1280.0, 240.0),
+            sp: 6.0,
+            stride: 50.0,
+            first_foot: 140.0,
+            staves: 4,
+            lane: Rect::new(100.0, 80.0, 1200.0, 240.0),
+            bars_shown: 3,
+            bar_w: 400.0,
+        }
     }
 
     #[test]
-    fn page_turns_one_bar_early() {
-        let eng = canon();
-        let mpp = 3;
-
-        // playing measure 0 or 1: the first page still covers what comes next
-        assert_eq!(window_for_measure(0, 0, mpp), 0);
-        assert_eq!(window_for_measure(0, 1, mpp), 0);
-
-        // measure 2 is the last visible bar — the turn happens as it begins,
-        // so the player never reads the final bar of a page when it starts
-        assert_eq!(window_for_measure(0, 2, mpp), 2);
-        // afterwards the window follows measure by measure
-        assert_eq!(window_for_measure(2, 2, mpp), 2);
-        assert_eq!(window_for_measure(2, 3, mpp), 2);
-        assert_eq!(window_for_measure(2, 4, mpp), 4);
-        // seeking back returns the window
-        assert_eq!(window_for_measure(4, 0, mpp), 0);
+    fn the_page_turns_one_bar_early() {
+        assert_eq!(first_bar(0, 0, 3, 40), 0);
+        assert_eq!(first_bar(0, 1, 3, 40), 0);
+        // the third bar is the last in sight, so the page turns as it begins
+        assert_eq!(first_bar(0, 2, 3, 40), 2);
+        assert_eq!(first_bar(2, 3, 3, 40), 2);
+        assert_eq!(first_bar(2, 4, 3, 40), 4);
+        assert_eq!(first_bar(4, 0, 3, 40), 0, "going back turns back");
+        assert_eq!(first_bar(37, 39, 3, 40), 37, "the last page stays full");
+        assert_eq!(first_bar(5, 5, 1, 40), 5);
+        assert_eq!(first_bar(5, 6, 1, 40), 6);
     }
 
     #[test]
-    fn click_maps_to_measure_time() {
-        let eng = canon();
-        let layout = layout();
-        let measure_w = 1200.0 / 3.0;
-
-        let x = 100.0 + measure_w * 0.5;
-        let t = time_at_click(&eng, 0, &layout, x).unwrap();
-        let expect = eng.time_in_measure(0, 0.5 / 0.94);
-        assert!((t - expect).abs() < 0.05, "got {t}, want {expect}");
-
-        let x = 100.0 + measure_w * 2.5;
-        let t = time_at_click(&eng, 0, &layout, x).unwrap();
-        let m2 = eng.time_in_measure(2, 0.5 / 0.94);
-        assert!((t - m2).abs() < 0.05);
-
-        assert!(time_at_click(&eng, 0, &layout, 10.0).is_none());
+    fn a_click_on_a_note_lands_on_that_note() {
+        let (sheet, layout) = (canon(), layout());
+        for bar in 0..3 {
+            let spacing = sheet.spacing(bar, &layout);
+            for n in sheet.bar_notes(bar) {
+                let x = layout.lane.x + bar as f32 * layout.bar_w + spacing.x(n.pos);
+                let t = sheet.time_at(&layout, x).unwrap();
+                assert!((t - n.t).abs() < 0.02, "bar {bar}: clicked {} and got {t}", n.t);
+            }
+        }
+        assert!(sheet.time_at(&layout, 10.0).is_none());
     }
 
     #[test]
-    fn ledger_lines_follow_the_line_rhythm() {
-        // middle C under the treble staff: pos -1, one ledger through the head
-        assert_eq!(ledger_positions(-1.0), vec![-1.0]);
-        // the space just under that: the same ledger rests on the head
-        assert_eq!(ledger_positions(-1.5), vec![-1.0]);
-        // a line lower still: two ledgers
-        assert_eq!(ledger_positions(-2.0), vec![-1.0, -2.0]);
-        // just below the bottom line, in the space: nothing
-        assert!(ledger_positions(-0.5).is_empty());
-        assert!(ledger_positions(0.0).is_empty());
-        // above the staff: first ledger at 5, and only for notes reaching it
-        assert_eq!(ledger_positions(5.0), vec![5.0]);
-        assert!(ledger_positions(4.5).is_empty(), "the space just above the staff needs nothing");
-        assert_eq!(ledger_positions(5.5), vec![5.0], "the space beyond the first ledger");
-        assert!(ledger_positions(4.0).is_empty());
-        // high violin territory: several ledgers
-        assert_eq!(ledger_positions(7.0), vec![5.0, 6.0, 7.0]);
+    fn crowded_bars_still_fit() {
+        let moments: Vec<(f32, bool)> = (0..32).map(|i| (i as f32 / 32.0, true)).collect();
+        let spacing = Spacing::new(&moments, 300.0, 7.0);
+        let xs: Vec<f32> = moments.iter().map(|m| spacing.x(m.0)).collect();
+        assert!(xs.windows(2).all(|w| w[1] > w[0]));
+        assert!(*xs.last().unwrap() < 300.0);
+    }
+
+    #[test]
+    fn signatures_sit_on_the_letters_they_change() {
+        for clef in [Clef::Treble, Clef::Bass] {
+            for key_sig in [7i8, -7] {
+                let changed = key_alterations(key_sig);
+                let heights: Vec<f32> = clef.signature(key_sig).collect();
+                assert_eq!(heights.len(), 7);
+                let mut letters = Vec::new();
+                for (i, height) in heights.iter().enumerate() {
+                    assert!((-0.5..=4.5).contains(height), "sign {i} of {key_sig} in {clef:?} is at {height}");
+                    let letter = (clef.foot() + (height * 2.0) as i32).rem_euclid(7);
+                    assert_ne!(changed[letter as usize], 0);
+                    letters.push(letter);
+                    // the first few match a smaller signature's letters
+                    let fewer = key_alterations(key_sig.signum() * (i as i8 + 1));
+                    assert_ne!(fewer[letter as usize], 0, "sign {i} of {key_sig} in {clef:?}");
+                }
+                letters.sort();
+                letters.dedup();
+                assert_eq!(letters.len(), 7, "each letter once");
+            }
+        }
+    }
+
+    #[test]
+    fn ledger_lines_reach_the_note_and_no_further() {
+        let lines = |low: f32, high: f32| ledger_lines(low, high).collect::<Vec<_>>();
+        assert_eq!(lines(-1.0, 0.0), [-1.0], "middle C under the treble staff");
+        assert_eq!(lines(-1.5, 0.0), [-1.0], "the space under that rests on the same line");
+        assert_eq!(lines(-2.0, 4.0), [-2.0, -1.0]);
+        assert!(lines(-0.5, 4.5).is_empty());
+        assert_eq!(lines(3.0, 5.5), [5.0]);
+        assert_eq!(lines(-1.0, 7.0), [-1.0, 5.0, 6.0, 7.0], "a wide chord needs both");
     }
 
     #[test]
     fn canon_has_four_staves() {
-        let eng = canon();
-        assert_eq!(eng.staff_mean_pitch.len(), 4, "three violins and a cello");
-        assert!(eng.staff_mean_pitch[0] > eng.staff_mean_pitch[3], "highest first");
+        let sheet = canon();
+        assert_eq!(sheet.clefs, [Clef::Treble, Clef::Treble, Clef::Treble, Clef::Bass]);
     }
 }

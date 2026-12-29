@@ -12,6 +12,12 @@ pub struct KeyLights {
     pub connected_name: Option<String>,
 }
 
+impl Default for KeyLights {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl KeyLights {
     pub fn new() -> Self {
         KeyLights { connection: None, lit: HashSet::new(), connected_name: None }

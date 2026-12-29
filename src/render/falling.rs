@@ -1,196 +1,212 @@
-//! The falling note bars.
+//! The falling notes.
 
 use macroquad::prelude::*;
 
 use crate::labels::{label_for, LabelKind};
 use crate::midi::{Hand, Score};
-use crate::registry::ColorPair;
-use crate::render::piano::{hand_color, is_black, PianoLayout};
-use crate::render::shapes::{draw, rounded_rect, rounded_rect_gradient, rounded_rect_ring};
-use crate::settings::NoteStyle;
+use crate::render::gfx::{alpha, fade, mix, shadow, smooth, Shape};
+use crate::render::palette::{is_pale, rich, Palette, INK, LIME, LIME_EDGE};
+use crate::render::piano::{is_black, KeyLight, KeyLights, PianoLayout};
+use crate::render::words::{Fonts, Weight};
+use crate::settings::{NoteShape, NoteStyle};
 
-/// How the field of falling notes maps time to pixels.
+/// How the space above the keys maps time to height.
 pub struct FallField {
-    pub bottom: f32,  // y where notes land (top of the keys)
-    pub speed: f32,   // pixels per second
+    /// notes appear below this line, not at once but over `veil`
+    pub ceiling: f32,
+    pub veil: (f32, f32),
+    /// points per second
+    pub speed: f32,
 }
+
+const RADIUS: f32 = 6.0;
+/// left open between a note and the next on the same key
+const GAP: f32 = 2.0;
 
 impl FallField {
     /// speed set so a note takes `fall_seconds` to cross the visible air —
     /// from beneath the sheet music down to the keys
     pub fn new(layout: &PianoLayout, fall_seconds: f32, ceiling: f32) -> Self {
         let visible = (layout.top - ceiling).max(100.0);
-        FallField { bottom: layout.top, speed: visible / fall_seconds }
+        FallField { ceiling, veil: (0.0, 40f32.min(visible * 0.2)), speed: visible / fall_seconds }
+    }
+
+    /// how much of a note shows at a height
+    fn seen(&self, y: f32) -> f32 {
+        smooth(self.ceiling + self.veil.0, self.ceiling + self.veil.1, y)
     }
 }
 
-fn dim(c: [f32; 3], f: f32) -> Color {
-    Color::new(c[0] * f, c[1] * f, c[2] * f, 1.0)
-}
-
-fn lit(c: [f32; 3], f: f32) -> Color {
-    Color::new((c[0] * f).min(1.0), (c[1] * f).min(1.0), (c[2] * f).min(1.0), 1.0)
-}
-
-#[allow(dead_code)]
-fn with_alpha(c: Color, a: f32) -> Color {
-    Color::new(c.r, c.g, c.b, a)
-}
-
-/// Draw one note bar in the given style.
-#[allow(clippy::too_many_arguments)]
-fn bar(
-    x: f32,
-    top: f32,
-    w: f32,
-    h: f32,
-    base: [f32; 3],
-    black: bool,
-    style: NoteStyle,
-    ringing: bool,
-    clip_bottom: f32,
-) {
-    let depth = if black { 0.82 } else { 1.0 };
-    let main_rgb = [base[0] * depth, base[1] * depth, base[2] * depth];
-    let main = Color::new(main_rgb[0], main_rgb[1], main_rgb[2], 1.0);
-    let radius = (w / 3.2).min(9.0).min(h / 2.0);
-
-    match style {
-        NoteStyle::Solid => {
-            let c = if ringing { lit(base, 1.06) } else { main };
-            draw(&rounded_rect(x, top, w, h, radius, c));
-        }
-        NoteStyle::Shaded => {
-            let top_c = lit(main_rgb, if ringing { 1.28 } else { 1.14 });
-            let bot_c = dim(main_rgb, 0.72);
-            draw(&rounded_rect_gradient(x, top, w, h, radius, top_c, bot_c));
-            // a hairline of light along the top edge
-            if h > 6.0 {
-                let edge = Color::new(1.0, 1.0, 1.0, if ringing { 0.30 } else { 0.16 });
-                draw_rectangle(x + radius * 0.6, top + 1.0, w - radius * 1.2, 1.5, edge);
-            }
-        }
-        NoteStyle::Glass => {
-            // translucent body, bright rim, one specular streak
-            let body = Color::new(main.r, main.g, main.b, if ringing { 0.62 } else { 0.45 });
-            draw(&rounded_rect(x, top, w, h, radius, body));
-            let rim = Color::new(
-                (main.r * 1.5).min(1.0),
-                (main.g * 1.5).min(1.0),
-                (main.b * 1.5).min(1.0),
-                if ringing { 0.95 } else { 0.6 },
-            );
-            draw(&rounded_rect_ring(x, top, w, h, radius, 1.6, rim));
-            // the streak: a pale diagonal sliver near the top of the bar
-            if h > 14.0 {
-                let sw = w * 0.32;
-                let sx = x + w * 0.16;
-                let spec = Color::new(1.0, 1.0, 1.0, if ringing { 0.30 } else { 0.16 });
-                let mesh = rounded_rect(sx, top + 3.0, sw, (h - 6.0) * 0.55, sw / 2.0, spec);
-                draw(&mesh);
-            }
-            let _ = clip_bottom;
-        }
+/// faint lines at every C, so the eye can find its place on the keyboard
+pub fn draw_octaves(layout: &PianoLayout, field: &FallField, palette: &Palette) {
+    for p in (24..=108).step_by(12) {
+        let rect = Rect::new(layout.x[p], field.ceiling, 1.0, layout.top - field.ceiling);
+        let line = alpha(palette.line(), if palette.is_light() { 0.07 } else { 0.09 });
+        Shape::new(rect, 0.0).fill_with(&stops(field), |y| fade(line, field.seen(y)));
     }
 }
 
-/// Draw every visible bar for this frame. Returns nothing; pure painting.
-/// `ceiling` is the bottom edge of the sheet music strip — bars slide in
-/// beneath it rather than crossing the notation.
-#[allow(clippy::too_many_arguments)]
-pub fn draw_falling(
-    score: &Score,
-    t: f32,
-    field: &FallField,
-    layout: &PianoLayout,
-    pair: &ColorPair,
-    style: NoteStyle,
-    hands: (bool, bool),
-    ceiling: f32,
-    labels: (LabelKind, &Font),
-) {
-    let line = field.bottom;
-    let speed = field.speed;
-    let (label_kind, font) = labels;
+fn stops(field: &FallField) -> [f32; 5] {
+    let (from, to) = (field.ceiling + field.veil.0, field.ceiling + field.veil.1);
+    [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| from + (to - from) * t)
+}
 
-    for n in &score.notes {
-        let show = match n.hand {
-            Hand::L => hands.0,
-            Hand::R => hands.1,
-        };
-        if !show {
-            continue;
+/// One note in the chosen finish.
+struct Bar<'a> {
+    shape: Shape,
+    color: Color,
+    palette: &'a Palette,
+    /// only its edge is drawn, to tell the hands apart when both have one colour
+    hollow: bool,
+    sounding: bool,
+    opacity: f32,
+    field: &'a FallField,
+}
+
+impl Bar<'_> {
+    /// what the note is filled with
+    fn body(&self) -> Color {
+        match (self.sounding, self.palette.one_colour()) {
+            (false, _) => self.color,
+            (true, true) => LIME,
+            (true, false) if self.palette.is_light() => mix(self.color, INK, 0.25),
+            (true, false) => mix(self.color, WHITE, 0.42),
         }
-        let bottom = line - (n.t - t) * speed;
-        let height = (n.d * speed - 2.0).max(6.0);
-        let top = bottom - height;
-        if bottom < ceiling - 20.0 || top > line {
-            continue;
+    }
+
+    fn draw(&self, style: NoteStyle) {
+        let r = self.shape.rect;
+        let body = self.body();
+        let veil = stops(self.field);
+        let seen = |c: Color, y: f32| fade(c, self.opacity * self.field.seen(y));
+        if self.hollow && !self.sounding {
+            self.shape.fill_with(&veil, |y| seen(alpha(self.palette.ground, 0.55), y));
+            self.shape.outline_with(2.0, &veil, |y| seen(body, y));
+            return;
         }
-
-        let black = is_black(n.p);
-        let inset = if black { 0.5 } else { 2.5 };
-        let x = layout.x[n.p as usize] + inset;
-        let w = layout.w[n.p as usize] - inset * 2.0;
-        let rgb = hand_color(pair, n.hand);
-        let ringing = t >= n.t && t < n.t + n.d;
-
-        // clip: bars never paint over the keys nor into the sheet music
-        let visible_bottom = bottom.min(line);
-        let visible_top = top.max(ceiling);
-        let h = visible_bottom - visible_top;
-        if h <= 0.0 {
-            continue;
-        }
-        bar(x, visible_top, w, h, rgb, black, style, ringing, line);
-
-        // the label rides near the bar's leading end, where the eye looks
-        if label_kind != LabelKind::None && h >= 15.0 && w >= 11.0 {
-            if let Some(text) = label_for(label_kind, n.p, score.key_sig, n.finger) {
-                let size = 11u16;
-                let dims = measure_text(&text, Some(font), size, 1.0);
-                if dims.width < w - 2.0 {
-                    let lx = x + (w - dims.width) / 2.0;
-                    let ly = visible_bottom - 5.0;
-                    draw_text_ex(
-                        &text,
-                        lx,
-                        ly,
-                        TextParams {
-                            font: Some(font),
-                            font_size: size,
-                            color: Color::new(0.05, 0.05, 0.06, 0.72),
-                            ..Default::default()
-                        },
-                    );
+        match style {
+            NoteStyle::Solid => self.shape.fill_with(&veil, |y| seen(body, y)),
+            NoteStyle::Shaded => {
+                let middle = r.y + r.h / 2.0;
+                if r.y > self.field.ceiling {
+                    shadow(Rect::new(r.x, r.y + 5.0, r.w, r.h), RADIUS, 14.0, seen(Color::new(0.0, 0.0, 0.0, if self.palette.is_light() { 0.16 } else { 0.28 }), middle));
                 }
+                let (light, dark) = (mix(body, WHITE, 0.3), mix(body, INK, 0.18));
+                let bend = r.y + r.h * 0.38;
+                let heights = [veil[0], veil[1], veil[2], veil[3], veil[4], bend];
+                self.shape.fill_with(&heights, |y| {
+                    let c = if y < bend { mix(light, body, (y - r.y) / (bend - r.y)) } else { mix(body, dark, (y - bend) / (r.y + r.h - bend)) };
+                    seen(c, y)
+                });
+            }
+            NoteStyle::Glass => {
+                let fill = if self.sounding { alpha(body, 0.85) } else { alpha(rich(self.color, 0.6, 0.4), 0.46) };
+                self.shape.fill_with(&veil, |y| seen(fill, y));
+                self.shape.outline_with(2.0, &veil, |y| seen(body, y));
+            }
+        }
+        // lime alone is lost on white
+        if self.sounding && self.palette.is_light() && self.palette.one_colour() {
+            self.shape.outline_with(1.5, &veil, |y| seen(LIME_EDGE, y));
+        }
+    }
+}
+
+/// Everything about the notes that isn't the notes.
+pub struct NoteLook<'a> {
+    pub palette: Palette,
+    pub style: NoteStyle,
+    pub shape: NoteShape,
+    /// left, right; a muted hand stays as a ghost of itself
+    pub hands: (bool, bool),
+    pub words: Option<(LabelKind, &'a Fonts)>,
+}
+
+impl NoteLook<'_> {
+    fn plays(&self, hand: Hand) -> bool {
+        match hand {
+            Hand::L => self.hands.0,
+            Hand::R => self.hands.1,
+        }
+    }
+}
+
+/// Draw every note in the air at song time `t`. They run on above the ceiling
+/// and below the keys: what is drawn there afterwards covers them.
+pub fn draw_falling(score: &Score, t: f32, field: &FallField, layout: &PianoLayout, look: &NoteLook) {
+    let line = layout.top;
+    let palette = &look.palette;
+    // whites first, so a black key's note is never hidden behind its neighbour
+    for blacks in [false, true] {
+        for n in score.notes.iter().filter(|n| is_black(n.p) == blacks) {
+            let bottom = line - (n.t - t) * field.speed - GAP;
+            let height = (n.d * field.speed - GAP * 2.0).max(5.0);
+            let top = bottom - height;
+            let w = layout.w[n.p as usize];
+            if bottom + w < field.ceiling || top - w > line {
+                continue;
+            }
+            let inset = if blacks { 0.0 } else { w * 0.05 };
+            let base = palette.hand(n.hand);
+            let color = match (blacks, n.hand) {
+                (false, _) => base,
+                _ if palette.is_light() => rich(base, 0.38, 0.6),
+                (true, Hand::L) => rich(base, 0.6, 0.42),
+                (true, Hand::R) => rich(base, 0.58, 0.45),
+            };
+            let plays = look.plays(n.hand);
+            let rect = Rect::new(layout.x[n.p as usize] + inset, top, w - inset * 2.0, height);
+            let lean = match (look.shape, n.hand) {
+                (NoteShape::Straight, _) => 0.0,
+                (_, Hand::R) => rect.w * 0.3,
+                (_, Hand::L) => -rect.w * 0.3,
+            };
+            let bar = Bar {
+                shape: Shape::new(rect, RADIUS.min(w * 0.24)).leaning(lean),
+                color,
+                palette,
+                hollow: palette.one_colour() && n.hand == Hand::L,
+                sounding: plays && t >= n.t && t < n.t + n.d,
+                opacity: if plays { 1.0 } else { 0.16 },
+                field,
+            };
+            // two black notes that touch would run into one
+            if blacks && palette.one_colour() {
+                let r = bar.shape.rect;
+                let around = Shape { rect: Rect::new(r.x - 1.5, r.y - 1.5, r.w + 3.0, r.h + 3.0), ..bar.shape };
+                around.fill_with(&stops(field), |y| fade(palette.ground, field.seen(y)));
+            }
+            bar.draw(look.style);
+
+            // the words ride near the end that lands first, where the eye looks
+            let Some((kind, fonts)) = look.words.filter(|_| plays) else { continue };
+            let Some(text) = label_for(kind, n.p, score.key_sig, n.finger) else { continue };
+            let size = (rect.w * 0.62).clamp(9.0, 17.0);
+            let size = size * (rect.w * 0.92 / fonts.width(&text, size, Weight::Medium)).min(1.0);
+            let foot = bottom.min(line) - size * 0.45;
+            if foot - size > top && size >= 7.0 {
+                let clear = bar.hollow || (look.style == NoteStyle::Glass && !palette.is_light());
+                let ink = if clear && !bar.sounding { palette.line() } else if is_pale(bar.body()) { INK } else { WHITE };
+                fonts.centred(&text, rect.x + rect.w / 2.0, foot - size * 0.36, size, Weight::Medium, alpha(ink, 0.95 * field.seen(foot - size)));
             }
         }
     }
 }
 
-/// per-key light state for one frame
-pub type KeyStates = [Option<crate::render::piano::KeyLight>; 128];
-
-/// collect per-key light intensities for this frame; a muted hand neither
-/// falls nor lights
-pub fn key_lights(score: &Score, t: f32, hands: (bool, bool)) -> KeyStates {
-    let mut lights: KeyStates = [None; 128];
+/// which keys the music is holding down, fading as they are let go; a muted
+/// hand doesn't light any
+pub fn key_lights(score: &Score, t: f32, hands: (bool, bool)) -> KeyLights {
+    const LINGER: f32 = 0.12;
+    let mut lights: KeyLights = [None; 128];
     for n in &score.notes {
-        let show = match n.hand {
-            Hand::L => hands.0,
-            Hand::R => hands.1,
-        };
-        if !show {
+        let shown = if n.hand == Hand::L { hands.0 } else { hands.1 };
+        if !shown || t < n.t || t > n.t + n.d + LINGER {
             continue;
         }
-        if t < n.t || t > n.t + n.d + 0.18 {
-            continue;
-        }
-        let on = if t < n.t + n.d { 1.0 } else { 1.0 - (t - n.t - n.d) / 0.18 };
-        let cur = &mut lights[n.p as usize];
-        if cur.map(|c| on >= c.on).unwrap_or(true) {
-            *cur = Some(crate::render::piano::KeyLight { on, hand: Some(n.hand) });
+        let on = 1.0 - ((t - n.t - n.d) / LINGER).max(0.0);
+        let light = &mut lights[n.p as usize];
+        if light.is_none_or(|l| on >= l.on) {
+            *light = Some(KeyLight { on, hand: Some(n.hand) });
         }
     }
     lights

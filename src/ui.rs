@@ -1,387 +1,644 @@
-//! A small immediate-mode UI toolkit for the player's chrome.
+//! The controls, drawn and answered in one go: black on white, with thin edges,
+//! and one black button at most for the thing you most likely want.
 //!
-//! Calm and uncluttered is the whole point: thin lines, quiet fills, generous
-//! spacing, and type set in Inter with titles in Cormorant Garamond. Every
-//! control honours the chrome fade — when the music plays and the mouse rests,
-//! everything dissolves.
+//! What lies on top gets the mouse: anything floating is announced with
+//! `cover` before the frame is handled, and the layers beneath it then no
+//! longer notice the pointer there.
 
 use macroquad::prelude::*;
+use miniquad::CursorIcon;
 
-pub struct UiFonts {
-    pub inter: Font,
-    pub inter_light: Font,
-    pub inter_medium: Font,
-    pub cormorant: Font,
+use crate::keys;
+use crate::render::gfx::{alpha, clip, disc, fade, fill, ring, rounded, shadow, stroke, Shape};
+use crate::render::palette::{CHOSEN, EDGE, INK, INK_LIT, PANEL, SOFT};
+use crate::render::words::{Fonts, Weight};
+
+/// what the mouse is doing
+#[derive(Clone, Copy, Default)]
+pub struct Pointer {
+    pub at: Vec2,
+    pub down: bool,
+    /// how far to scroll, in points; positive shows what is above
+    pub wheel: f32,
+}
+
+impl Pointer {
+    pub fn real() -> Self {
+        Pointer { at: mouse_position().into(), down: is_mouse_button_down(MouseButton::Left), wheel: mouse_wheel().1 }
+    }
 }
 
 pub struct Ui {
-    pub fonts: UiFonts,
+    pub fonts: Fonts,
     pub mouse: Vec2,
-    pub mouse_down: bool,
-    pub mouse_pressed: bool,
-    pub mouse_released: bool,
-    /// widget id currently being dragged
-    pub active: Option<u64>,
-    /// accumulated seconds — drives fades and pulses
+    pub down: bool,
+    /// seconds since the start
     pub time: f32,
-    /// opacity of the chrome as a whole
+    /// opacity of whatever is being drawn
     pub alpha: f32,
-    /// true when the click this frame was consumed by a widget
-    pub click_used: bool,
+    wheel: f32,
+    /// went down this frame, and nothing has taken it yet
+    pressed: bool,
+    /// came up this frame, likewise
+    released: bool,
+    /// where the mouse last went down, and on which layer
+    press: Option<(Vec2, u8)>,
+    layer: u8,
+    covers: Vec<(u8, Rect)>,
+    clip: Option<Rect>,
+    /// the slider being dragged
+    active: Option<&'static str>,
+    /// the field being typed in
+    focus: Option<&'static str>,
+    typed: String,
+    erase_in: f32,
+    cursor: CursorIcon,
+    shown_cursor: CursorIcon,
+}
+
+/// how a button stands out from the others
+#[derive(Clone, Copy, PartialEq)]
+pub enum Face {
+    Plain,
+    /// something that is on, or open
+    Chosen,
+    /// the one thing you most likely want
+    Primary,
+}
+
+/// how tall most buttons are
+pub const BUTTON: f32 = 38.0;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Icon {
+    Home,
+    Back,
+    Folder,
+    Tiles,
+    Sort,
+    Tick,
+    Tune,
+    Sound,
+    Keys,
+    Practice,
+    Look,
+    Play,
+    Pause,
+    Close,
+    Plus,
+    Search,
+    More,
+    Pencil,
+    Bin,
+    Chart,
+    Outward,
 }
 
 impl Ui {
-    pub fn new(fonts: UiFonts) -> Self {
+    pub fn new(fonts: Fonts) -> Self {
         Ui {
             fonts,
-            mouse: vec2(0.0, 0.0),
-            mouse_down: false,
-            mouse_pressed: false,
-            mouse_released: false,
-            active: None,
+            mouse: Vec2::ZERO,
+            down: false,
             time: 0.0,
             alpha: 1.0,
-            click_used: false,
+            wheel: 0.0,
+            pressed: false,
+            released: false,
+            press: None,
+            layer: 0,
+            covers: Vec::new(),
+            clip: None,
+            active: None,
+            focus: None,
+            typed: String::new(),
+            erase_in: 0.0,
+            cursor: CursorIcon::Default,
+            shown_cursor: CursorIcon::Default,
         }
     }
 
-    /// call once per frame before laying out widgets
-    pub fn begin(&mut self, dt: f32) {
-        let (mx, my) = mouse_position();
-        let new_mouse = vec2(mx, my);
+    pub fn begin(&mut self, dt: f32, pointer: Pointer) {
         self.time += dt;
-        self.mouse = new_mouse;
-        self.mouse_down = is_mouse_button_down(MouseButton::Left);
-        self.mouse_pressed = is_mouse_button_pressed(MouseButton::Left);
-        self.mouse_released = is_mouse_button_released(MouseButton::Left);
-        self.click_used = false;
-        if self.mouse_released {
+        self.alpha = 1.0;
+        self.layer = 0;
+        self.covers.clear();
+        self.cursor = CursorIcon::Default;
+        self.pressed = pointer.down && !self.down;
+        self.released = !pointer.down && self.down;
+        (self.mouse, self.down, self.wheel) = (pointer.at, pointer.down, pointer.wheel);
+        if self.pressed {
+            self.press = None;
+            // a click anywhere else puts the keyboard back
+            self.focus = None;
+        }
+        if !self.down && !self.released {
             self.active = None;
         }
+
+        // read even when nobody is typing, or letters played on the piano
+        // would all pour into the next field
+        self.typed = keys::letters();
+        if keys::command() && keys::pressed(KeyCode::V) {
+            self.typed = miniquad::window::clipboard_get().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        }
     }
 
-    pub fn ink(&self, a: f32) -> Color {
-        Color::new(0.93, 0.90, 0.82, a * self.alpha)
+    pub fn end(&mut self) {
+        if self.cursor != self.shown_cursor {
+            miniquad::window::set_mouse_cursor(self.cursor);
+            self.shown_cursor = self.cursor;
+        }
+    }
+
+    // ---- who gets the mouse ----
+
+    /// something floats over `rect` this frame; only its own layer and those
+    /// above it notice the mouse there
+    pub fn cover(&mut self, layer: u8, rect: Rect) {
+        self.covers.push((layer, rect));
+    }
+
+    /// draw and answer from now on as this layer
+    pub fn on_layer(&mut self, layer: u8) {
+        self.layer = layer;
     }
 
     pub fn hovering(&self, rect: Rect) -> bool {
         rect.contains(self.mouse)
+            && self.active.is_none()
+            && self.clip.is_none_or(|c| c.contains(self.mouse))
+            && !self.covers.iter().any(|(layer, r)| *layer > self.layer && r.contains(self.mouse))
     }
 
-    /// absorb the click so nothing underneath reacts to it
-    pub fn consume(&mut self) {
-        self.click_used = true;
-    }
-}
-
-pub fn hash_id(s: &str) -> u64 {
-    let mut h = 1469598103934665603u64;
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(1099511628211);
-    }
-    h
-}
-
-pub fn text(_ui: &Ui, s: &str, x: f32, y: f32, size: u16, font: &Font, color: Color) -> Vec2 {
-    let dims = draw_text_ex(
-        s,
-        x,
-        y,
-        TextParams { font: Some(font), font_size: size, color, ..Default::default() },
-    );
-    vec2(dims.width, dims.height)
-}
-
-pub fn measure(_ui: &Ui, s: &str, size: u16, font: &Font) -> f32 {
-    measure_text(s, Some(font), size, 1.0).width.max(0.0) + size as f32 * 0.02
-}
-
-fn rr(x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
-    crate::render::shapes::draw_rounded_rect(x, y, w, h, r, color);
-}
-
-fn rr_line(x: f32, y: f32, w: f32, h: f32, r: f32, thick: f32, color: Color) {
-    crate::render::shapes::draw_rounded_rect_line(x, y, w, h, r, thick, color);
-}
-
-/// a quiet pill button; returns true when clicked
-pub fn button(ui: &mut Ui, rect: Rect, label: &str, size: u16) -> bool {
-    let hover = ui.hovering(rect) && ui.alpha > 0.6;
-    rr(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, Color::new(1.0, 1.0, 1.0, (if hover { 0.09 } else { 0.04 }) * ui.alpha));
-    rr_line(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, 1.0, Color::new(1.0, 1.0, 1.0, (if hover { 0.30 } else { 0.14 }) * ui.alpha));
-    let color = ui.ink(if hover { 0.95 } else { 0.62 });
-    let w = measure(ui, label, size, &ui.fonts.inter);
-    text(
-        ui,
-        label,
-        rect.x + (rect.w - w) / 2.0,
-        rect.y + rect.h / 2.0 + size as f32 * 0.36,
-        size,
-        &ui.fonts.inter.clone(),
-        color,
-    );
-    if hover && ui.mouse_pressed {
-        ui.consume();
-        return true;
-    }
-    false
-}
-
-/// an icon button: a soft circle with a glyph drawn by the caller
-pub fn icon_button(ui: &mut Ui, cx: f32, cy: f32, r: f32, draw_icon: impl FnOnce(&Ui, f32, f32, f32, Color)) -> bool {
-    let rect = Rect::new(cx - r, cy - r, r * 2.0, r * 2.0);
-    let hover = ui.hovering(rect) && ui.alpha > 0.6;
-    let fill = if hover { 0.13 } else { 0.07 };
-    draw_circle(cx, cy, r, Color::new(0.02, 0.03, 0.03, 0.55 * ui.alpha));
-    draw_circle(cx, cy, r, Color::new(1.0, 1.0, 1.0, fill * ui.alpha));
-    draw_circle_lines(cx, cy, r, 1.0, Color::new(1.0, 1.0, 1.0, (if hover { 0.30 } else { 0.16 }) * ui.alpha));
-    let color = ui.ink(if hover { 0.95 } else { 0.7 });
-    draw_icon(ui, cx, cy, r, color);
-    if hover && ui.mouse_pressed {
-        ui.consume();
-        return true;
-    }
-    false
-}
-
-pub fn icon_play(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
-    #![allow(unused_variables)]
-    let s = r * 0.62;
-    draw_triangle(
-        vec2(cx - s * 0.45, cy - s * 0.75),
-        vec2(cx - s * 0.45, cy + s * 0.75),
-        vec2(cx + s * 0.85, cy),
-        color,
-    );
-    let _ = ui;
-}
-
-pub fn icon_pause(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
-    let s = r * 0.5;
-    let w = r * 0.22;
-    rr(cx - s - w * 0.4, cy - s, w, s * 2.0, w * 0.4, color);
-    rr(cx + s - w * 0.6, cy - s, w, s * 2.0, w * 0.4, color);
-    let _ = ui;
-}
-
-pub fn icon_gear(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
-    let _ = ui;
-    let inner = r * 0.32;
-    draw_circle_lines(cx, cy, inner, r * 0.13, color);
-    for i in 0..8 {
-        let a = i as f32 / 8.0 * std::f32::consts::TAU;
-        let x0 = cx + a.cos() * r * 0.48;
-        let y0 = cy + a.sin() * r * 0.48;
-        let x1 = cx + a.cos() * r * 0.72;
-        let y1 = cy + a.sin() * r * 0.72;
-        draw_line(x0, y0, x1, y1, r * 0.13, color);
-    }
-}
-
-pub fn icon_folder(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
-    let _ = ui;
-    let s = r * 0.72;
-    // a simple folder outline: tabbed top, open body
-    let x0 = cx - s;
-    let x1 = cx + s;
-    let y0 = cy - s * 0.62;
-    let y1 = cy + s * 0.62;
-    let lw = r * 0.12;
-    draw_line(x0, y0, x0, y1, lw, color);
-    draw_line(x0, y1, x1, y1, lw, color);
-    draw_line(x1, y1, x1, y0 + s * 0.28, lw, color);
-    draw_line(x1, y0 + s * 0.28, x0 + s * 0.72, y0 + s * 0.28, lw, color);
-    draw_line(x0 + s * 0.72, y0 + s * 0.28, x0 + s * 0.52, y0, lw, color);
-    draw_line(x0 + s * 0.52, y0, x0, y0, lw, color);
-}
-
-pub fn icon_notes(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
-    let _ = ui;
-    // a tiny pair of beamed quavers
-    let s = r * 0.85;
-    draw_line(cx - s * 0.5, cy - s * 0.55, cx + s * 0.5, cy - s * 0.75, r * 0.16, color);
-    draw_line(cx - s * 0.5, cy - s * 0.55, cx - s * 0.5, cy + s * 0.35, r * 0.12, color);
-    draw_line(cx + s * 0.5, cy - s * 0.75, cx + s * 0.5, cy + s * 0.15, r * 0.12, color);
-    draw_ellipse(cx - s * 0.58, cy + s * 0.32, s * 0.28, s * 0.2, 0.0, color);
-    draw_ellipse(cx + s * 0.42, cy + s * 0.12, s * 0.28, s * 0.2, 0.0, color);
-}
-
-/// a horizontal slider; returns the value while it changes
-pub fn slider(ui: &mut Ui, id: u64, rect: Rect, value: f32) -> Option<f32> {
-    let value = value.clamp(0.0, 1.0);
-    let cy = rect.y + rect.h / 2.0;
-    let knob_x = rect.x + rect.w * value;
-
-    let hover = ui.hovering(Rect::new(rect.x - 6.0, rect.y - 6.0, rect.w + 12.0, rect.h + 12.0)) && ui.alpha > 0.6;
-    let active = ui.active == Some(id);
-
-    if hover && ui.mouse_pressed && ui.active.is_none() {
-        ui.active = Some(id);
-        ui.consume();
-    }
-
-    // track
-    rr(rect.x, cy - 1.0, rect.w, 2.0, 1.0, Color::new(1.0, 1.0, 1.0, (if active || hover { 0.30 } else { 0.20 }) * ui.alpha));
-    rr(rect.x, cy - 1.0, rect.w * value, 2.0, 1.0, ui.ink(if active || hover { 0.85 } else { 0.55 }));
-    // knob
-    let kr = if active || hover { 5.5 } else { 4.0 };
-    draw_circle(knob_x, cy, kr + 2.5, Color::new(0.02, 0.03, 0.03, 0.45 * ui.alpha));
-    draw_circle(knob_x, cy, kr, ui.ink(0.92));
-
-    if active {
-        if ui.mouse_down {
-            let v = ((ui.mouse.x - rect.x) / rect.w).clamp(0.0, 1.0);
-            return Some(v);
-        } else {
-            ui.active = None;
+    /// the mouse went down here, just now
+    pub fn pressed(&mut self, rect: Rect) -> bool {
+        let yes = self.pressed && self.hovering(rect);
+        if yes {
+            self.pressed = false;
+            self.press = Some((self.mouse, self.layer));
         }
+        yes
     }
-    None
-}
 
-/// a slim toggle switch
-pub fn toggle(ui: &mut Ui, rect: Rect, on: bool) -> bool {
-    let hover = ui.hovering(rect) && ui.alpha > 0.6;
-    let r = rect.h / 2.0;
-    rr(rect.x, rect.y, rect.w, rect.h, r, Color::new(1.0, 1.0, 1.0, (if on { 0.22 } else { 0.08 }) * ui.alpha));
-    rr_line(rect.x, rect.y, rect.w, rect.h, r, 1.0, Color::new(1.0, 1.0, 1.0, (if hover { 0.35 } else { 0.18 }) * ui.alpha));
-    let knob_r = r - 2.5;
-    let kx = if on { rect.x + rect.w - r } else { rect.x + r };
-    draw_circle(kx, rect.y + r, knob_r, ui.ink(if on { 0.95 } else { 0.5 }));
-    if hover && ui.mouse_pressed {
-        ui.consume();
-        return true;
-    }
-    false
-}
-
-/// a row of mutually exclusive options — returns the index clicked
-pub fn segmented(ui: &mut Ui, rect: Rect, options: &[&str], current: usize) -> Option<usize> {
-    let n = options.len();
-    let gap = 4.0;
-    let w = (rect.w - gap * (n - 1) as f32) / n as f32;
-    let mut picked = None;
-    for (i, opt) in options.iter().enumerate() {
-        let x = rect.x + i as f32 * (w + gap);
-        let r = Rect::new(x, rect.y, w, rect.h);
-        let hover = ui.hovering(r) && ui.alpha > 0.6;
-        let selected = i == current;
-        if selected {
-            rr(r.x, r.y, r.w, r.h, 6.0, Color::new(1.0, 1.0, 1.0, 0.14 * ui.alpha));
-        } else if hover {
-            rr(r.x, r.y, r.w, r.h, 6.0, Color::new(1.0, 1.0, 1.0, 0.06 * ui.alpha));
+    /// pressed and let go in the same place
+    pub fn clicked(&mut self, rect: Rect) -> bool {
+        if !self.hovering(rect) {
+            return false;
         }
-        let color = ui.ink(if selected { 0.95 } else if hover { 0.75 } else { 0.5 });
-        let size = 13u16;
-        let tw = measure(ui, opt, size, &ui.fonts.inter);
-        text(ui, opt, r.x + (r.w - tw) / 2.0, r.y + r.h / 2.0 + size as f32 * 0.36, size, &ui.fonts.inter.clone(), color);
-        if hover && ui.mouse_pressed {
-            ui.consume();
-            picked = Some(i);
+        self.cursor = CursorIcon::Pointer;
+        if self.pressed {
+            self.press = Some((self.mouse, self.layer));
         }
+        let yes = self.released && self.press.is_some_and(|(at, layer)| layer == self.layer && rect.contains(at));
+        if yes {
+            self.released = false;
+        }
+        yes
     }
-    picked
-}
 
-/// a one-line text field with a pill outline. returns true when the text changed
-pub fn text_input(ui: &mut Ui, id: u64, rect: Rect, value: &mut String, placeholder: &str, size: u16) -> bool {
-    let hover = ui.hovering(rect);
-    let focused = ui.active == Some(id);
+    /// did the wheel turn, or a finger slide, this frame?
+    pub fn scrolled(&self) -> bool {
+        self.wheel != 0.0
+    }
 
-    if ui.mouse_pressed {
+    /// is a text field taking the keyboard?
+    pub fn typing(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    pub fn stop_typing(&mut self) {
+        self.focus = None;
+    }
+
+    // ---- words ----
+
+    /// black, or as much of it as `strength` says; `SOFT` for quieter words
+    pub fn ink(&self, strength: f32) -> Color {
+        alpha(INK, strength * self.alpha)
+    }
+
+    /// any other colour, as seen as the rest of what is being drawn
+    pub fn tone(&self, color: Color) -> Color {
+        fade(color, self.alpha)
+    }
+
+    /// `y` is the line the letters stand on
+    pub fn text(&self, text: &str, x: f32, y: f32, size: f32, weight: Weight, strength: f32) -> f32 {
+        self.fonts.draw(text, x, y, size, weight, self.ink(strength))
+    }
+
+    pub fn text_right(&self, text: &str, right: f32, y: f32, size: f32, weight: Weight, strength: f32) {
+        self.text(text, right - self.fonts.width(text, size, weight), y, size, weight, strength);
+    }
+
+    pub fn centred(&self, text: &str, cx: f32, cy: f32, size: f32, weight: Weight, strength: f32) {
+        self.fonts.centred(text, cx, cy, size, weight, self.ink(strength));
+    }
+
+    /// as many lines as it takes; returns where the next thing can go
+    pub fn paragraph(&self, text: &str, x: f32, y: f32, room: f32, size: f32, strength: f32) -> f32 {
+        let step = (size * 1.45).round();
+        let lines = self.fonts.wrap(text, size, Weight::Regular, room);
+        for (i, line) in lines.iter().enumerate() {
+            self.text(line, x, y + size + i as f32 * step, size, Weight::Regular, strength);
+        }
+        y + lines.len() as f32 * step + size * 0.3
+    }
+
+    // ---- buttons ----
+
+    /// the ground of a button and the colour of what is on it
+    fn face(&self, rect: Rect, face: Face, radius: f32) -> Color {
+        let hover = self.hovering(rect);
+        let shape = Shape::new(rect, radius);
+        if face == Face::Primary {
+            shape.fill(self.tone(if hover { INK_LIT } else { INK }));
+            return self.tone(WHITE);
+        }
+        shadow(Rect::new(rect.x, rect.y + 1.0, rect.w, rect.h), radius, 4.0, Color::new(0.0, 0.0, 0.0, 0.07 * self.alpha));
+        shape.fill(self.tone(match face {
+            Face::Chosen => CHOSEN,
+            _ if hover => PANEL,
+            _ => WHITE,
+        }));
+        shape.outline(1.0, self.tone(EDGE));
+        self.ink(1.0)
+    }
+
+    pub fn button_width(&self, icon: Option<Icon>, label: &str) -> f32 {
+        let words = self.fonts.width(label, 14.0, Weight::Medium);
+        match (icon, label) {
+            (Some(_), "") => BUTTON,
+            (Some(_), _) => 13.0 + 16.0 + 8.0 + words + 15.0,
+            (None, _) => words + 32.0,
+        }
+        .ceil()
+    }
+
+    pub fn button(&mut self, rect: Rect, icon: Option<Icon>, label: &str, face: Face) -> bool {
+        // a thin edge must sit on whole points, or it goes grey and soft
+        let rect = Rect::new(rect.x.round(), rect.y.round(), rect.w.round(), rect.h.round());
+        let ink = self.face(rect, face, 10.0);
+        let room = rect.w - if icon.is_some() { 24.0 } else { 0.0 } - 16.0;
+        let label = if self.fonts.width(label, 14.0, Weight::Medium) > room { self.fonts.fit(label, 14.0, Weight::Medium, room) } else { label.to_string() };
+        let words = self.fonts.width(&label, 14.0, Weight::Medium);
+        let mark = if icon.is_some() { 16.0 } else { 0.0 };
+        let gap = if icon.is_some() && !label.is_empty() { 8.0 } else { 0.0 };
+        let x = rect.x + (rect.w - mark - gap - words) / 2.0;
+        let cy = rect.y + rect.h / 2.0;
+        if let Some(icon) = icon {
+            draw_icon(icon, x + 8.0, cy, if label.is_empty() { 18.0 } else { 16.0 }, ink);
+        }
+        self.fonts.draw(&label, x + mark + gap, cy + 5.0, 14.0, Weight::Medium, ink);
+        self.clicked(rect)
+    }
+
+    /// nothing but an icon, with no edge until the mouse is on it
+    pub fn icon(&mut self, cx: f32, cy: f32, icon: Icon) -> bool {
+        let rect = Rect::new((cx - 17.0).round(), (cy - 17.0).round(), 34.0, 34.0);
+        let hover = self.hovering(rect);
         if hover {
-            ui.active = Some(id);
-            ui.consume();
-        } else if focused {
-            ui.active = None;
+            Shape::new(rect, 9.0).fill(self.ink(0.07));
         }
+        draw_icon(icon, rect.x + 17.0, rect.y + 17.0, 18.0, self.ink(if hover { 1.0 } else { SOFT }));
+        self.clicked(rect)
     }
 
-    let focused = ui.active == Some(id);
-    let mut changed = false;
-    if focused {
-        while let Some(c) = get_char_pressed() {
-            if c == '\x1b' {
-                ui.active = None;
-                continue;
+    pub fn play_button(&mut self, cx: f32, cy: f32, r: f32, playing: bool) -> bool {
+        let rect = Rect::new(cx - r, cy - r, r * 2.0, r * 2.0);
+        disc(cx, cy, r, self.tone(if self.hovering(rect) { INK_LIT } else { INK }));
+        draw_icon(if playing { Icon::Pause } else { Icon::Play }, cx, cy, r * 0.78, self.tone(WHITE));
+        self.clicked(rect)
+    }
+
+    /// one of a few, side by side
+    pub fn segments(&mut self, rect: Rect, options: &[&str], current: usize) -> Option<usize> {
+        Shape::new(rect, 10.0).fill(self.tone(CHOSEN));
+        let w = (rect.w - 6.0) / options.len() as f32;
+        let widest = options.iter().map(|o| self.fonts.width(o, 14.0, Weight::Medium)).fold(1.0, f32::max);
+        let size = 14.0 * ((w - 8.0) / widest).min(1.0);
+        let mut chosen = None;
+        for (i, option) in options.iter().enumerate() {
+            let cell = Rect::new(rect.x + 3.0 + w * i as f32, rect.y + 3.0, w, rect.h - 6.0);
+            let on = i == current;
+            if on {
+                shadow(Rect::new(cell.x, cell.y + 1.0, cell.w, cell.h), 8.0, 5.0, Color::new(0.0, 0.0, 0.0, 0.16 * self.alpha));
+                Shape::new(cell, 8.0).fill(self.tone(WHITE));
             }
-            if c >= ' ' && c != '\x7f' {
-                value.push(c);
-                changed = true;
+            let strength = if on || self.hovering(cell) { 1.0 } else { SOFT };
+            self.centred(option, cell.x + cell.w / 2.0, cell.y + cell.h / 2.0, size, Weight::Medium, strength);
+            if self.clicked(cell) && !on {
+                chosen = Some(i);
             }
         }
-        if is_key_pressed(KeyCode::Backspace) {
-            value.pop();
-            changed = true;
+        chosen
+    }
+
+    /// one of several, two to a row; see `choices_height`
+    pub fn choices(&mut self, x: f32, y: f32, w: f32, options: &[&str], current: usize) -> Option<usize> {
+        let cell_w = (w - 8.0) / 2.0;
+        let mut chosen = None;
+        for (i, option) in options.iter().enumerate() {
+            let cell = Rect::new(x + (i % 2) as f32 * (cell_w + 8.0), y + (i / 2) as f32 * 44.0, cell_w, 36.0);
+            let face = if i == current { Face::Primary } else { Face::Plain };
+            if self.button(cell, None, option, face) && i != current {
+                chosen = Some(i);
+            }
         }
-        if is_key_pressed(KeyCode::Escape) {
-            ui.active = None;
+        chosen
+    }
+
+    pub fn choices_height(options: usize) -> f32 {
+        options.div_ceil(2) as f32 * 44.0 - 8.0
+    }
+
+    /// a line of words with a switch at its end; the whole line can be clicked
+    pub fn switch(&mut self, rect: Rect, label: &str, on: bool) -> bool {
+        let cy = (rect.y + rect.h / 2.0).round();
+        self.text(label, rect.x, cy + 5.0, 14.0, Weight::Regular, 1.0);
+        let track = Rect::new((rect.x + rect.w - 40.0).round(), cy - 12.0, 40.0, 24.0);
+        let shape = Shape::new(track, 12.0);
+        // on is black, off is white with a dark knob: never two greys
+        if on {
+            shape.fill(self.ink(1.0));
+        } else {
+            shape.fill(self.tone(if self.hovering(rect) { PANEL } else { WHITE }));
+            shape.outline(1.5, self.ink(0.5));
+        }
+        disc(if on { track.x + 28.0 } else { track.x + 12.0 }, cy, if on { 9.0 } else { 7.0 }, if on { self.tone(WHITE) } else { self.ink(0.5) });
+        self.clicked(rect)
+    }
+
+    // ---- sliders ----
+
+    /// Follow the mouse along `rect` from the moment it is pressed there.
+    /// Gives how far along it is, 0..1, for as long as it is held
+    pub fn drag(&mut self, id: &'static str, rect: Rect, slack: f32) -> Option<f32> {
+        let reach = Rect::new(rect.x - slack, rect.y - slack, rect.w + slack * 2.0, rect.h + slack * 2.0);
+        if self.pressed(reach) {
+            self.active = Some(id);
+        }
+        let held = self.active == Some(id);
+        if held || self.hovering(reach) {
+            self.cursor = CursorIcon::Pointer;
+        }
+        (held && self.down).then(|| ((self.mouse.x - rect.x) / rect.w).clamp(0.0, 1.0))
+    }
+
+    /// a line to drag along, `cy` its middle; `value` and the answer are 0..1
+    pub fn slider(&mut self, id: &'static str, x: f32, cy: f32, w: f32, value: f32) -> Option<f32> {
+        let track = Rect::new(x + 9.0, cy - 2.0, w - 18.0, 4.0);
+        let moved = self.drag(id, track, 12.0);
+        let knob = track.x + track.w * moved.unwrap_or(value).clamp(0.0, 1.0);
+        Shape::new(Rect::new(x, track.y, w, 4.0), 2.0).fill(self.tone(EDGE));
+        Shape::new(Rect::new(x, track.y, knob - x, 4.0), 2.0).fill(self.ink(1.0));
+        disc(knob, cy, if self.active == Some(id) { 10.0 } else { 8.0 }, self.ink(1.0));
+        moved
+    }
+
+    // ---- typing ----
+
+    /// start typing in a field without a click
+    pub fn type_in(&mut self, id: &'static str) {
+        self.focus = Some(id);
+    }
+
+    pub fn text_field(&mut self, id: &'static str, rect: Rect, value: &mut String, placeholder: &str, icon: Option<Icon>) {
+        let hover = self.hovering(rect);
+        if self.pressed(rect) {
+            self.focus = Some(id);
+        }
+        let focused = self.focus == Some(id);
+        let shape = Shape::new(rect, 10.0);
+        shape.fill(self.tone(WHITE));
+        shape.outline(if focused { 1.5 } else { 1.0 }, if focused { self.ink(1.0) } else if hover { self.ink(0.3) } else { self.tone(EDGE) });
+        if hover {
+            self.cursor = CursorIcon::Text;
+        }
+
+        if focused {
+            value.push_str(&self.typed);
+            // the first letter goes at once, the rest after a moment
+            let step = if keys::pressed(KeyCode::Backspace) { 0.4 } else { 0.05 };
+            if keys::down(KeyCode::Backspace) && (step == 0.4 || self.time > self.erase_in) {
+                self.erase_in = self.time + step;
+                if keys::down(KeyCode::LeftSuper) || keys::down(KeyCode::RightSuper) { value.clear() } else { value.pop(); }
+            }
+            if keys::pressed(KeyCode::Escape) || keys::pressed(KeyCode::Enter) {
+                self.focus = None;
+            }
+        }
+
+        let cy = rect.y + rect.h / 2.0;
+        let mut x = rect.x + 14.0;
+        if let Some(icon) = icon {
+            draw_icon(icon, x + 8.0, cy, 17.0, self.ink(SOFT));
+            x += 27.0;
+        }
+        let room = rect.x + rect.w - x - if value.is_empty() { 12.0 } else { 38.0 };
+        // the end of a long search matters more than its start
+        let mut shown = value.as_str();
+        while self.fonts.width(shown, 14.0, Weight::Regular) > room {
+            let mut rest = shown.chars();
+            rest.next();
+            shown = rest.as_str();
+        }
+        let w = self.text(shown, x, cy + 5.0, 14.0, Weight::Regular, 1.0);
+        if value.is_empty() {
+            self.text(placeholder, x, cy + 5.0, 14.0, Weight::Regular, SOFT);
+        } else {
+            let clear = Rect::new(rect.x + rect.w - 36.0, rect.y, 36.0, rect.h);
+            draw_icon(Icon::Close, clear.x + 18.0, cy, 14.0, self.ink(if self.hovering(clear) { 1.0 } else { SOFT }));
+            if self.clicked(clear) {
+                value.clear();
+            }
+        }
+        if focused && self.time.fract() < 0.55 {
+            draw_rectangle(x + w + 1.0, cy - 9.0, 1.5, 18.0, self.ink(1.0));
         }
     }
 
-    // pill
-    let edge = if focused { 0.45 } else if hover { 0.28 } else { 0.16 };
-    rr(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, Color::new(1.0, 1.0, 1.0, 0.05 * ui.alpha));
-    rr_line(rect.x, rect.y, rect.w, rect.h, rect.h * 0.5, 1.0, Color::new(1.0, 1.0, 1.0, edge * ui.alpha));
+    // ---- floating things ----
 
-    let font = ui.fonts.inter_light.clone();
-    let ty = rect.y + rect.h / 2.0 + size as f32 * 0.36;
-    if value.is_empty() && !focused {
-        text(ui, placeholder, rect.x + rect.h * 0.55, ty, size, &font, ui.ink(0.38));
-    } else {
-        text(ui, value, rect.x + rect.h * 0.55, ty, size, &font, ui.ink(0.85));
-        // caret, breathing with the ui clock
-        if focused && (ui.time * 1.6) % 2.0 < 1.1 {
-            let tw = measure(ui, value, size, &font);
-            let cx = rect.x + rect.h * 0.55 + tw + 2.0;
-            draw_line(cx, rect.y + rect.h * 0.28, cx, rect.y + rect.h * 0.72, 1.5, ui.ink(0.7));
+    /// the ground of a panel, a menu or a card
+    pub fn sheet(&self, rect: Rect, radius: f32) {
+        let dark = |a: f32| Color::new(0.0, 0.0, 0.0, a * self.alpha);
+        shadow(Rect::new(rect.x, rect.y + 12.0, rect.w, rect.h), radius, 48.0, dark(0.16));
+        shadow(Rect::new(rect.x, rect.y + 2.0, rect.w, rect.h), radius, 8.0, dark(0.08));
+        let shape = Shape::new(rect, radius);
+        shape.fill(self.tone(WHITE));
+        shape.outline(1.0, self.tone(EDGE));
+    }
+
+    /// a short message, centred on `cx` with its foot at `foot`
+    pub fn toast(&mut self, text: &str, strength: f32, cx: f32, foot: f32, room: f32) {
+        self.alpha = strength;
+        let lines = self.fonts.wrap(text, 14.0, Weight::Medium, (room - 80.0).min(520.0));
+        let w = lines.iter().map(|l| self.fonts.width(l, 14.0, Weight::Medium)).fold(0.0, f32::max) + 36.0;
+        let h = lines.len() as f32 * 21.0 + 21.0;
+        let rect = Rect::new(cx - w / 2.0, foot - h, w, h);
+        shadow(Rect::new(rect.x, rect.y + 6.0, w, h), 12.0, 28.0, Color::new(0.0, 0.0, 0.0, 0.25 * strength));
+        fill(rect.x, rect.y, w, h, 12.0, self.ink(1.0));
+        for (i, line) in lines.iter().enumerate() {
+            self.fonts.centred(line, cx, rect.y + 21.0 + i as f32 * 21.0, 14.0, Weight::Medium, self.tone(WHITE));
+        }
+        self.alpha = 1.0;
+    }
+}
+
+/// something taller than the space it has
+#[derive(Default)]
+pub struct Scroll {
+    at: f32,
+    /// how tall the contents turned out last time
+    pub height: f32,
+}
+
+impl Scroll {
+    /// clip to `view` and say where the contents begin
+    pub fn begin(&mut self, ui: &mut Ui, view: Rect) -> f32 {
+        if ui.hovering(view) {
+            self.at -= ui.wheel;
+        }
+        self.at = self.at.min(self.height - view.h).max(0.0);
+        ui.clip = Some(view);
+        clip(ui.clip);
+        view.y - self.at
+    }
+
+    /// `foot` is where the contents ended
+    pub fn end(&mut self, ui: &mut Ui, view: Rect, foot: f32) {
+        self.height = foot - (view.y - self.at);
+        ui.clip = None;
+        clip(None);
+        if self.height > view.h + 1.0 {
+            let tall = (view.h * view.h / self.height).max(32.0);
+            let y = view.y + (view.h - tall) * self.at / (self.height - view.h);
+            fill(view.x + view.w - 7.0, y, 4.0, tall, 2.0, ui.ink(0.22));
         }
     }
-    changed
 }
 
-/// a small hand-drawn magnifier, for the search pill
-pub fn icon_search(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
-    let _ = ui;
-    let ring = r * 0.52;
-    draw_circle_lines(cx - r * 0.16, cy - r * 0.16, ring, r * 0.14, color);
-    let a = std::f32::consts::FRAC_PI_4;
-    let x0 = cx - r * 0.16 + a.cos() * ring;
-    let y0 = cy - r * 0.16 + a.sin() * ring;
-    draw_line(x0, y0, x0 + r * 0.42, y0 + r * 0.42, r * 0.14, color);
+/// an icon drawn on a 24 by 24 grid, scaled to `size` around its middle
+pub fn draw_icon(icon: Icon, cx: f32, cy: f32, size: f32, color: Color) {
+    let k = size / 24.0;
+    let to = |(x, y): (f32, f32)| vec2(cx + (x - 12.0) * k, cy + (y - 12.0) * k);
+    let path = |points: &[(f32, f32)], closed: bool, radius: f32, width: f32, color: Color| {
+        let points: Vec<Vec2> = points.iter().map(|p| to(*p)).collect();
+        stroke(&if radius > 0.0 { rounded(&points, closed, radius * k) } else { points }, closed, (width * k).max(1.2), color);
+    };
+    match icon {
+        Icon::Home => {
+            path(&[(4.0, 11.0), (12.0, 4.5), (20.0, 11.0), (20.0, 20.0), (4.0, 20.0)], true, 1.8, 1.6, color);
+            path(&[(9.5, 20.0), (9.5, 14.0), (14.5, 14.0), (14.5, 20.0)], false, 0.6, 1.6, color);
+        }
+        Icon::Back => path(&[(14.5, 5.5), (8.0, 12.0), (14.5, 18.5)], false, 0.0, 1.9, color),
+        Icon::Tiles => {
+            for (x, y) in [(4.0, 4.0), (4.0, 13.5), (13.5, 13.5)] {
+                path(&[(x, y), (x + 6.5, y), (x + 6.5, y + 6.5), (x, y + 6.5)], true, 1.6, 1.7, color);
+            }
+            path(&[(16.75, 4.0), (16.75, 10.5)], false, 0.0, 1.7, color);
+            path(&[(13.5, 7.25), (20.0, 7.25)], false, 0.0, 1.7, color);
+        }
+        Icon::Sort => path(&[(7.0, 9.5), (12.0, 14.5), (17.0, 9.5)], false, 0.0, 1.9, color),
+        Icon::Tick => path(&[(5.0, 12.5), (10.0, 17.5), (19.5, 7.0)], false, 0.0, 1.9, color),
+        Icon::Folder => path(&[(3.5, 5.5), (9.3, 5.5), (11.5, 8.0), (20.5, 8.0), (20.5, 19.0), (3.5, 19.0)], true, 1.8, 1.6, color),
+        Icon::Tune => {
+            for (y, knob) in [(7.0, 15.5), (17.0, 8.5)] {
+                path(&[(3.5, y), (knob - 2.7, y)], false, 0.0, 1.7, color);
+                path(&[(knob + 2.7, y), (20.5, y)], false, 0.0, 1.7, color);
+                let at = to((knob, y));
+                ring(at.x, at.y, 2.7 * k, (1.7 * k).max(1.2), color);
+            }
+        }
+        Icon::Sound => {
+            path(&[(3.5, 9.5), (7.0, 9.5), (11.5, 5.5), (11.5, 18.5), (7.0, 14.5), (3.5, 14.5)], true, 0.8, 1.6, color);
+            for (r, wide) in [(4.0f32, 0.85f32), (7.8, 0.8)] {
+                let arc: Vec<Vec2> = (0..=10).map(|i| (i as f32 / 5.0 - 1.0) * wide).map(|a| to((12.0 + r * a.cos(), 12.0 + r * a.sin()))).collect();
+                stroke(&arc, false, (1.6 * k).max(1.2), color);
+            }
+        }
+        Icon::Keys => {
+            path(&[(3.5, 5.0), (20.5, 5.0), (20.5, 19.0), (3.5, 19.0)], true, 1.8, 1.6, color);
+            for x in [9.2, 14.8] {
+                path(&[(x, 13.0), (x, 19.0)], false, 0.0, 1.4, color);
+                let p = to((x - 1.5, 5.0));
+                fill(p.x, p.y, 3.0 * k, 8.4 * k, 0.6 * k, color);
+            }
+        }
+        Icon::Practice => {
+            // a metronome, mid-swing
+            path(&[(9.0, 3.5), (15.0, 3.5), (19.0, 20.5), (5.0, 20.5)], true, 1.6, 1.6, color);
+            path(&[(12.0, 16.0), (18.5, 6.0)], false, 0.0, 1.6, color);
+            path(&[(6.6, 16.0), (17.4, 16.0)], false, 0.0, 1.6, color);
+        }
+        Icon::Look => {
+            path(&[(3.0, 4.5), (21.0, 4.5), (21.0, 19.5), (3.0, 19.5)], true, 3.0, 1.6, color);
+            path(&[(3.5, 16.5), (8.5, 11.5), (12.7, 15.7), (15.5, 13.0), (20.5, 17.6)], false, 0.5, 1.6, color);
+            let sun = to((15.8, 9.0));
+            ring(sun.x, sun.y, 2.2 * k, (1.5 * k).max(1.0), color);
+        }
+        Icon::Play => {
+            let corners = [(7.5, 4.0), (20.5, 12.0), (7.5, 20.0)].map(to);
+            draw_triangle(corners[0], corners[1], corners[2], color);
+        }
+        Icon::Pause => {
+            for x in [6.5, 14.0] {
+                let p = to((x, 4.5));
+                fill(p.x, p.y, 3.8 * k, 15.0 * k, k, color);
+            }
+        }
+        Icon::Close => {
+            path(&[(5.5, 5.5), (18.5, 18.5)], false, 0.0, 1.9, color);
+            path(&[(18.5, 5.5), (5.5, 18.5)], false, 0.0, 1.9, color);
+        }
+        Icon::Plus => {
+            path(&[(12.0, 5.0), (12.0, 19.0)], false, 0.0, 1.9, color);
+            path(&[(5.0, 12.0), (19.0, 12.0)], false, 0.0, 1.9, color);
+        }
+        Icon::More => {
+            for x in [5.0, 12.0, 19.0] {
+                let p = to((x, 12.0));
+                disc(p.x, p.y, 1.9 * k, color);
+            }
+        }
+        Icon::Pencil => {
+            path(&[(4.5, 19.5), (5.6, 15.0), (16.2, 4.4), (19.6, 7.8), (9.0, 18.4)], true, 0.8, 1.6, color);
+            path(&[(13.6, 7.0), (17.0, 10.4)], false, 0.0, 1.6, color);
+        }
+        Icon::Bin => {
+            path(&[(4.5, 7.0), (19.5, 7.0)], false, 0.0, 1.6, color);
+            path(&[(9.0, 6.8), (9.6, 4.0), (14.4, 4.0), (15.0, 6.8)], false, 0.6, 1.6, color);
+            path(&[(6.4, 7.2), (7.4, 20.0), (16.6, 20.0), (17.6, 7.2)], false, 1.6, 1.6, color);
+        }
+        Icon::Chart => {
+            path(&[(4.0, 4.0), (4.0, 20.0), (20.5, 20.0)], false, 0.8, 1.6, color);
+            path(&[(7.8, 15.5), (11.6, 11.0), (14.6, 13.4), (19.5, 7.0)], false, 0.6, 1.6, color);
+        }
+        Icon::Outward => {
+            path(&[(10.0, 5.0), (5.0, 5.0), (5.0, 19.0), (19.0, 19.0), (19.0, 14.0)], false, 1.8, 1.6, color);
+            path(&[(13.5, 4.5), (19.5, 4.5), (19.5, 10.5)], false, 0.0, 1.6, color);
+            path(&[(19.0, 5.0), (11.5, 12.5)], false, 0.0, 1.6, color);
+        }
+        Icon::Search => {
+            let lens = to((10.5, 10.5));
+            ring(lens.x, lens.y, 7.0 * k, (1.7 * k).max(1.2), color);
+            path(&[(15.6, 15.6), (20.5, 20.5)], false, 0.0, 1.7, color);
+        }
+    }
 }
 
-/// a house: the way back to the library
-/// a metronome: the practice drawer's mark
-pub fn icon_practice(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
-    let _ = ui;
-    let w = r * 0.72;
-    let top = cy - r * 0.85;
-    let bot = cy + r * 0.85;
-    // the pyramid body
-    draw_triangle(
-        vec2(cx, top),
-        vec2(cx - w, bot),
-        vec2(cx + w, bot),
-        color,
-    );
-    // the pendulum, slightly swung
-    let pivot = vec2(cx, bot - r * 0.18);
-    let tip = vec2(cx + r * 0.30, top + r * 0.34);
-    draw_line(pivot.x, pivot.y, tip.x, tip.y, 2.0, Color::new(0.016, 0.028, 0.024, color.a));
-    draw_circle(tip.x, tip.y, 2.2, Color::new(0.016, 0.028, 0.024, color.a));
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn icon_home(ui: &Ui, cx: f32, cy: f32, r: f32, color: Color) {
-    let _ = ui;
-    let s = r * 0.62;
-    let lw = r * 0.13;
-    // roof
-    draw_line(cx - s, cy - s * 0.1, cx, cy - s, lw, color);
-    draw_line(cx, cy - s, cx + s, cy - s * 0.1, lw, color);
-    // walls
-    draw_line(cx - s * 0.72, cy - s * 0.1, cx - s * 0.72, cy + s * 0.8, lw, color);
-    draw_line(cx + s * 0.72, cy - s * 0.1, cx + s * 0.72, cy + s * 0.8, lw, color);
-    draw_line(cx - s * 0.72, cy + s * 0.8, cx + s * 0.72, cy + s * 0.8, lw, color);
+    #[test]
+    fn an_icon_path_keeps_its_ends() {
+        let path = [vec2(0.0, 0.0), vec2(10.0, 0.0), vec2(10.0, 10.0)];
+        let open = rounded(&path, false, 2.0);
+        assert_eq!((open[0], open[open.len() - 1]), (path[0], path[2]));
+        assert!(!open.contains(&path[1]), "the corner is cut");
+        assert!(open.contains(&vec2(8.0, 0.0)) && open.contains(&vec2(10.0, 2.0)));
+    }
 }

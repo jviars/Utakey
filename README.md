@@ -2,16 +2,17 @@
 
 A calm, elegant falling-notes piano player for macOS and Windows, written in Rust.
 
-The app opens into your library: the pieces you play, how far each one has
-travelled, and the week in practice. Drop a MIDI file anywhere in the window
-and it joins the shelf. Open a piece and you are in the room itself — a full
+The app opens on Home: the piece you are in the middle of with the bar where
+you stopped, all the others and how far you have got in each, and the week in
+practice. Drop a MIDI file
+anywhere in the window and it joins them. Open a piece and there is a full
 88-key piano along the bottom, coloured bars falling towards the keys; when a
 bar reaches its key the key lights and the note sounds. Above, the sheet music
-follows along in a small engraved score, colouring the notes already played and
-turning the page a bar early — click it anywhere to jump to that moment.
+follows along in a small engraved score, with a band of lime over the moment
+that sounds, turning the page a bar early — click it anywhere to jump there.
 
-The controls fade away while the music plays and return when the mouse moves.
-The music comes first.
+Everything there is to set is in one place, Settings: on Home from the side, and
+beside the music while it plays, so what you change shows at once.
 
 ## Features
 
@@ -26,16 +27,19 @@ The music comes first.
   mouse on the keys themselves
 - Lighted-keyboard output: keys light on supported hardware for the notes
   the music is waiting for
-- Practice tooling: loops over a hard passage (with auto-restart after a
-  chosen number of mistakes), bookmarks within a piece, a metronome that
-  follows the time signature, tempo control from a third to full speed
+- Practice tooling: drag over bars in the sheet music to loop them (with
+  auto-restart after a chosen number of mistakes), a bar counted in before the
+  music, bookmarks within a piece, a metronome that follows the time
+  signature, speed from 25% to 150%
+- The sustain pedal of a MIDI keyboard holds the notes you play
 - Labels your way: note names in English or fixed-do or movable-do, scale
   numbers, octave numbers, finger hints where the file carries them — written
   on the falling bars or on the keys themselves, or not at all
-- Sheet music can be hidden entirely for a pure falling-notes room
+- Sheet music can be hidden, leaving only the falling notes
 - A library that remembers: progress per piece in bars and seconds, "last
-  played" in friendly words, practice minutes charted across the week,
-  grades earned in practice
+  played" in friendly words, practice minutes charted across the week. The …
+  beside a piece shows its best grade, the time put in and every graded pass,
+  and renames or removes it
 - Add music by dropping a MIDI file anywhere, or choosing one — it is copied
   into the library, so moving the original breaks nothing
 - Search your pieces; open one and continue where you left off
@@ -45,18 +49,38 @@ The music comes first.
   to the library
 - Engraved sheet music (Bravura/SMuFL): a staff per voice in multi-track
   files, a grand staff for single-track piano pieces; follows the playback,
-  page turns a bar early, click-to-jump
+  page turns a bar early, click-to-jump; notes spelled for the key, with the
+  sharps, flats and naturals a bar needs
 - Single-track files get their hands split intelligently, at the widest
   silent gap in the keyboard's middle
-- Eight procedural wallpapers — moss, misty hills, pines, still water, dunes,
-  afternoon, marbled ink, plain — or your own picture, with darken and blur
-- Note styles: solid, shaded, glass
-- Five colour pairs, deep green + coral and gold by default
+- Black notes on white paper, or one of eight wallpapers — moss, misty hills,
+  pines, still water, dunes, afternoon, marbled ink, plain — or your own picture,
+  with shading, darkness and blur. Each brings hand colours that suit it
+- Falling notes with slanted ends, like the bars in the logo, or straight ones;
+  solid, shaded or glass
+- Or pick the hand colours yourself
 - Note effects: ripples, petals, dust — and weather: mist, rain, snow
 - SoundFont synthesis (bundled TimGM6mb), sample-accurate sequencing
-- Extensions: theme packs (wallpapers and colour pairs) drop in today;
-  integration extensions (AI support, uploaders, editor support) have their
-  architecture — see `examples/README.md` and `src/extension.rs`
+- Extensions, passed on as one `.spext` file: theme packs add wallpapers and
+  colour pairs, integrations are programs in any language that follow and
+  control the player. Add them under Extensions in Settings; `examples/README.md`
+  shows how to write one
+
+## Two extensions of our own
+
+Both are in `extensions/`, and both need Python 3.8 or later on the computer.
+
+- **Video export** turns a piece, or only its loop, into an MP4 that looks the
+  way the player looks: 1080p, 1440p, 4K or tall, at 30 or 60 frames a second,
+  with or without the title and the sheet music at the top.
+  It needs [ffmpeg](https://ffmpeg.org). The film goes in Movies (Videos on
+  Windows and Linux).
+- **AI agents** lets Claude Code, or any agent that speaks the Model Context
+  Protocol, use the player while it is open: play, jump, loop bars, set up
+  practice, read the score and your history, change the look, add pieces and
+  write new ones. Turn it on, then choose **Connect Claude Code** or **Connect
+  another agent** beneath it. It listens only on this computer, and
+  only to who has the key it keeps in its own folder.
 
 ## Building
 
@@ -71,12 +95,19 @@ in at launch, Windows builds embed it in the exe automatically, and
 with the icon in the Dock. Regenerate every icon from a new master with
 `python3 packaging/make_icons.py` (needs Pillow).
 
+`sh packaging/make_spext.sh extensions/video-export` packs an extension's
+folder into one `.spext` file, in `packaging/dist/`.
+
 Everything needed is bundled: the Canon in D, the soundfont, the music and
 interface fonts. Rust 1.87+ on macOS or Windows; no other dependencies.
 
 Settings live beside your other app settings (`~/Library/Application
 Support/SubarashiPlayer` on macOS, `%APPDATA%\SubarashiPlayer` on Windows),
 extensions in an `extensions` folder there.
+
+`cargo test` runs the tests. `src/harness.rs` lists environment variables that
+make the app run by itself and write a screenshot; `tools/make_wallpapers.py`
+draws the wallpapers again (needs NumPy and Pillow).
 
 ## Bundled song
 

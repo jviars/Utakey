@@ -1,16 +1,20 @@
 //! The event bus. Everything interesting that happens in the player is
-//! broadcast here. Extensions subscribe to these events — a YouTube uploader
-//! wants SongLoaded, an AI companion wants Play/Pause, editor support wants
-//! the score itself.
+//! broadcast here, and `host.rs` passes it on to the extensions that listen.
+//! The names are part of what extensions are written against.
 
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
+
 use crate::midi::{Hand, Score};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
 pub enum AppEvent {
     /// a song was loaded or swapped
     SongLoaded {
+        /// its id in the library
+        piece: String,
         title: String,
         duration: f32,
         note_count: usize,
@@ -22,7 +26,9 @@ pub enum AppEvent {
     Seek { to: f32 },
     /// the song reached its end
     Ended,
-    /// a note started sounding — high frequency, extensions must opt in
+    /// a judged pass is over; accuracy is 0..1
+    Graded { piece: String, mode: String, grade: String, accuracy: f32, timing_ms: f32, speed: f32 },
+    /// the music struck a note. There are many, so listeners ask for them
     NoteOn { pitch: u8, velocity: f32, hand: Hand },
     /// the look of the player changed
     ThemeChanged,
@@ -56,8 +62,9 @@ impl EventBus {
         }
     }
 
-    pub fn emit_song_loaded(&self, title: &str, score: &Score) {
+    pub fn emit_song_loaded(&self, piece: &str, title: &str, score: &Score) {
         self.emit(&AppEvent::SongLoaded {
+            piece: piece.to_string(),
             title: title.to_string(),
             duration: score.duration,
             note_count: score.notes.len(),
