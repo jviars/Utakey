@@ -28,6 +28,11 @@ fn window_conf() -> Conf {
         window_width: 1440,
         window_height: 900,
         window_resizable: true,
+        icon: Some(miniquad::conf::Icon {
+            small: *include_bytes!("../assets/branding/icon16.rgba"),
+            medium: *include_bytes!("../assets/branding/icon32.rgba"),
+            big: *include_bytes!("../assets/branding/icon64.rgba"),
+        }),
         ..Default::default()
     }
 }

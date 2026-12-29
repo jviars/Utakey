@@ -65,6 +65,12 @@ cargo build --release
 cargo run
 ```
 
+The logo in `assets/branding` is the app's face: the window icon is baked
+in at launch, Windows builds embed it in the exe automatically, and
+`sh packaging/make_macos_app.sh` produces a real `Subarashi Player.app`
+with the icon in the Dock. Regenerate every icon from a new master with
+`python3 packaging/make_icons.py` (needs Pillow).
+
 Everything needed is bundled: the Canon in D, the soundfont, the music and
 interface fonts. Rust 1.87+ on macOS or Windows; no other dependencies.
 
