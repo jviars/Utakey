@@ -25,39 +25,18 @@ utakey_opens() {
 	find_window; sleep 5; xdotool mousemove 1590 990
 }
 
-echo "=== the app, at many sizes"
-begin mutter --x11
-utakey_opens
-say "as it opens"
-for tall in 690 700 710 730 737 745 760 700 640 700; do xdotool windowsize "$window" 1100 $tall; say "asked for $tall"; done
-echo "=== the app, and what may help"
-xdotool windowmove "$window" $((X + 40)) $((Y + 30)); say "moved"
-xprop -id "$window" -f _MOTIF_WM_HINTS 32c -set _MOTIF_WM_HINTS "2, 0, 0, 0, 0"; say "told again that it has no frame"
-xdotool windowsize "$window" 1100 640; sleep 0.5; xdotool windowsize "$window" 1100 700; say "640 and back"
-xdotool windowsize "$window" 1099 700; say "a pixel narrower"
-xdotool windowsize "$window" 1100 700; say "and back"
-xprop -id "$window" -remove WM_NORMAL_HINTS; xdotool windowsize "$window" 1100 650; sleep 0.5; xdotool windowsize "$window" 1100 700; say "without size hints"
-xdotool windowminimize "$window"; sleep 1; xdotool windowactivate "$window"; say "put away and back"
-xdotool windowsize "$window" 1100 650; sleep 0.5; xdotool windowsize "$window" 1100 700; say "and another size and back"
-end
-
-echo "=== the app, with everything drawn anew each time"
-export CLUTTER_PAINT=disable-clipped-redraws:disable-culling
-begin mutter --x11
-utakey_opens
-say "as it opens"
-xdotool windowsize "$window" 1100 650; say "asked for 650"
-xdotool windowsize "$window" 1100 700; say "asked for 700"
-end
-unset CLUTTER_PAINT
-
-echo "=== a plain window of somebody else"
-begin mutter --x11
-xlogo -geometry 1100x700 & app=$!
-find_window; sleep 2; say "with its title bar"
-xprop -id "$window" -f _MOTIF_WM_HINTS 32c -set _MOTIF_WM_HINTS "2, 0, 0, 0, 0"; say "without"
-xdotool windowsize "$window" 1100 700; say "asked for 700"
-xdotool windowsize "$window" 1100 650; say "asked for 650"
-xdotool windowsize "$window" 1100 700; say "asked for 700"
-end
+for times in 1 2 3 4; do
+	for how in "while it is shown" "taken back first"; do
+		begin mutter --x11
+		xlogo -geometry 1100x700 & app=$!
+		find_window; sleep 1
+		[ "$how" = "taken back first" ] && xdotool windowunmap "$window" && sleep 0.3
+		xprop -id "$window" -f _MOTIF_WM_HINTS 32c -set _MOTIF_WM_HINTS "2, 0, 0, 0, 0"
+		[ "$how" = "taken back first" ] && xdotool windowmap "$window"
+		sleep 1; say "$how, $times"
+		xdotool windowsize "$window" 1100 650; say "$how, $times, asked for 650"
+		xdotool windowmove "$window" $((X + 40)) $((Y + 30)); say "$how, $times, moved"
+		end
+	done
+done
 rm -rf "$home"; exit 0
