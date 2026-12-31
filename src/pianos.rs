@@ -28,7 +28,7 @@ pub struct Piano {
     pub bytes: u64,
 }
 
-pub const PIANOS: [Piano; 5] = [
+pub const PIANOS: [Piano; 4] = [
     Piano {
         name: "Salamander Grand",
         about: "Yamaha C5 grand",
@@ -46,15 +46,6 @@ pub const PIANOS: [Piano; 5] = [
         page: "https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html",
         url: "https://freepats.zenvoid.org/Piano/YDP-GrandPiano/YDP-GrandPiano-SF2-20160804.tar.bz2",
         bytes: 36_737_684,
-    },
-    Piano {
-        name: "Kawai Upright",
-        about: "The built-in piano, in full",
-        by: "Gonzalo and Roberto",
-        licence: "CC0",
-        page: "https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html",
-        url: "https://freepats.zenvoid.org/Piano/UprightPianoKW/UprightPianoKW-SF2-20220221.7z",
-        bytes: 28_832_466,
     },
     Piano {
         name: "Old Player Piano",

@@ -541,7 +541,7 @@ about it. This is how `extensions/ai-agents` works.
 {"do": "hear", "what": "both"}
 {"do": "add_file", "path": "/full/path/to/upright.sf2"}
 {"do": "get", "what": "pianos"}
-{"do": "download_piano", "piano": "Kawai Upright"}
+{"do": "download_piano", "piano": "Disklavier Grand"}
 {"do": "get", "what": "extensions"}
 {"do": "use_extension", "extension": "chord-names", "on": true}
 {"do": "press_keys", "keys": [60, 64, 67], "seconds": 0.5}
