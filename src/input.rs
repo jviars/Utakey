@@ -425,7 +425,7 @@ pub struct InputHub {
 }
 
 /// what the app calls itself to the system
-const NAME: &str = "subarashi";
+const NAME: &str = "utakey";
 
 impl InputHub {
     /// what is played goes through `fingers` to be heard, if there are any
@@ -497,7 +497,7 @@ impl InputHub {
                 keyboard.hear(message, &common);
             }
         };
-        let connection = midir::MidiInput::new(NAME).ok()?.connect(port, "subarashi-in", hears, ()).ok()?;
+        let connection = midir::MidiInput::new(NAME).ok()?.connect(port, "utakey-in", hears, ()).ok()?;
         Some(Listening { id: port.id(), name: name.to_string(), keyboard, _connection: connection })
     }
 

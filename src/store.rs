@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_kept() {
-        let dir = std::env::temp_dir().join(format!("subarashi-store-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("utakey-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("library.json");

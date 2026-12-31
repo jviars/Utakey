@@ -418,7 +418,7 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     let window = vec![Entry::System(System::Minimize), Entry::System(System::Zoom), Entry::Line, Entry::System(System::Front)];
     let help = vec![item("Playing on This Keyboard", SettingsAt(Tab::Keyboard)), item("Making Extensions", MakeExtension), item("Show Your Files", Files)];
     let mut all = vec![
-        menu("Subarashi Player", ours),
+        menu("Utakey", ours),
         menu("File", file),
         menu("Edit", edit),
         menu("View", view),

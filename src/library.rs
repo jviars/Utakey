@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::extension::config_dir;
+use crate::extension::{config_dir, follow};
 use crate::store;
 
 /// one judged pass through the piece, kept small: how it went, not why
@@ -146,6 +146,8 @@ impl Default for Library {
 impl Library {
     pub fn load() -> Self {
         let mut lib: Library = store::load(&config_dir().join("library.json"));
+        let kept = config_dir().join("pieces");
+        lib.pieces.iter_mut().filter_map(|p| p.path.as_mut()).for_each(|path| follow(path, &kept));
         lib.ensure_bundled();
         lib
     }

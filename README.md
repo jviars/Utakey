@@ -1,4 +1,4 @@
-# Subarashi Player
+# Utakey
 
 A calm, elegant falling-notes piano player for macOS, Windows and Debian, written in Rust.
 
@@ -25,16 +25,17 @@ player over to an AI agent, and a new one starts with a click.
 
 ## Getting it
 
-The [releases](https://github.com/jviars/SubarashiPlayer/releases) have it ready
-to run.
+The [releases](https://github.com/jviars/Utakey/releases) have it ready
+to run. The app was called Subarashi Player before, and so are the files of
+version 0.1.
 
 - **Mac** (Apple silicon, macOS 11 or later): unzip it and drag the app into
   Applications. It isn't signed with an Apple certificate, so the first time macOS
   refuses to open it; allow it under System Settings → Privacy & Security → Open
   Anyway.
 - **Windows** (64-bit, 10 or later): unzip it anywhere and open
-  `Subarashi Player.exe`. It isn't signed either: choose More info → Run anyway.
-- **Debian** (12 or later, 64-bit PC): `sudo apt install ./subarashi-player_*.deb`,
+  `Utakey.exe`. It isn't signed either: choose More info → Run anyway.
+- **Debian** (12 or later, 64-bit PC): `sudo apt install ./utakey_*.deb`,
   from the folder it is in.
 
 ## Features
@@ -176,7 +177,7 @@ the icon, white or black as the computer is set, and with nothing behind it
 inside the app. On a Mac the icon in the Dock changes while the app is open; when
 it is closed it follows the icon style in System Settings, under Appearance. Windows
 builds embed the icon in the exe automatically, and
-`sh packaging/make_macos_app.sh` produces a real `Subarashi Player.app`
+`sh packaging/make_macos_app.sh` produces a real `Utakey.app`
 with the icon in the Dock and the extensions inside. On Windows,
 `sh packaging/make_windows_zip.sh` in Git Bash makes the zip (on a Mac too, with
 mingw-w64), and on Debian `sh packaging/make_deb.sh` makes the package. GitHub can
@@ -199,9 +200,10 @@ interface fonts. It takes Rust 1.87+, and on Debian `libasound2-dev`,
 `libwayland-dev` and `pkg-config`.
 
 Settings live beside your other app settings (`~/Library/Application
-Support/SubarashiPlayer` on macOS, `%APPDATA%\SubarashiPlayer` on Windows,
-`~/.config/SubarashiPlayer` on Debian),
-extensions in an `extensions` folder there.
+Support/Utakey` on macOS, `%APPDATA%\Utakey` on Windows,
+`~/.config/Utakey` on Debian),
+extensions in an `extensions` folder there. What Subarashi Player kept in its own
+folder is moved there the first time Utakey opens.
 
 `cargo test` runs the tests. `src/harness.rs` lists environment variables that
 make the app run by itself and write a screenshot; `tools/make_wallpapers.py`

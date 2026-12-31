@@ -1,6 +1,6 @@
 # Extensions
 
-An extension adds something to Subarashi Player: a wallpaper, a piano sound,
+An extension adds something to Utakey: a wallpaper, a piano sound,
 a theme, pieces to play, or a program that listens to your playing, shows a
 panel or a whole page, draws over the falling notes or takes over the controls. It is a folder with an
 `extension.toml` in it, passed on as one `.spext` file.
@@ -45,14 +45,14 @@ folder holds:
 | --- | --- |
 | `extension.toml` | what the player knows about it |
 | `main.py` | your program |
-| `subarashi.py` | talks to the player, so you don't have to |
+| `utakey.py` | talks to the player, so you don't have to |
 | `GUIDE.md` | this guide |
 
 A whole extension can be this short:
 
 ```python
 #!/usr/bin/env python3
-from subarashi import Player
+from utakey import Player
 
 player = Player()
 for event in player.events():
@@ -63,7 +63,7 @@ for event in player.events():
 You already have a folder? At the foot of the Extensions page, press **Make
 one**, then **Choose a folder**.
 
-### With `subarashi.py`
+### With `utakey.py`
 
 | | |
 | --- | --- |
@@ -96,7 +96,7 @@ files, or with more than 512 MB in it once unpacked.
 | | |
 | --- | --- |
 | `examples/twilight-pack` | a pack: a theme, a wallpaper and hand colours |
-| `examples/gentle-coach` | the least an integration can be, without `subarashi.py` |
+| `examples/gentle-coach` | the least an integration can be, without `utakey.py` |
 | `extensions/chord-names` | words over the music, a panel, a list of buttons |
 | `extensions/ear-training` | a game: sounds, keys to press, saved progress |
 | `extensions/daily-goal` | cards on Home, charts, practice time |
@@ -280,7 +280,7 @@ The player starts the program and talks to it in lines of JSON: what happens
 arrives on standard input, what you want goes to standard output, one object a
 line. Flush after each one. What is written to standard error shows on the page
 of the extension, and its last line is shown if the program stops.
-`subarashi.py` does all of this for you.
+`utakey.py` does all of this for you.
 
 ### What arrives
 

@@ -40,9 +40,9 @@ jobs:
         run: |
           /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-mesa
           mkdir look && (cd look && /c/Windows/System32/tar.exe -x -f ../packaging/dist/*.zip)
-          cp /c/msys64/ucrt64/bin/opengl32.dll "look/Subarashi Player/"
+          cp /c/msys64/ucrt64/bin/opengl32.dll "look/Utakey/"
           export PATH="$PATH:/c/msys64/ucrt64/bin" GALLIUM_DRIVER=llvmpipe
-          bash packaging/look.sh "look/Subarashi Player/Subarashi Player.exe" pictures
+          bash packaging/look.sh "look/Utakey/Utakey.exe" pictures
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -84,11 +84,11 @@ jobs:
           name: debian
       - run: apt-get update && apt-get install -y ./*.deb
       - run: apt-get install -y --no-install-recommends xvfb xauth desktop-file-utils git ca-certificates
-      - run: desktop-file-validate /usr/share/applications/subarashi-player.desktop
+      - run: desktop-file-validate /usr/share/applications/utakey.desktop
       - uses: actions/checkout@v7
         with:
           path: source
-      - run: xvfb-run -a -s "-screen 0 1600x1000x24" bash source/packaging/look.sh subarashi-player pictures
+      - run: xvfb-run -a -s "-screen 0 1600x1000x24" bash source/packaging/look.sh utakey pictures
       - uses: actions/upload-artifact@v7
         if: always()
         with:

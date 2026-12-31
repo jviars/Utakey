@@ -42,7 +42,7 @@ pub fn dark_outside() -> bool {
 /// how much of the left end of the top row the coloured buttons take, or 0
 pub fn lights() -> f32 {
     if crate::harness::is_running() {
-        return std::env::var("SUBARASHI_LIGHTS").ok().and_then(|w| w.parse().ok()).unwrap_or(0.0);
+        return std::env::var("UTAKEY_LIGHTS").ok().and_then(|w| w.parse().ok()).unwrap_or(0.0);
     }
     system::lights()
 }

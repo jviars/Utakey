@@ -1,40 +1,40 @@
 //! Runs the app by itself, for checking how it looks and behaves. Everything
 //! here is driven by environment variables and idle without them.
 //!
-//!   SUBARASHI_SHOT=/path.png      write a picture and quit
-//!   SUBARASHI_FRAMES=90           after this many frames (12)
-//!   SUBARASHI_SECONDS=1.7         or after this long, however many that is
-//!   SUBARASHI_STRIP=1.2,1.5       every frame between these two moments, sixty
+//!   UTAKEY_SHOT=/path.png      write a picture and quit
+//!   UTAKEY_FRAMES=90           after this many frames (12)
+//!   UTAKEY_SECONDS=1.7         or after this long, however many that is
+//!   UTAKEY_STRIP=1.2,1.5       every frame between these two moments, sixty
 //!                                 to the second, as path-001.png and so on
-//!   SUBARASHI_PACE=0.1            movements of the controls at a tenth of the
+//!   UTAKEY_PACE=0.1            movements of the controls at a tenth of the
 //!                                 speed, or none at all with 0
-//!   SUBARASHI_SIZE=1440x900       window size
-//!   SUBARASHI_PLAYER=1            start in the player, playing
-//!   SUBARASHI_SEEK=60             from here
-//!   SUBARASHI_OPEN=id             open a piece from the library
-//!   SUBARASHI_IMPORT=a.mid,b.mid  add files first
-//!   SUBARASHI_EXTENSION=folder    add an extension first
-//!   SUBARASHI_DROP="2=a.mid"      a file dropped on the window, by the clock
-//!   SUBARASHI_PANE=look           with Settings open at this section
-//!   SUBARASHI_PIANOS=http://127.0.0.1:8000,28544
+//!   UTAKEY_SIZE=1440x900       window size
+//!   UTAKEY_PLAYER=1            start in the player, playing
+//!   UTAKEY_SEEK=60             from here
+//!   UTAKEY_OPEN=id             open a piece from the library
+//!   UTAKEY_IMPORT=a.mid,b.mid  add files first
+//!   UTAKEY_EXTENSION=folder    add an extension first
+//!   UTAKEY_DROP="2=a.mid"      a file dropped on the window, by the clock
+//!   UTAKEY_PANE=look           with Settings open at this section
+//!   UTAKEY_PIANOS=http://127.0.0.1:8000,28544
 //!                                 pianos come from here and are this large
-//!   SUBARASHI_SLOW=30             take this many milliseconds longer for a frame,
+//!   UTAKEY_SLOW=30             take this many milliseconds longer for a frame,
 //!                                 like a weaker computer
-//!   SUBARASHI_MODE=melody         melody, rhythm or recital
-//!   SUBARASHI_AUTOPILOT=1         play the notes melody mode waits for
-//!   SUBARASHI_INPUT="1=60+,2=60-" keys going down and up, by the clock; P is
+//!   UTAKEY_MODE=melody         melody, rhythm or recital
+//!   UTAKEY_AUTOPILOT=1         play the notes melody mode waits for
+//!   UTAKEY_INPUT="1=60+,2=60-" keys going down and up, by the clock; P is
 //!                                 the sustain pedal
-//!   SUBARASHI_MIDI="1=90 3c 64,1.5=b0 40 7f"
+//!   UTAKEY_MIDI="1=90 3c 64,1.5=b0 40 7f"
 //!                                 bytes as a MIDI keyboard sends them
-//!   SUBARASHI_PLACE=piano         Home shows this place
-//!   SUBARASHI_KEYS="1=Q+;2=Q-;3=Space;4=Escape;5='canon'"
+//!   UTAKEY_PLACE=piano         Home shows this place
+//!   UTAKEY_KEYS="1=Q+;2=Q-;3=Space;4=Escape;5='canon'"
 //!                                 the typing keyboard: + down, - up, neither
 //!                                 for both, and text in quotes
-//!   SUBARASHI_STILL="1920x1080,12.5"
+//!   UTAKEY_STILL="1920x1080,12.5"
 //!                                 the picture is this moment of a film, with
-//!                                 the name of the piece if SUBARASHI_TITLE=1;
-//!                                 SUBARASHI_SHEET=0 or 1 for the sheet music
-//!   SUBARASHI_MOUSE="1=700,400;1.2=700,400+;1.4=700,400-;2=700,400~-300"
+//!                                 the name of the piece if UTAKEY_TITLE=1;
+//!                                 UTAKEY_SHEET=0 or 1 for the sheet music
+//!   UTAKEY_MOUSE="1=700,400;1.2=700,400+;1.4=700,400-;2=700,400~-300"
 //!                                 the mouse moving, pressing, letting go
 //!                                 and scrolling, by the clock
 
@@ -51,7 +51,7 @@ use crate::practice::PracticeMode;
 use crate::ui::{Pointer, Ui};
 
 fn var(name: &str) -> Option<String> {
-    std::env::var(format!("SUBARASHI_{name}")).ok()
+    std::env::var(format!("UTAKEY_{name}")).ok()
 }
 
 /// is the app running by itself, for a picture?

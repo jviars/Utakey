@@ -1,4 +1,4 @@
-//! Turns a recording of a piano into a piece for Subarashi Player. The model
+//! Turns a recording of a piano into a piece for Utakey. The model
 //! runs on this computer; the recording goes nowhere.
 //!
 //! The player talks to it in lines of JSON, see examples/README.md. Without

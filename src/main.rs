@@ -5,33 +5,33 @@ use std::sync::Arc;
 
 use macroquad::prelude::*;
 
-use subarashi_player::app::recording::Heard;
-use subarashi_player::app::{App, Screen};
-use subarashi_player::audio::AudioEngine;
-use subarashi_player::cards;
-use subarashi_player::chrome::{Chrome, HEADER, ROW};
-use subarashi_player::events::EventBus;
-use subarashi_player::harness::{self, Harness};
-use subarashi_player::input::{Input, InputNote};
-use subarashi_player::keys;
-use subarashi_player::cards::Card;
-use subarashi_player::landing::Landing;
-use subarashi_player::menu;
-use subarashi_player::menubar;
-use subarashi_player::motion::{Beat, Float, Motion};
-use subarashi_player::pane::{Pane, View};
-use subarashi_player::panels;
-use subarashi_player::recordings;
-use subarashi_player::render::gfx::let_go;
-use subarashi_player::render::piano::{is_black, PianoLayout};
-use subarashi_player::render::scene::{Scene, Show, Yours};
-use subarashi_player::render::sheet::SheetLayout;
-use subarashi_player::render::theme::theme;
-use subarashi_player::render::words::Fonts;
-use subarashi_player::settings::Settings;
-use subarashi_player::studio;
-use subarashi_player::ui::Ui;
-use subarashi_player::window;
+use utakey::app::recording::Heard;
+use utakey::app::{App, Screen};
+use utakey::audio::AudioEngine;
+use utakey::cards;
+use utakey::chrome::{Chrome, HEADER, ROW};
+use utakey::events::EventBus;
+use utakey::harness::{self, Harness};
+use utakey::input::{Input, InputNote};
+use utakey::keys;
+use utakey::cards::Card;
+use utakey::landing::Landing;
+use utakey::menu;
+use utakey::menubar;
+use utakey::motion::{Beat, Float, Motion};
+use utakey::pane::{Pane, View};
+use utakey::panels;
+use utakey::recordings;
+use utakey::render::gfx::let_go;
+use utakey::render::piano::{is_black, PianoLayout};
+use utakey::render::scene::{Scene, Show, Yours};
+use utakey::render::sheet::SheetLayout;
+use utakey::render::theme::theme;
+use utakey::render::words::Fonts;
+use utakey::settings::Settings;
+use utakey::studio;
+use utakey::ui::Ui;
+use utakey::window;
 
 /// the letter rows that play notes; `input.rs` knows which
 const TYPING_KEYS: [KeyCode; 29] = [
@@ -71,7 +71,7 @@ fn window_conf() -> Conf {
     let (window_width, window_height) = harness::size().unwrap_or((1440, 900));
     let quality = Settings::load().quality;
     Conf {
-        window_title: "Subarashi Player".to_owned(),
+        window_title: "Utakey".to_owned(),
         window_width,
         window_height,
         window_resizable: true,
@@ -80,7 +80,7 @@ fn window_conf() -> Conf {
         // a Mac app has a far better one of its own, which this would replace
         icon: (!in_mac_app()).then(icon),
         // what its .desktop file is called, so that a dock knows its icon
-        platform: miniquad::conf::Platform { linux_wm_class: "subarashi-player", ..Default::default() },
+        platform: miniquad::conf::Platform { linux_wm_class: "utakey", ..Default::default() },
         ..Default::default()
     }
 }

@@ -3,7 +3,7 @@
 
 import random
 
-from subarashi import Player
+from utakey import Player
 
 INTERVALS = {
     1: "Minor second", 2: "Major second", 3: "Minor third", 4: "Major third", 5: "Perfect fourth", 6: "Tritone",

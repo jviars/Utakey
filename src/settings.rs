@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::extension::config_dir;
+use crate::extension::{config_dir, follow};
 use crate::input::{Role, Touch};
 use crate::labels::LabelKind;
 use crate::practice::{HandChoice, PracticeMode};
@@ -262,7 +262,11 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        store::load(&config_dir().join("settings.json"))
+        let mut settings: Settings = store::load(&config_dir().join("settings.json"));
+        if let Some(picture) = &mut settings.picture {
+            follow(picture, &config_dir());
+        }
+        settings
     }
 
     pub fn save(&self) {

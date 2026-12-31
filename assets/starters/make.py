@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Writes the pieces Home offers to begin with, as MusicXML, beside this file.
 
-The tunes are in the public domain. The arrangements were made for this app.
+The tunes are in the public domain. The arrangements were made for this app,
+which was called Subarashi Player then. That name stays in them: a piece is known
+by its bytes, so with another it would be offered again to who has it already.
 
 A bar is what the right hand plays, then the left. A note is its key, its length
 in sixteenths and, after a slash, the finger: `E4:4/3`. Keys struck together are

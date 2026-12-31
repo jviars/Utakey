@@ -25,7 +25,7 @@ impl KeyLights {
 
     /// every output device the system can see right now
     pub fn devices() -> Vec<MidiDeviceInfo> {
-        let Ok(output) = midir::MidiOutput::new("subarashi") else { return Vec::new() };
+        let Ok(output) = midir::MidiOutput::new("utakey") else { return Vec::new() };
         output
             .ports()
             .iter()
@@ -42,11 +42,11 @@ impl KeyLights {
         self.connection = None;
         self.connected_name = None;
         let Some(index) = index else { return Ok(None) };
-        let output = midir::MidiOutput::new("subarashi").map_err(|e| e.to_string())?;
+        let output = midir::MidiOutput::new("utakey").map_err(|e| e.to_string())?;
         let ports = output.ports();
         let port = ports.get(index).ok_or_else(|| "device went away".to_string())?;
         let name = output.port_name(port).unwrap_or_else(|_| "Unknown device".into());
-        let conn = output.connect(port, "subarashi-lights").map_err(|e| e.to_string())?;
+        let conn = output.connect(port, "utakey-lights").map_err(|e| e.to_string())?;
         self.connection = Some(conn);
         self.connected_name = Some(name.clone());
         Ok(Some(name))

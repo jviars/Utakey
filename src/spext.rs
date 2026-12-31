@@ -266,7 +266,7 @@ pub mod tests {
     }
 
     fn try_it(name: &str, data: &[u8], largest: u64) -> (Result<PathBuf, String>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("subarashi-spext-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("utakey-spext-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("in")).unwrap();
         (unpack_data(data, &dir.join("in"), largest), dir)
@@ -315,7 +315,7 @@ pub mod tests {
     #[test]
     fn rubbish_is_refused_and_never_panics() {
         let good = zip(&[("extension.toml", b"hello hello hello", 0o100644), ("b", b"bbbb", 0o100644)]);
-        let dir = std::env::temp_dir().join(format!("subarashi-spext-rubbish-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("utakey-spext-rubbish-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(unpack_data(b"not a zip", &dir, LARGEST).is_err());
@@ -332,7 +332,7 @@ pub mod tests {
 
     #[test]
     fn what_is_packed_unpacks() {
-        let dir = std::env::temp_dir().join(format!("subarashi-pack-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("utakey-pack-{}", std::process::id()));
         let (from, to) = (dir.join("from"), dir.join("to"));
         std::fs::create_dir_all(from.join("sounds")).unwrap();
         std::fs::create_dir_all(from.join("__pycache__")).unwrap();

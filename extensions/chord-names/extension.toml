@@ -6,7 +6,7 @@ kind = "integration"
 description = "Names each chord, in the music and under your hands."
 icon = "icon.png"
 pictures = ["picture.jpg"]
-author = "Subarashi Player"
+author = "Utakey"
 
 [integration]
 engine = "process"

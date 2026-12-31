@@ -4,7 +4,7 @@
 #
 #   sh packaging/make_windows_zip.sh
 #
-# Leaves Subarashi-Player-<version>-Windows.zip in packaging/dist/. It holds one
+# Leaves Utakey-<version>-Windows.zip in packaging/dist/. It holds one
 # folder that runs from wherever it is put.
 
 set -e
@@ -28,14 +28,14 @@ MINGW* | MSYS*)
 	;;
 esac
 
-folder="packaging/dist/Subarashi Player"
+folder="packaging/dist/Utakey"
 rm -rf "$folder"
 mkdir -p "$folder"
-cp $made/subarashi-player.exe "$folder/Subarashi Player.exe"
+cp $made/utakey.exe "$folder/Utakey.exe"
 sh packaging/copy_extras.sh "$folder/extensions" "$folder/licences"
 sh packaging/build_programs.sh "$folder/extensions" $target
 
-zip="Subarashi-Player-$(sh packaging/version.sh)-Windows.zip"
+zip="Utakey-$(sh packaging/version.sh)-Windows.zip"
 rm -f "packaging/dist/$zip"
-(cd packaging/dist && pack "$zip" "Subarashi Player")
+(cd packaging/dist && pack "$zip" "Utakey")
 echo "built packaging/dist/$zip"

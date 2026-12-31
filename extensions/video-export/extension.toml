@@ -6,7 +6,7 @@ kind = "integration"
 description = "Makes a video of a piece, picture and sound, just as you see it."
 icon = "icon.png"
 pictures = ["picture.png"]
-author = "Subarashi Player"
+author = "Utakey"
 
 [integration]
 engine = "process"

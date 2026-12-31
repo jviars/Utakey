@@ -3,7 +3,7 @@
 else could stand in the place of a chord."""
 
 import harmony
-from subarashi import Player, Refused
+from utakey import Player, Refused
 
 player = Player()
 WAYS = ["To come next", "In its place"]

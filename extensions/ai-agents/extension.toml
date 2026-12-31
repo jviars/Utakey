@@ -6,7 +6,7 @@ kind = "integration"
 description = "Lets Claude Code and other agents do everything here that you can: play, teach, write music, change any setting."
 icon = "icon.png"
 pictures = ["picture.jpg"]
-author = "Subarashi Player"
+author = "Utakey"
 
 [integration]
 engine = "process"

@@ -1,6 +1,6 @@
 # Bundled assets and their licenses
 
-Subarashi Player ships the following assets. Thank you to their authors.
+Utakey ships the following assets. Thank you to their authors.
 
 ## Music — Canon in D
 
@@ -17,7 +17,7 @@ each become their own staff in the sheet music view.
 
 ## Music — the pieces to start with
 
-`starters/*.musicxml` — made for Subarashi Player; `starters/make.py` writes
+`starters/*.musicxml` — made for Utakey; `starters/make.py` writes
 them. The tunes are in the public domain (Beethoven, Petzold and a French folk
 song), and the arrangements were made for this app, so nobody else's edition
 went into them.
@@ -31,7 +31,7 @@ original by David Bolton.
 - **License:** GNU General Public License v2 — see `licenses/GPL-2.0.txt`
 
 Because the soundfont is GPL-licensed and is bundled into the application
-binary, binary distributions of Subarashi Player that include it are covered
+binary, binary distributions of Utakey that include it are covered
 by the GPL v2 as a whole.
 
 ## Music type — Bravura
@@ -52,7 +52,7 @@ Font files are the Google Fonts latin subsets. The OFL text is in
 
 ## Wallpapers
 
-`wallpapers/*.jpg` — made for Subarashi Player. `tools/make_wallpapers.py`
+`wallpapers/*.jpg` — made for Utakey. `tools/make_wallpapers.py`
 computes every one of them; no photograph or other artwork went into them.
 
 ## The program of MP3 to MIDI

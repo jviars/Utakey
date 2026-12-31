@@ -285,7 +285,7 @@ impl Landing {
         let words = smooth(0.55, 1.0, open);
         // everything in it begins at one edge, that of the coloured buttons
         self.mark(EDGE + 9.0 + 3.0 * shut, name - MARK_H / 2.0);
-        ui.text("Subarashi Player", WORDS, name + 5.5, 15.0, Weight::Semi, words);
+        ui.text("Utakey", WORDS, name + 5.5, 15.0, Weight::Semi, words);
         let mut y = name + 25.0;
         // right behind the word, and in the middle once the word is gone
         let word = ui.fonts.width("New", 14.0, Weight::Semi);

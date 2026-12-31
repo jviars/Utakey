@@ -2,7 +2,7 @@
 """Starter Name. The player starts this program when you turn the extension
 on, and starts it again whenever you save a file in this folder."""
 
-from subarashi import Player
+from utakey import Player
 
 player = Player()
 played = player.load("played", 0)

@@ -2,7 +2,7 @@
 """Chord names: written over the falling notes as the music reaches them."""
 
 import theory
-from subarashi import Player, Refused
+from utakey import Player, Refused
 
 player = Player()
 

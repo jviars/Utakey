@@ -107,7 +107,7 @@ def make(order, answers):
     ffmpeg = find_ffmpeg()
     out = free_name(order["title"])
 
-    with tempfile.TemporaryDirectory(prefix="subarashi-video-") as folder, socket.socket() as listener:
+    with tempfile.TemporaryDirectory(prefix="utakey-video-") as folder, socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         listener.settimeout(0.2)
@@ -193,7 +193,7 @@ def make(order, answers):
 
 def show(file):
     """point it out in the Finder, or whatever this computer has"""
-    if os.environ.get("SUBARASHI_QUIET"):
+    if os.environ.get("UTAKEY_QUIET"):
         return
     if sys.platform == "darwin":
         subprocess.run(["open", "-R", str(file)], check=False)

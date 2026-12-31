@@ -1,8 +1,8 @@
-"""Talks to Subarashi Player, so that your program doesn't have to deal with
+"""Talks to Utakey, so that your program doesn't have to deal with
 lines of JSON. Copy this file into the folder of your extension; it needs
 nothing but Python 3.8 or later.
 
-    from subarashi import Player
+    from utakey import Player
 
     player = Player()
     player.say("Hello")

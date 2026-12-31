@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AI agents: lets an agent such as Claude Code use Subarashi Player.
+"""AI agents: lets an agent such as Claude Code use Utakey.
 
 One file, two programs:
 
@@ -31,7 +31,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 # the player gives every extension a folder to write in; its own may be inside
 # the app, where nothing may be changed
-KEEP = Path(os.environ.get("SUBARASHI_DATA") or HERE)
+KEEP = Path(os.environ.get("UTAKEY_DATA") or HERE)
 DOOR = Path(sys.argv[2]) if len(sys.argv) > 2 else KEEP / "door.json"
 VERSION = "1.3.0"
 PATIENCE = 15
@@ -119,7 +119,7 @@ class Bridge:
                 elif event.get("event") == "action" and event["action"] == "claude":
                     self.copy(claude_command(), "Copied. Paste it in a terminal and press Return")
                 elif event.get("event") == "action" and event["action"] == "others":
-                    self.copy(json.dumps({"mcpServers": {"subarashi-player": server()}}, indent=2), "Copied. Paste it in your agent's settings")
+                    self.copy(json.dumps({"mcpServers": {"utakey": server()}}, indent=2), "Copied. Paste it in your agent's settings")
                 elif event.get("event") == "shutdown":
                     break
         finally:
@@ -131,7 +131,7 @@ def server():
 
 
 def claude_command():
-    words = ["claude", "mcp", "add", "--scope", "user", "subarashi-player", "--", server()["command"], *server()["args"]]
+    words = ["claude", "mcp", "add", "--scope", "user", "utakey", "--", server()["command"], *server()["args"]]
     return subprocess.list2cmdline(words) if os.name == "nt" else " ".join(map(shlex.quote, words))
 
 
@@ -152,7 +152,7 @@ class Trouble(Exception):
     """something to tell the agent, in words it can act on"""
 
 
-CLOSED = "Subarashi Player isn't open, or its AI agents extension is off. Ask the person to open the app and turn it on under Extensions, which is on Home."
+CLOSED = "Utakey isn't open, or its AI agents extension is off. Ask the person to open the app and turn it on under Extensions, which is on Home."
 
 
 def player(do, **details):
@@ -432,7 +432,7 @@ def add_piece(path, title=None, composer=None):
 
 def write_piece(title, notes, composer="", beats_per_minute=90, time_signature="4/4", sharps_or_flats=0):
     data = midi_file(notes, beats_per_minute, time_signature, sharps_or_flats)
-    with tempfile.TemporaryDirectory(prefix="subarashi-piece-") as folder:
+    with tempfile.TemporaryDirectory(prefix="utakey-piece-") as folder:
         file = Path(folder) / "piece.mid"
         file.write_bytes(data)
         return player("add_piece", path=str(file), title=title, composer=composer or "Written by an AI agent")
@@ -1217,7 +1217,7 @@ TOOLS = {
 }
 
 ADVICE = (
-    "Subarashi Player is a piano practice app on this computer: notes fall onto a keyboard, with sheet music above. "
+    "Utakey is a piano practice app on this computer: notes fall onto a keyboard, with sheet music above. "
     "Start with get_state or list_pieces. To set up practice of a hard spot: open_piece, loop_bars, then set_practice with a lower speed. "
     "practice_history, recordings and the bars_that_go_wrong in list_pieces show what went badly; write_piece makes an exercise for it, and write_on_music leaves a remark where it belongs. "
     "The Studio is where the person writes and records songs of their own: read_song shows the open one and what is chosen in it, edit_song changes it, play_pattern has the piano play its chords, and play and pause work there too. "
@@ -1270,7 +1270,7 @@ META = "io.modelcontextprotocol/"
 MODERN = ["2026-07-28"]
 # from before every request said which version it was in
 EARLIER = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-ME = {"name": "subarashi-player", "title": "Subarashi Player", "version": VERSION}
+ME = {"name": "utakey", "title": "Utakey", "version": VERSION}
 
 
 class Refused(Exception):

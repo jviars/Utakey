@@ -546,6 +546,8 @@ impl Host {
         let mut tried = Err(std::io::ErrorKind::NotFound.into());
         for mut way in ways_to_run(&program.entry) {
             way.current_dir(&extension.folder)
+                .env("UTAKEY_DATA", &data)
+                // what it was called while the app was Subarashi Player
                 .env("SUBARASHI_DATA", &data)
                 // python would hold on to what it prints, leave files behind,
                 // and on Windows read and write in an alphabet of its own
@@ -776,7 +778,7 @@ mod tests {
 
     /// a program made from a shell script, with these capabilities
     fn program(name: &str, script: &str, capabilities: &[Capability]) -> Extension {
-        let folder = std::env::temp_dir().join(format!("subarashi-host-{name}-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("utakey-host-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let entry = folder.join("run.sh");
         std::fs::write(&entry, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -839,7 +841,7 @@ mod tests {
     #[test]
     fn a_program_knows_its_settings_and_its_folder() {
         let mut host = Host::new(&EventBus::new());
-        let script = r#"read -r hello; case "$hello" in *'"goal":20'*) [ -d "$SUBARASHI_DATA" ] && echo '{"do":"say","text":"yes"}';; esac; cat >/dev/null"#;
+        let script = r#"read -r hello; case "$hello" in *'"goal":20'*) [ -d "$UTAKEY_DATA" ] && echo '{"do":"say","text":"yes"}';; esac; cat >/dev/null"#;
         let settings = Map::from_iter([("goal".to_string(), json!(20))]);
         host.start(&program("settled", script, &[]), settings).unwrap();
         let (heard, _) = listen_until(&mut host, |r, _| !r.is_empty());

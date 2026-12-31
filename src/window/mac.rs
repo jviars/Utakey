@@ -49,7 +49,7 @@ define_class!(
     /// what the system calls when something of ours is picked, or due
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "SubarashiHand"]
+    #[name = "UtakeyHand"]
     struct Hand;
 
     impl Hand {
@@ -373,11 +373,11 @@ fn fill(menu: &NSMenu, lines: &[Entry], does: &mut Vec<Command>, afresh: bool, m
 /// what the system does by itself
 fn own(what: System) -> (&'static str, Sel, Option<Key>) {
     match what {
-        System::About => ("About Subarashi Player", sel!(orderFrontStandardAboutPanel:), None),
-        System::Hide => ("Hide Subarashi Player", sel!(hide:), Some(Key::of('h'))),
+        System::About => ("About Utakey", sel!(orderFrontStandardAboutPanel:), None),
+        System::Hide => ("Hide Utakey", sel!(hide:), Some(Key::of('h'))),
         System::HideOthers => ("Hide Others", sel!(hideOtherApplications:), Some(Key { option: true, ..Key::of('h') })),
         System::ShowAll => ("Show All", sel!(unhideAllApplications:), None),
-        System::Quit => ("Quit Subarashi Player", sel!(terminate:), Some(Key::of('q'))),
+        System::Quit => ("Quit Utakey", sel!(terminate:), Some(Key::of('q'))),
         System::Close => ("Close Window", sel!(performClose:), Some(Key::of('w'))),
         System::Minimize => ("Minimize", sel!(performMiniaturize:), Some(Key::of('m'))),
         System::Zoom => ("Zoom", sel!(performZoom:), None),

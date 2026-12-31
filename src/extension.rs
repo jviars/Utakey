@@ -16,6 +16,7 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -379,11 +380,42 @@ impl Extension {
     }
 }
 
+/// the app's folder among those of other apps, and what it was called while the
+/// app was Subarashi Player
+const FOLDER: &str = "Utakey";
+const OLD_FOLDER: &str = "SubarashiPlayer";
+
+/// The app's folder in `base`. One with the old name is moved there first, with
+/// all that is in it, unless there is something in the new one already.
+fn folder_in(base: &Path) -> PathBuf {
+    let (dir, old) = (base.join(FOLDER), base.join(OLD_FOLDER));
+    if old.is_dir() {
+        // it only goes if it is empty
+        let _ = std::fs::remove_dir(&dir);
+        if !dir.exists() {
+            if let Err(e) = std::fs::rename(&old, &dir) {
+                eprintln!("could not move {}, so it is used where it is: {e}", old.display());
+                return old;
+            }
+        }
+    }
+    dir
+}
+
+/// Point a saved path at the copy the app keeps in `dir`. The whole path is
+/// saved, and it changes when the app's folder does.
+pub fn follow(path: &mut PathBuf, dir: &Path) {
+    if let Some(here) = path.file_name().map(|name| dir.join(name)).filter(|here| here.is_file()) {
+        *path = here;
+    }
+}
+
 /// The user's config directory for the app, created if missing.
 pub fn config_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
     // no test ever touches what is really yours
     let base = if cfg!(test) {
-        std::env::temp_dir().join(format!("subarashi-tests-{}", std::process::id()))
+        std::env::temp_dir().join(format!("utakey-tests-{}", std::process::id()))
     } else if cfg!(target_os = "macos") {
         std::env::var("HOME").map(|h| Path::new(&h).join("Library/Application Support")).unwrap_or_else(|_| PathBuf::from("."))
     } else if cfg!(target_os = "windows") {
@@ -393,7 +425,8 @@ pub fn config_dir() -> PathBuf {
             std::env::var("HOME").map(|h| Path::new(&h).join(".config")).unwrap_or_else(|_| PathBuf::from("."))
         })
     };
-    let dir = base.join("SubarashiPlayer");
+    // decided once, so that it can't change while the app is open
+    let dir = DIR.get_or_init(|| folder_in(&base)).clone();
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -443,7 +476,7 @@ pub fn kept(id: &str, key: &str) -> Value {
 const STARTER: [(&str, &str); 4] = [
     ("extension.toml", include_str!("../examples/starter/extension.toml")),
     ("main.py", include_str!("../examples/starter/main.py")),
-    ("subarashi.py", include_str!("../examples/starter/subarashi.py")),
+    ("utakey.py", include_str!("../examples/starter/utakey.py")),
     ("GUIDE.md", include_str!("../examples/README.md")),
 ];
 
@@ -475,7 +508,7 @@ pub fn make(folder: &Path) -> Result<(), String> {
 /// the folders the app itself brings: beside the program, or among the
 /// resources of a Mac app
 fn shipped() -> Vec<PathBuf> {
-    if let Some(told) = std::env::var_os("SUBARASHI_SHIPPED") {
+    if let Some(told) = std::env::var_os("UTAKEY_SHIPPED") {
         return vec![PathBuf::from(told)];
     }
     let Some(home) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf())) else { return Vec::new() };
@@ -854,7 +887,7 @@ mod tests {
 
     impl Folder {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("subarashi-{name}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("utakey-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Folder(dir)
@@ -871,6 +904,35 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn what_was_kept_under_the_old_name_comes_along() {
+        let base = Folder::new("old-name");
+        let (new, old) = (base.0.join(FOLDER), base.0.join(OLD_FOLDER));
+        // nothing there yet
+        assert_eq!(folder_in(&base.0), new);
+
+        base.write("SubarashiPlayer/pieces/a.mid", "a");
+        base.write("SubarashiPlayer/settings.json", "{}");
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(folder_in(&base.0), new);
+        assert!(new.join("settings.json").is_file() && !old.exists());
+
+        // a saved path names the old folder still
+        let mut path = old.join("pieces/a.mid");
+        follow(&mut path, &new.join("pieces"));
+        assert_eq!(path, new.join("pieces/a.mid"));
+        // one that isn't there stays as it was
+        let mut lost = old.join("pieces/b.mid");
+        follow(&mut lost, &new.join("pieces"));
+        assert_eq!(lost, old.join("pieces/b.mid"));
+
+        // what the old app writes later never replaces anything
+        base.write("SubarashiPlayer/settings.json", "old");
+        assert_eq!(folder_in(&base.0), new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
+        assert!(old.join("settings.json").is_file());
     }
 
     fn load(folder: &Folder) -> (Extension, Registry) {
