@@ -39,8 +39,7 @@ For more than a small fix, open an issue first, so that nobody works in vain.
 5. If it needs a new library, choose one whose licence goes with the AGPL v3, and run
    `python3 tools/make_notices.py`.
 
-Don't name other products in the code, the app or its pictures unless a licence or
-a file format asks for it. Music, sounds and pictures have to be free to pass on:
-say where they come from.
+Please leave the names of other piano apps out of the code, the app and its pictures.
+Music, sounds and pictures have to be free to pass on: say where they come from.
 
-Utakey is under the [AGPL v3](LICENSE), and what you send in comes under it too.
+Utakey is under the [AGPL v3](LICENSE).
