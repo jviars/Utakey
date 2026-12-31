@@ -1,0 +1,47 @@
+[extension]
+id = "video-export"
+name = "Video export"
+version = "1.1.0"
+kind = "integration"
+description = "Makes a video of a piece, picture and sound, just as you see it."
+icon = "icon.png"
+colour = "#e5484d"
+pictures = ["picture.png"]
+author = "Utakey"
+
+[integration]
+engine = "process"
+entry = "export.py"
+capabilities = ["video.frames"]
+
+[[actions]]
+id = "export"
+label = "Export as a video"
+about = "piece"
+hint = "It looks the way the player looks now, and goes in your Movies folder (Videos on Windows and Linux)."
+button = "Export"
+
+[[actions.choices]]
+id = "size"
+label = "Size"
+options = ["1080p", "1440p", "4K", "Tall"]
+
+[[actions.choices]]
+id = "frames"
+label = "Frames a second"
+options = ["60", "30"]
+
+[[actions.choices]]
+id = "part"
+label = "How much of it"
+options = ["The whole piece", "Only the loop"]
+
+[[actions.choices]]
+id = "title"
+label = "Title and composer"
+options = ["Shown", "Left out"]
+
+[[actions.choices]]
+id = "sheet"
+label = "Sheet music"
+options = ["Like the player", "Shown", "Left out"]

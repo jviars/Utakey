@@ -1,0 +1,27 @@
+[extension]
+id = "ai-agents"
+name = "AI agents"
+version = "1.3.0"
+kind = "integration"
+description = "Lets Claude Code and other agents do everything here that you can: play, teach, write music, change any setting."
+icon = "icon.png"
+colour = "#7c5cff"
+pictures = ["picture.jpg"]
+author = "Utakey"
+
+[integration]
+engine = "process"
+entry = "agents.py"
+capabilities = ["events.subscribe", "player.control", "library.read", "score.read", "library.add", "look.change", "music.mark", "sound.play", "app.control"]
+
+[[actions]]
+id = "claude"
+label = "Connect Claude Code"
+hint = "This copies a command. Paste it in a terminal once, and Claude Code can use everything here for you whenever this app is open."
+button = "Copy command"
+
+[[actions]]
+id = "others"
+label = "Connect another agent"
+hint = "This copies the settings most agents take: the part that goes in the file where they list their MCP servers."
+button = "Copy settings"

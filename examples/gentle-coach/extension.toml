@@ -1,0 +1,12 @@
+[extension]
+id = "gentle-coach"
+name = "Gentle coach"
+version = "1.0.0"
+kind = "integration"
+description = "After a graded pass it slows a hard piece down, and speeds an easy one up."
+author = "Utakey"
+
+[integration]
+engine = "process"
+entry = "coach.py"
+capabilities = ["events.subscribe", "player.control"]

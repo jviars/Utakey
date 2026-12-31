@@ -1,0 +1,46 @@
+[extension]
+id = "ear-training"
+name = "Ear training"
+version = "1.0.0"
+kind = "integration"
+description = "Intervals, chords and melodies to recognise. What you miss comes back."
+icon = "icon.png"
+colour = "#ec4686"
+pictures = ["picture.png"]
+author = "Utakey"
+
+[integration]
+engine = "process"
+entry = "ears.py"
+capabilities = ["events.subscribe", "events.keys", "panel.show", "sound.play", "player.control"]
+
+[[settings]]
+id = "questions"
+label = "How many at a time"
+kind = "slider"
+min = 5
+max = 30
+step = 5
+default = 10
+
+[[settings]]
+id = "home"
+label = "Keep a card on Home"
+kind = "switch"
+default = true
+
+[[actions]]
+id = "train"
+label = "Train your ear"
+button = "Start"
+shortcut = "E"
+
+[[actions.choices]]
+id = "what"
+label = "Listen for"
+options = ["Intervals", "Chords", "Melodies"]
+
+[[actions.choices]]
+id = "level"
+label = "How hard"
+options = ["Easy", "Medium", "Hard"]

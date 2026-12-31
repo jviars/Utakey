@@ -1,0 +1,82 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:1.00000,1.00000,1.00000,1.00000",
+          "srgb:0.95294,0.95294,0.95294,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.11765,0.11765,0.11765,1.00000",
+          "srgb:0.05490,0.05490,0.05490,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "tinted",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.11765,0.11765,0.11765,1.00000",
+          "srgb:0.05490,0.05490,0.05490,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "lime.png",
+          "name": "lime",
+          "fill": {
+            "solid": "srgb:0.80392,1.00000,0.04314,1.00000"
+          }
+        },
+        {
+          "glass": false,
+          "image-name": "keys.png",
+          "name": "keys",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.05882,0.05882,0.06275,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:1.00000,0.93333,0.84314,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,0.93333,0.84314,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "specular": false,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

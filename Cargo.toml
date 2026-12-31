@@ -1,0 +1,35 @@
+[package]
+name = "utakey"
+version = "0.2.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "A piano app: practise with falling notes and sheet music, play, and write your own songs"
+repository = "https://github.com/jviars/Utakey"
+publish = false
+
+[dependencies]
+macroquad = "0.4"
+cpal = "0.15"
+rustysynth = "1.3"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+image = { version = "0.24", default-features = false, features = ["png", "jpeg"] }
+midir = "0.11.2"
+libc = "0.2"
+flate2 = "1"
+quick-xml = "0.41"
+ttf-parser = "0.25"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSGeometry", "NSObject", "NSRunLoop", "NSString", "NSUserDefaults"] }
+
+[profile.dev]
+opt-level = 2
+
+[build-dependencies]
+embed-resource = "3.0.12"

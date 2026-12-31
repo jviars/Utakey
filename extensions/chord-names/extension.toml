@@ -1,0 +1,41 @@
+[extension]
+id = "chord-names"
+name = "Chord names"
+version = "1.0.0"
+kind = "integration"
+description = "Names each chord, in the music and under your hands."
+icon = "icon.png"
+colour = "#2f7bff"
+pictures = ["picture.jpg"]
+author = "Utakey"
+
+[integration]
+engine = "process"
+entry = "chords.py"
+capabilities = ["events.subscribe", "events.keys", "score.read", "music.mark", "panel.show", "sound.play"]
+
+[[settings]]
+id = "show"
+label = "Name the chords of"
+options = ["The music", "What I play", "Both"]
+
+[[settings]]
+id = "full"
+label = "Whole names beneath"
+kind = "switch"
+default = true
+hint = "“A minor seventh” under Am7."
+
+[[settings]]
+id = "numerals"
+label = "Their place in the key"
+kind = "switch"
+default = false
+hint = "I, IV and V, the same in every key."
+
+[[actions]]
+id = "list"
+label = "Chords in this piece"
+about = "player"
+button = "Show them"
+shortcut = "K"

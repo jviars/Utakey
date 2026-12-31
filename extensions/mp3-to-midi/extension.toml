@@ -1,0 +1,35 @@
+[extension]
+id = "mp3-to-midi"
+name = "MP3 to MIDI"
+version = "1.0.0"
+kind = "integration"
+description = "Listens to a recording of a piano and writes down the notes, so that you can practise it like any other piece. It all happens on this computer. Transkun is by Yujia Yan, ByteDance's model by Qiuqiang Kong."
+icon = "icon.png"
+colour = "#0fa3b8"
+pictures = ["picture.png"]
+author = "Utakey"
+
+# programs/mp3-to-midi is where this program is made
+[integration]
+engine = "process"
+entry = "mp3-to-midi"
+capabilities = ["library.add", "panel.show", "player.control", "network"]
+
+[[actions]]
+id = "convert"
+label = "Turn a recording into a piece"
+hint = "Best with a piano on its own. Other instruments and singing end up as piano notes too."
+button = "Convert"
+takes = ["mp3", "wav", "flac", "m4a", "aac", "ogg"]
+
+[[actions.choices]]
+id = "model"
+label = "Which model listens"
+options = ["Transkun", "ByteDance"]
+hint = "Transkun gets the most notes right and is a 58 MB download. ByteDance is a second opinion, 154 MB. You download a model once, and it stays on this computer."
+
+[[actions]]
+id = "forget"
+label = "Remove the downloaded models"
+hint = "They take up to 212 MB. The next recording downloads the one it needs again."
+button = "Remove"
