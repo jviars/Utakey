@@ -63,10 +63,14 @@ drag() {
 }
 
 window=
-for _ in $(seq 60); do
+for _ in $(seq 300); do
 	window="$(xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -o '0x[0-9a-f]*' | tail -n 1)"
+	# from here on, whatever the desktop tells it about its size
+	if [ -n "$window" ] && [ ! -e "$home/told.txt" ]; then
+		stdbuf -oL xev -id "$window" -event structure > "$home/told.txt" 2>&1 &
+	fi
 	[ -n "$window" ] && [ "$(is _MOTIF_WM_HINTS '0x2, 0x0, 0x0')" = yes ] && break
-	sleep 0.5
+	sleep 0.1
 done
 sleep 3
 if [ -z "$window" ]; then
@@ -89,6 +93,14 @@ for after in 0.5 1 2 4; do
 	cp "$home/seen.png" "${picture%.png}-after-$after.png"
 done
 near "as tall on the screen as it says" "0,$(seen)" "0,$HEIGHT"
+grep -A 3 "^[A-Z]" "$home/told.txt" | grep -v "^--"
+xprop -id "$window" WM_NORMAL_HINTS _MOTIF_WM_HINTS _NET_WM_STATE
+for tall in 700 701 700 720 700; do
+	xdotool windowsize "$window" 1100 "$tall"
+	sleep 1
+	measure
+	echo "asked for $tall: it says $HEIGHT and is $(seen) tall on the screen"
+done
 import -window root "$picture"
 
 read -r x y wide tall <<< "$X $Y $WIDTH $HEIGHT"
