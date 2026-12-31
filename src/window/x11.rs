@@ -44,6 +44,7 @@ library! {
     XSendEvent(Line, Id, c_int, c_long, *mut c_void) -> c_int;
     XQueryPointer(Line, Id, *mut Id, *mut Id, *mut c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_uint) -> c_int;
     XUngrabPointer(Line, c_ulong) -> c_int;
+    XResizeWindow(Line, Id, c_uint, c_uint) -> c_int;
     XFree(*mut c_void) -> c_int;
     XFlush(Line) -> c_int;
 }
@@ -217,6 +218,12 @@ impl Desktop {
         self.write(NORMAL_HINTS, SIZE_HINTS, &hints);
     }
 
+    /// in pixels
+    pub fn resize(&self, wide: u32, tall: u32) {
+        // SAFETY: it is told about our own window
+        unsafe { (self.x11.XResizeWindow)(self.line, self.window, wide, tall) };
+    }
+
     pub fn state(&self) -> State {
         let states = self.read(self.window, self.word(c"_NET_WM_STATE"), ATOM);
         let is = |what| states.contains(&self.word(what));
@@ -251,13 +258,14 @@ impl Desktop {
     }
 
     /// From here on the desktop follows the mouse, until its button comes up:
-    /// it moves the window, or one of its edges.
-    pub fn pull(&self, edge: Option<super::edges::Edge>) {
+    /// it moves the window, or one of its edges. `gone` is how far the mouse has
+    /// come since it was pressed, in pixels, which is made up for.
+    pub fn pull(&self, edge: Option<super::edges::Edge>, gone: (i32, i32)) {
         const MOVE: c_long = 8;
         // let go of already, it would stick to the mouse
         let Some(mouse) = self.mouse().filter(|mouse| mouse.down) else { return };
         self.hand_over(&mouse, 1);
-        self.ask(c"_NET_WM_MOVERESIZE", [mouse.root.0 as c_long, mouse.root.1 as c_long, edge.map_or(MOVE, |edge| edge as c_long), 1, 1]);
+        self.ask(c"_NET_WM_MOVERESIZE", [(mouse.root.0 - gone.0) as c_long, (mouse.root.1 - gone.1) as c_long, edge.map_or(MOVE, |edge| edge as c_long), 1, 1]);
     }
 
     /// what a right click on a title bar shows, where the desktop has that

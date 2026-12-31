@@ -14,6 +14,10 @@ export HOME="$home" XDG_CONFIG_HOME="$home" XDG_RUNTIME_DIR="$home" XDG_SESSION_
 chmod 700 "$home"
 wrong=0
 
+# small enough to have some room around it
+mkdir "$home/Utakey"
+echo '{ "window": [1100, 700] }' > "$home/Utakey/settings.json"
+
 "$@" > "$home/desktop.txt" 2>&1 &
 desktop=$!
 sleep 4
@@ -24,6 +28,14 @@ trap 'kill $app $desktop 2> /dev/null; sleep 1; rm -rf "$home"' EXIT
 same() {
 	echo "$1: $2"
 	[ "$2" = "$3" ] || { echo "::error::$1 should be $3 and is $2"; wrong=1; }
+}
+# as good as the same, since a desktop may round, or wait for the mouse to move
+near() {
+	echo "$1: $2"
+	local a b c d
+	IFS=, read -r a b <<< "$2"
+	IFS=, read -r c d <<< "$3"
+	[ $((a - c)) -ge -5 ] && [ $((a - c)) -le 5 ] && [ $((b - d)) -ge -5 ] && [ $((b - d)) -le 5 ] || { echo "::error::$1 should be about $3 and is $2"; wrong=1; }
 }
 is() { xprop -id "$window" "$1" 2> /dev/null | grep -q "$2" && echo yes || echo no; }
 measure() { eval "$(xdotool getwindowgeometry --shell "$window" | grep -E '^(X|Y|WIDTH|HEIGHT)=')"; }
@@ -57,24 +69,33 @@ if [ -z "$window" ]; then
 fi
 measure
 echo "a window of $WIDTH by $HEIGHT at $X, $Y"
-frame="$(xprop -id "$window" _NET_FRAME_EXTENTS | grep -o '[0-9, ]*$' | tr -d ' ')"
-same "the frame around it" "${frame:-0,0,0,0}" "0,0,0,0"
+same "as large as it was the last time" "$WIDTH,$HEIGHT" "1100,700"
+# a desktop puts its bar and the window into one of its own
+around="$(xwininfo -id "$window" -tree | sed -n 's/.*Parent window id: \(0x[0-9a-f]*\).*/\1/p')"
+above="$(xwininfo -id "$around" | sed -n 's/.*Absolute upper-left Y: *//p')"
+xwininfo -root | grep -q "$around" && above="$Y"
+same "height of a title bar" $((Y - above)) 0
 xdotool mousemove 1590 990
 sleep 0.5
 import -window root "$picture"
 
 read -r x y wide tall <<< "$X $Y $WIDTH $HEIGHT"
-drag 800 20 40 30
+# into the open first, since the edges of the screen hold on to a window
+drag 650 20 $((200 - x)) $((150 - y))
 measure
-same "moved by its top row" "$((X - x)),$((Y - y))" "40,30"
-drag 800 20 -40 -30
+near "moved into the open" "$X,$Y" "200,150"
+read -r x y <<< "$X $Y"
+drag 650 20 60 40
 measure
-same "and back" "$((X - x)),$((Y - y))" "0,0"
+near "moved by its top row" "$((X - x)),$((Y - y))" "60,40"
+drag 650 20 -60 -40
+measure
+near "and back" "$((X - x)),$((Y - y))" "0,0"
 
-twice 800 20
+twice 650 20
 same "large after a double click" "$(is _NET_WM_STATE MAXIMIZED_VERT)" yes
 measure
-twice 800 20
+twice 650 20
 same "as it was after another" "$(is _NET_WM_STATE MAXIMIZED_VERT)" no
 measure
 click $((WIDTH - 73)) 32
@@ -86,7 +107,7 @@ same "as it was after its button" "$(is _NET_WM_STATE MAXIMIZED_VERT)" no
 measure
 same "as large as before" "$WIDTH,$HEIGHT" "$wide,$tall"
 
-drag $((WIDTH - 2)) 500 -100 0
+drag $((WIDTH - 2)) 400 -100 0
 measure
 same "narrower, pulled at its right edge" "$WIDTH,$HEIGHT" "$((wide - 100)),$tall"
 drag 700 $((HEIGHT - 2)) 0 -50
@@ -105,9 +126,13 @@ same "and no longer" "$(is _NET_WM_STATE FULLSCREEN)" no
 measure
 same "as narrow as before" "$WIDTH" 760
 
-# after all that a click still is a click
-click 70 185
-import -window "$window" "${picture%.png}-studio.png"
+# after all that a click still is a click: on the Piano, at the side
+import -window "$window" "$home/before.png"
+click 32 152
+sleep 1
+import -window "$window" "${picture%.png}-piano.png"
+changed="$(compare -metric AE "$home/before.png" "${picture%.png}-piano.png" null: 2>&1 | cut -d ' ' -f 1 | cut -d . -f 1)"
+same "a click opens another page" "$([ "${changed:-0}" -gt 50000 ] 2> /dev/null && echo yes || echo "no, $changed")" yes
 
 measure
 click $((WIDTH - 115)) 32
