@@ -38,7 +38,7 @@ def newer():
     files = Gdk.FileList.new_from_list([Gio.File.new_for_path(path)])
     source.set_content(Gdk.ContentProvider.new_for_value(files))
     source.connect("drag-begin", lambda *_: print("begins", flush=True))
-    source.connect("drag-end", lambda _, __, used: (print("let go, used:", used, flush=True), GLib.timeout_add(300, loop.quit)))
+    source.connect("drag-end", lambda *_: (print("let go", flush=True), GLib.timeout_add(300, loop.quit)))
     ground = Gtk.Box(hexpand=True, vexpand=True)
     ground.add_controller(source)
     window.set_child(ground)

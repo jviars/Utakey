@@ -56,9 +56,10 @@ give() {
 	xdotool windowmove "$source" 20 20
 	xdotool windowraise "$source"
 	sleep 1
-	eval "$(xdotool getwindowgeometry --shell "$source" | grep -E '^(X|Y|WIDTH|HEIGHT)=' | sed 's/^/FROM_/')"
-	local x=$((FROM_X + FROM_WIDTH / 2)) y=$((FROM_Y + FROM_HEIGHT / 2))
-	xdotool mousemove $x $y
+	# into the middle of it, wherever a desktop with a title bar says it is
+	xdotool mousemove --window "$source" 80 45
+	eval "$(xdotool getmouselocation --shell | grep -E '^(X|Y)=' | sed 's/^/FROM_/')"
+	local x=$FROM_X y=$FROM_Y
 	sleep 0.3
 	xdotool mousedown 1
 	sleep 0.2
@@ -79,7 +80,7 @@ give() {
 	# somebody who hears nothing back waits, and shows it
 	kill -0 $from 2> /dev/null && echo "it still waits for an answer" && kill $from
 	echo "$1 arrives: $there ($(grep '^let go' "$home/from.txt"))"
-	grep -q '^begins' "$home/from.txt" || echo "::error::the drag of $1 never began, from $FROM_WIDTH by $FROM_HEIGHT at $FROM_X, $FROM_Y"
+	grep -q '^begins' "$home/from.txt" || echo "::error::the drag of $1 never began, from $FROM_X, $FROM_Y"
 	[ $there = yes ] || { echo "::error::$1 was dropped and did not arrive"; cat "$home/from.txt"; wrong=1; }
 	kill -0 $app 2> /dev/null || { echo "::error::the app is gone after $1"; cat "$home/app.txt"; exit 1; }
 	import -window "$window" "$pictures/drop-gtk$version-$desk-${1##*.}.png"
