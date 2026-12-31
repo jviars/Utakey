@@ -4,6 +4,7 @@
 //! so extensions are first-class from the start.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use macroquad::prelude::Color;
 
@@ -11,6 +12,7 @@ use crate::library::id_of;
 use crate::render::gfx::rgb;
 use crate::render::palette::{on_white, Palette, LIME};
 use crate::render::theme::Theme;
+use crate::studio::patterns::Pattern;
 
 #[derive(Clone)]
 pub enum WallpaperSource {
@@ -164,6 +166,7 @@ pub struct Registry {
     pub color_pairs: Vec<ColorPairDef>,
     pub sounds: Vec<SoundDef>,
     pub pieces: Vec<PieceOffer>,
+    pub patterns: Vec<Rc<Pattern>>,
 }
 
 pub fn hex_color(s: &str) -> Option<Color> {
@@ -179,7 +182,7 @@ impl Registry {
         let sound = SoundDef { id: OWN_SOUND.into(), name: "Built-in piano".into(), source: SoundSource::Bundled, origin: "builtin".into() };
         let theme = |id: &str, name: &str, theme| ThemeDef { id: id.into(), name: name.into(), theme, origin: "builtin".into() };
         let themes = vec![theme(LIGHT, "Light", Theme::LIGHT), theme("builtin.dark", "Dark", Theme::of(rgb(0x141416), rgb(0xF4F4F5), LIME))];
-        let mut r = Registry { themes, wallpapers: Vec::new(), color_pairs: Vec::new(), sounds: vec![sound], pieces: Vec::new() };
+        let mut r = Registry { themes, wallpapers: Vec::new(), color_pairs: Vec::new(), sounds: vec![sound], pieces: Vec::new(), patterns: Pattern::built_in() };
 
         macro_rules! painting {
             ($file:literal) => {
@@ -276,6 +279,18 @@ impl Registry {
         self.sounds.push(def);
     }
 
+    pub fn pattern(&self, id: &str) -> Option<&Rc<Pattern>> {
+        self.patterns.iter().find(|p| p.id == id)
+    }
+
+    /// Yours come first, then those of the app, then what extensions bring.
+    pub fn add_pattern(&mut self, pattern: Rc<Pattern>) {
+        self.patterns.retain(|p| p.id != pattern.id);
+        let yours = |p: &Pattern| p.origin == "user";
+        let at = if yours(&pattern) { self.patterns.partition_point(|p| yours(p) && p.name.to_lowercase() <= pattern.name.to_lowercase()) } else { self.patterns.len() };
+        self.patterns.insert(at, pattern);
+    }
+
     /// drop everything the extensions brought
     pub fn only_ours(&mut self) {
         let ours = |origin: &str| origin == "builtin" || origin == "user";
@@ -284,6 +299,7 @@ impl Registry {
         self.color_pairs.retain(|c| ours(&c.origin));
         self.sounds.retain(|s| ours(&s.origin));
         self.pieces.retain(|p| ours(&p.origin));
+        self.patterns.retain(|p| ours(&p.origin));
     }
 
     pub fn add_color_pair(&mut self, def: ColorPairDef) {

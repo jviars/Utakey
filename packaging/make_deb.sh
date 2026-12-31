@@ -25,6 +25,7 @@ install -d "$lib" "$root/usr/bin" "$root/DEBIAN"
 install -s -m 755 target/release/subarashi-player "$lib/subarashi-player"
 ln -s ../lib/subarashi-player/subarashi-player "$root/usr/bin/subarashi-player"
 sh packaging/copy_extras.sh "$lib/extensions" "$share/doc/subarashi-player"
+sh packaging/build_programs.sh "$lib/extensions"
 mv "$share/doc/subarashi-player/ATTRIBUTION.md" "$share/doc/subarashi-player/copyright"
 for icon in assets/branding/linux/*.png; do
 	side="$(basename "$icon" .png)"

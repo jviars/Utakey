@@ -15,7 +15,7 @@ use crate::midi::Hand;
 use crate::render::gfx::{alpha, clip_to, disc, fill, pixels_per_point, quad};
 use crate::render::palette::SOFT;
 use crate::render::sheet_model::{Dur, EngNote, Engraving};
-use crate::render::words::{glyph, Fonts, Weight};
+use crate::render::words::{glyph, letters_last, Fonts, Weight};
 use crate::render::theme::theme;
 
 const BRACE: char = '\u{E000}';
@@ -328,6 +328,14 @@ impl SheetRenderer {
 
     /// `t` is the moment that sounds; without it, the page just lies there
     pub fn draw(&self, layout: &SheetLayout, t: Option<f32>, hands: (bool, bool), fonts: &Fonts) {
+        letters_last(|| self.draw_front(layout, fonts));
+        // the bars, sliding past the front when the page turns
+        let slid = layout.lane;
+        clip_to(Rect::new(slid.x - 2.0, slid.y - 40.0, slid.w + 4.0, slid.h + 60.0), || letters_last(|| self.draw_bars(layout, t, hands, fonts)));
+    }
+
+    /// the front of the page, which stays put
+    fn draw_front(&self, layout: &SheetLayout, fonts: &Fonts) {
         let sp = layout.sp;
         let em = sp * 4.0;
         let music = &fonts.music;
@@ -335,7 +343,6 @@ impl SheetRenderer {
         let (top, foot) = (layout.y(0, 4.0), layout.foot(staves - 1));
         let left = layout.area.x;
 
-        // the front of the page, which stays put
         for (staff, clef) in self.clefs.iter().enumerate() {
             for line in 0..5 {
                 draw_rectangle(left, layout.y(staff, line as f32) - 0.5, layout.area.w, 1.0, alpha(theme().ink, 0.55));
@@ -357,40 +364,42 @@ impl SheetRenderer {
         } else if staves > 2 {
             draw_rectangle(left - sp, top - sp * 0.3, sp * 0.45, foot - top + sp * 0.6, theme().ink);
         }
+    }
 
-        // the bars, sliding past the front when the page turns
-        let slid = layout.lane;
-        clip_to(Rect::new(slid.x - 2.0, slid.y - 40.0, slid.w + 4.0, slid.h + 60.0), || {
-            if let Some(t) = t {
-                let bar = self.eng.measure_at(t);
-                let place = self.spacing(bar, layout).x(self.eng.place_in_measure(bar, t));
-                let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w + place;
-                let wide = sp * 3.4;
-                fill(x - wide / 2.0, top - sp * 2.2, wide, foot - top + sp * 5.2, sp * 0.9, theme().marker());
+    fn draw_bars(&self, layout: &SheetLayout, t: Option<f32>, hands: (bool, bool), fonts: &Fonts) {
+        let sp = layout.sp;
+        let music = &fonts.music;
+        let staves = layout.staves.min(self.clefs.len());
+        let (top, foot) = (layout.y(0, 4.0), layout.foot(staves - 1));
+        if let Some(t) = t {
+            let bar = self.eng.measure_at(t);
+            let place = self.spacing(bar, layout).x(self.eng.place_in_measure(bar, t));
+            let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w + place;
+            let wide = sp * 3.4;
+            fill(x - wide / 2.0, top - sp * 2.2, wide, foot - top + sp * 5.2, sp * 0.9, theme().marker());
+        }
+        let last = ((self.view + layout.bars_shown as f32).ceil() as usize).min(self.eng.bars);
+        for bar in self.view as usize..last {
+            let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w;
+            let spacing = self.spacing(bar, layout);
+            if t.is_some() {
+                fonts.draw(&(bar + 1).to_string(), x + 3.0, layout.area.y + 14.0, 12.0, Weight::Regular, alpha(theme().ink, SOFT));
             }
-            let last = ((self.view + layout.bars_shown as f32).ceil() as usize).min(self.eng.bars);
-            for bar in self.view as usize..last {
-                let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w;
-                let spacing = self.spacing(bar, layout);
-                if t.is_some() {
-                    fonts.draw(&(bar + 1).to_string(), x + 3.0, layout.area.y + 14.0, 12.0, Weight::Regular, alpha(theme().ink, SOFT));
-                }
-                if bar + 1 == self.eng.bars {
-                    let end = x + layout.bar_w;
-                    draw_rectangle(end - sp * 1.3, top, 1.0, foot - top, theme().ink);
-                    draw_rectangle(end - sp * 0.6, top, sp * 0.6, foot - top, theme().ink);
-                }
-                if bar > 0 {
-                    draw_rectangle(x - 0.5, top, 1.0, foot - top, alpha(theme().ink, 0.8));
-                }
-                if self.says_metre(bar) {
-                    for staff in 0..staves {
-                        time_signature(music, self.eng.metres[bar].0, x + sp * 2.3, layout, staff);
-                    }
-                }
-                self.draw_bar(bar, x, &spacing, layout, hands, music);
+            if bar + 1 == self.eng.bars {
+                let end = x + layout.bar_w;
+                draw_rectangle(end - sp * 1.3, top, 1.0, foot - top, theme().ink);
+                draw_rectangle(end - sp * 0.6, top, sp * 0.6, foot - top, theme().ink);
             }
-        });
+            if bar > 0 {
+                draw_rectangle(x - 0.5, top, 1.0, foot - top, alpha(theme().ink, 0.8));
+            }
+            if self.says_metre(bar) {
+                for staff in 0..staves {
+                    time_signature(music, self.eng.metres[bar].0, x + sp * 2.3, layout, staff);
+                }
+            }
+            self.draw_bar(bar, x, &spacing, layout, hands, music);
+        }
     }
 
     fn draw_bar(&self, bar: usize, x: f32, spacing: &Spacing, layout: &SheetLayout, hands: (bool, bool), music: &Font) {

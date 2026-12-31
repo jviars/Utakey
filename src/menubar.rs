@@ -4,7 +4,7 @@
 
 use macroquad::prelude::KeyCode;
 
-use crate::app::{App, Reply, Screen};
+use crate::app::{App, Place, Place as Room, Reply, Screen};
 use crate::cards::{self, Card};
 use crate::keys;
 use crate::labels::LabelKind;
@@ -13,6 +13,7 @@ use crate::pane::{add_extension, loop_here, show_folder, Pane, Tab};
 use crate::practice::{HandChoice, PracticeMode};
 use crate::registry::YOUR_THEME;
 use crate::settings::NoteShape;
+use crate::studio::Picked;
 use crate::extension::config_dir;
 use crate::ui::Ui;
 
@@ -40,6 +41,7 @@ pub enum Command {
     Sidebar,
     FullScreen,
     Home,
+    Place(Place),
     Piece(String),
     Play,
     Beginning,
@@ -59,10 +61,25 @@ pub enum Command {
     Act(String, String),
     /// turn an extension on or off
     Switch(String),
+    NewSong,
     Extensions,
     AddExtension,
     MakeExtension,
     Files,
+    /// an empty song in the Studio, or what you played last
+    StudioSong,
+    KeepPlaying,
+    /// the piece you are in, to work on
+    ToStudio,
+    ExportMidi,
+    ExportSound,
+    ToPieces,
+    Redo,
+    SelectAll,
+    Duplicate,
+    /// the bars that are chosen, as a pattern
+    SavePattern,
+    Delete,
 }
 
 impl Command {
@@ -92,6 +109,7 @@ impl Command {
             Command::Sidebar => "side_bar".into(),
             Command::FullScreen => "full_screen".into(),
             Command::Home => "home".into(),
+            Command::Place(place) => word(format!("{place:?}")),
             Command::Piece(id) => format!("piece:{id}"),
             Command::Play => "play".into(),
             Command::Beginning => "beginning".into(),
@@ -109,10 +127,22 @@ impl Command {
             Command::CountIn => "count_in".into(),
             Command::Act(extension, action) => format!("action:{extension}/{action}"),
             Command::Switch(extension) => format!("switch:{extension}"),
+            Command::NewSong => "new_song".into(),
             Command::Extensions => "extensions".into(),
             Command::AddExtension => "add_extension".into(),
             Command::MakeExtension => "make_extension".into(),
             Command::Files => "show_files".into(),
+            Command::StudioSong => "studio_song".into(),
+            Command::KeepPlaying => "keep_playing".into(),
+            Command::ToStudio => "open_in_studio".into(),
+            Command::ExportMidi => "export_midi".into(),
+            Command::ExportSound => "export_sound".into(),
+            Command::ToPieces => "add_to_pieces".into(),
+            Command::Redo => "redo".into(),
+            Command::SelectAll => "select_all".into(),
+            Command::Duplicate => "duplicate".into(),
+            Command::SavePattern => "save_pattern".into(),
+            Command::Delete => "delete".into(),
         }
     }
 
@@ -121,6 +151,7 @@ impl Command {
     pub fn yours(&self) -> Option<&'static str> {
         match self {
             Command::Open | Command::AddExtension => Some("this asks the person at the computer for a file. With its path, use add_file"),
+            Command::ExportMidi | Command::ExportSound => Some("this asks the person at the computer where to save it. With a path, use export_song"),
             Command::Cut | Command::Copy | Command::Paste => Some("the clipboard belongs to the person at the computer"),
             _ => None,
         }
@@ -147,7 +178,7 @@ impl Key {
         Key { letter, shift: false, option: false, control: false }
     }
 
-    /// with Shift: these are all left to extensions
+    /// with Shift: these are left to extensions, but for Z
     const fn shift(letter: char) -> Key {
         Key { shift: true, ..Key::of(letter) }
     }
@@ -241,6 +272,7 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     let playing = app.screen == Screen::Player;
     let set = &app.settings;
     let typing = ui.typing();
+    let studio = app.work();
 
     let ours = vec![
         Entry::System(System::About),
@@ -253,24 +285,53 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
         Entry::Line,
         Entry::System(System::Quit),
     ];
-    let file = vec![
+    let mut file = vec![
+        item("New Song…", NewSong).key(Key::of('n')),
+        item("New Studio Song", StudioSong),
         item("Open…", Open).key(Key::of('o')),
         Entry::Line,
-        item("Progress", Progress),
+        item("Progress", Progress).when(studio.is_none()),
         item("Rename…", Rename),
         Entry::Line,
-        Entry::System(System::Close),
     ];
-    let undo = app.notice().is_some_and(|told| told.reply == Reply::Undo);
-    let edit = vec![
-        item(if undo { "Undo Remove" } else { "Undo" }, Undo).key(Key::of('z')).when(undo),
+    file.extend(match studio {
+        Some(_) => vec![item("Export as MIDI…", ExportMidi), item("Export as Sound…", ExportSound), item("Add to Your Pieces", ToPieces)],
+        None => vec![item("Open in Studio", ToStudio).when(!here(app).is_empty())],
+    });
+    file.extend([item("Keep What I Just Played", KeepPlaying).when(app.memory.has_music()), Entry::Line, Entry::System(System::Close)]);
+    // what was just removed comes first, then the last step in the Studio
+    let undo = app.notice().is_some_and(|told| matches!(told.reply, Reply::Undo | Reply::UndoSong));
+    let step = |name: Option<&str>| name.filter(|_| !typing).map(str::to_string);
+    let (back, forth) = (step(studio.and_then(|w| w.undoes())), step(studio.and_then(|w| w.redoes())));
+    let named = |word: &str, step: &Option<String>| step.as_ref().map_or(word.into(), |step| format!("{word} {}", title_case(step)));
+    let picked = studio.is_some_and(|w| w.picked != Picked::Nothing) && !typing;
+    let mut edit = vec![
+        item(if undo { "Undo Remove".into() } else { named("Undo", &back) }, Undo).key(Key::of('z')).when(undo || back.is_some()),
+        item(named("Redo", &forth), Redo).when(forth.is_some()),
         Entry::Line,
-        item("Cut", Cut).key(Key::of('x')).when(typing),
-        item("Copy", Copy).key(Key::of('c')).when(typing),
-        item("Paste", Paste).key(Key::of('v')).when(typing),
+        item("Cut", Cut).key(Key::of('x')).when(typing || picked),
+        item("Copy", Copy).key(Key::of('c')).when(typing || picked),
+        item("Paste", Paste).key(Key::of('v')).when(typing || studio.is_some() && app.studio.clip.is_some()),
+        item("Delete", Delete).when(picked),
+        Entry::Line,
+        item("Select All Notes", SelectAll).when(studio.is_some() && !typing),
+        item("Duplicate", Duplicate).when(picked),
+        item("Save Bars as a Pattern", SavePattern).when(picked),
         Entry::Line,
         item("Find a Piece", Find).key(Key::of('f')),
     ];
+    // elsewhere these keys are something else, or an extension's
+    if studio.is_some() {
+        for line in &mut edit {
+            let Entry::Item { does, key, .. } = line else { continue };
+            *key = match does {
+                Redo => Some(Key::shift('z')),
+                SelectAll => Some(Key::of('a')),
+                Duplicate => Some(Key::of('d')),
+                _ => *key,
+            };
+        }
+    }
 
     let names = LabelKind::note_choices().map(|kind| item(kind.name(), NoteNames(kind)).ticked(kind == set.note_labels));
     let own = set.own_theme.is_some().then_some(("Your Own", YOUR_THEME));
@@ -293,21 +354,23 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
         Entry::System(System::FullScreen(app.full_screen)),
     ];
 
-    let mut go = vec![item("Home", Home).key(Key::of('0')).when(playing || app.page.is_some())];
+    let mut go = vec![
+        item("Home", Home).key(Key::of('0')).when(playing || app.is_away()),
+        item("Piano", Command::Place(Room::Piano)).ticked(app.place == Some(Room::Piano)),
+        item("Studio", Command::Place(Room::Studio)).ticked(app.place == Some(Room::Studio)),
+    ];
     if !app.library.pieces.is_empty() {
         go.push(Entry::Line);
-        let mut pieces: Vec<_> = app.library.pieces.iter().collect();
-        pieces.sort_by(|a, b| b.last_played.unwrap_or(0.0).total_cmp(&a.last_played.unwrap_or(0.0)));
-        go.extend(pieces.into_iter().take(PIECES).map(|p| item(&p.title, Piece(p.id.clone())).ticked(playing && p.id == app.song.piece_id)));
+        go.extend(app.library.recent().into_iter().take(PIECES).map(|p| item(&p.title, Piece(p.id.clone())).ticked(playing && p.id == app.song.piece_id)));
     }
 
     let modes = [(PracticeMode::Watch, "Watch"), (PracticeMode::Melody, "Melody"), (PracticeMode::Rhythm, "Rhythm"), (PracticeMode::Recital, "Recital")];
     let hands = [(HandChoice::Both, "Both Hands"), (HandChoice::Left, "Left Hand"), (HandChoice::Right, "Right Hand")];
     let mut practice = vec![
         item(if app.is_playing() { "Pause" } else { "Play" }, Play).key(Key::of('p')),
-        item("Back to the Beginning", Beginning).key(Key::of(LEFT)).when(playing),
-        item("Faster", Faster).key(Key::of(UP)).when(set.tempo < 1.5),
-        item("Slower", Slower).key(Key::of(DOWN)).when(set.tempo > 0.25),
+        item("Back to the Beginning", Beginning).key(Key::of(LEFT)).when(playing || studio.is_some()),
+        item("Faster", Faster).key(Key::of(UP)).when(set.tempo < 1.5 && studio.is_none()),
+        item("Slower", Slower).key(Key::of(DOWN)).when(set.tempo > 0.25 && studio.is_none()),
         Entry::Line,
     ];
     practice.extend(modes.map(|(mode, name)| item(name, Mode(mode)).ticked(mode == set.practice_mode)));
@@ -318,9 +381,9 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
         item("Loop from Here", LoopFrom).key(Key::of('[')).when(playing),
         item("Loop to Here", LoopTo).key(Key::of(']')).when(playing),
         item("End the Loop", EndLoop).when(playing && app.loop_region().is_some()),
-        item("Mark This Moment", Bookmark).key(Key::of('d')).when(playing),
+        if studio.is_none() { item("Mark This Moment", Bookmark).key(Key::of('d')).when(playing) } else { item("Mark This Moment", Bookmark).when(false) },
         Entry::Line,
-        item(if app.is_recording() { "Stop Recording" } else { "Record Yourself" }, Record).key(Key::of('r')).when(playing),
+        item(if app.is_recording() || app.studio.recording.is_some() { "Stop Recording" } else { "Record Yourself" }, Record).key(Key::of('r')).when(playing || studio.is_some()),
         item("Your Recordings", Recordings).when(!here(app).is_empty()),
         Entry::Line,
         item("Metronome", Metronome).ticked(set.metronome),
@@ -435,32 +498,70 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
         Command::Settings => pane.toggle(),
         Command::SettingsAt(tab) => pane.open(tab),
         Command::Open => {
-            if let Some(path) = choose_music() {
-                app.import_and_open(&path);
-            }
+            let files = choose_music(app);
+            cards::open(app, files);
         }
         Command::Progress => app.card = Some(Card::Progress(here)),
+        Command::Rename if app.is_lent() => {
+            if let Some((song, title)) = app.work().map(|w| (w.id.clone(), w.song().title.clone())) {
+                app.card = Some(Card::NameSong { song, title });
+                ui.type_in("rename-title");
+            }
+        }
         Command::Rename => {
             if let Some(piece) = app.library.piece(&here) {
                 app.card = Some(Card::Rename { piece: here, title: piece.title.clone(), composer: piece.subtitle.clone() });
                 ui.type_in("rename-title");
             }
         }
+        Command::Undo if app.is_lent() && !app.notice().is_some_and(|told| matches!(told.reply, Reply::Undo | Reply::UndoSong)) => app.studio_step(false),
         Command::Undo => app.answer_notice(),
+        Command::Redo => app.studio_step(true),
+        Command::Cut | Command::Copy | Command::Paste if !ui.typing() => app.edit_song(&command),
+        Command::SelectAll | Command::Duplicate | Command::Delete => app.edit_song(&command),
+        Command::SavePattern => {
+            app.settings.studio_panel = true;
+            app.save_bars();
+        }
         Command::Cut => ui.copy(true),
         Command::Copy => ui.copy(false),
         Command::Paste => ui.paste(),
+        Command::StudioSong => {
+            pane.close();
+            app.new_song();
+        }
+        Command::KeepPlaying => {
+            pane.close();
+            app.keep_playing();
+        }
+        Command::ToStudio => {
+            pane.close();
+            app.or_say(|app| app.piece_to_song(&here).map(|_| ()));
+        }
+        Command::ExportMidi | Command::ExportSound => {
+            let Some(title) = app.work().map(|w| w.song().title.clone()) else { return };
+            let (end, kind) = if command == Command::ExportMidi { ("mid", "MIDI") } else { ("wav", "WAV") };
+            let ask = rfd::FileDialog::new().add_filter(kind, &[end]).set_file_name(format!("{}.{end}", title.replace(['/', ':', '\\'], "-")));
+            let Some(to) = ask.set_title("Where should it go?").save_file() else { return };
+            app.or_say(|app| if end == "mid" { app.song_to_midi(&to) } else { app.song_to_sound(&to) });
+        }
+        Command::ToPieces => app.or_say(|app| app.song_to_piece().map(|_| ())),
         Command::Find => {
             pane.close();
             if app.screen == Screen::Player {
                 app.go_home();
             }
+            app.show_pieces();
             ui.type_in("search");
         }
         Command::Home => {
             pane.close();
-            app.page = None;
+            app.show_pieces();
             app.go_home();
+        }
+        Command::Place(place) => {
+            pane.close();
+            app.show_place(place);
         }
         Command::Theme(id) => app.choose_theme(&id),
         Command::Piece(id) => {
@@ -470,7 +571,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
         }
         Command::FullScreen => app.toggle_full_screen(),
         Command::Play => {
-            if app.screen == Screen::Library {
+            if app.screen == Screen::Library && !app.is_lent() {
                 app.open_or_say(&here);
             } else {
                 app.toggle_play();
@@ -522,6 +623,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
                 app.card = Some(Card::Allow { extension, then: None });
             }
         }
+        Command::NewSong => app.card = Some(Card::NewSong),
         Command::Extensions => pane.open_extension(None),
         Command::AddExtension => add_extension(app),
         Command::MakeExtension => pane.open_making(),
@@ -552,10 +654,18 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
                 Command::Wallpaper(id) => app.choose_wallpaper(&id),
                 _ => {}
             }
+            app.audio.set_metronome(app.settings.metronome);
             app.look_changed();
             app.unsaved = true;
         }
     }
+}
+
+/// as the lines of a menu are written
+fn title_case(words: &str) -> String {
+    let small = ["a", "an", "the", "in", "off", "of", "to"];
+    let big = |word: &str| word[..1].to_uppercase() + &word[1..];
+    words.split(' ').map(|word| if small.contains(&word) || !word.is_ascii() || word.is_empty() { word.into() } else { big(word) }).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

@@ -22,11 +22,21 @@ pub fn dress(row: f32) {
     }
 }
 
+/// is this the app you are using right now?
+pub fn in_front() -> bool {
+    crate::harness::is_running() || system::in_front()
+}
+
 /// what the system draws of the window goes with a page this dark
 pub fn shade(dark: bool) {
     if !crate::harness::is_running() {
         system::shade(dark);
     }
+}
+
+/// is the computer itself set to dark?
+pub fn dark_outside() -> bool {
+    !crate::harness::is_running() && system::dark_outside()
 }
 
 /// how much of the left end of the top row the coloured buttons take, or 0

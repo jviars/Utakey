@@ -1,29 +1,39 @@
 //! Home: the piece you are in, with the bar where you stopped, and beneath it
-//! all your pieces. What this app is and this week's practice are at the side.
+//! all your pieces. At the side are the other places, the pieces you played
+//! last and this week's practice.
 
 use macroquad::prelude::*;
 
-use crate::app::App;
+use crate::app::{App, Place};
 use crate::extension::is_extension;
-use crate::library::{days_since_epoch, fmt_duration, fmt_hours_minutes, weekday, PieceEntry};
+use crate::library::{fmt_duration, fmt_hours_minutes, PieceEntry};
 use crate::chrome::{HEADER, ROW as TOP_ROW};
-use crate::menu::{choose_music, Deed, Item, Menu, Order};
+use crate::menu::{Deed, Item, Menu, Order};
 use crate::motion::towards;
-use crate::pane::{Pane, Tab};
+use crate::pane::{Gallery, Pane, Tab, View, GALLERY_W};
 use crate::panels::{self, Page};
+use crate::piano_room::PianoRoom;
 use crate::portrait::{draw_orb, Portrait};
 use crate::registry::PieceOffer;
-use crate::render::gfx::{alpha, clip_to, disc, fade, field, fill, mix, rgb, ring, shadow, smooth, wash, Shape};
+use crate::render::gfx::{alpha, clip_to, disc, fade, field, fill, mix, rgb, ring, shadow, smooth, stroke, wash, Shape};
 use crate::render::palette::{JET, LIME, SOFT};
+use crate::render::piano::PianoLayout;
 use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
 use crate::render::theme::theme;
+use crate::studio::page::StudioPage;
 use crate::ui::{draw_icon, Face, Icon, Scroll, Ui};
 use crate::window;
 
 /// the bar at the side, and what is left of it in a narrow window
 const SIDE_W: f32 = 232.0;
 const SIDE_NARROW: f32 = 64.0;
+/// where everything in it begins, and where the words behind the icons do
+const EDGE: f32 = 20.0;
+const WORDS: f32 = 47.0;
+/// how tall this week's practice is in it, and how many pieces it lists
+const WEEK_H: f32 = 72.0;
+const RECENT: usize = 4;
 /// lines of music and gaps stop reading as one page beyond this
 const MOST_W: f32 = 1680.0;
 const CARD_H: f32 = 316.0;
@@ -31,7 +41,9 @@ const STRIP_H: f32 = 80.0;
 const ROW: f32 = 46.0;
 /// with fewer pieces than this, Home offers some more
 const FEW: usize = 5;
-/// the mark alone, cut out of the logo
+/// the mark alone, cut out of the logo, and how tall it is shown: just as wide
+/// as the icons beneath it
+const MARK_H: f32 = 22.0;
 const MARK: &[u8] = include_bytes!("../assets/branding/mark.png");
 
 #[derive(Default)]
@@ -40,11 +52,21 @@ pub struct Landing {
     mark: Option<((u32, [u8; 3]), Texture2D)>,
     search: String,
     page: Scroll,
+    gallery: Gallery,
+    room: PianoRoom,
+    studio: StudioPage,
     /// how wide the bar at the side is, 0 only its icons and 1 all of it
     open: Option<f32>,
+    /// how far the plus beside New has turned into a cross
+    turned: f32,
 }
 
 impl Landing {
+    /// the keys to play on, where there are any
+    pub fn keys(&self) -> Option<&PianoLayout> {
+        self.room.keys()
+    }
+
     pub fn update_and_draw(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32, sh: f32) {
         clear_background(theme().page);
         // a narrow window has only room for the icons
@@ -56,36 +78,66 @@ impl Landing {
         let lights = window::lights();
         let below = Rect::new(side, HEADER, sw - side, sh - HEADER);
         let pad = if below.w < 760.0 { 24.0 } else { 40.0 };
-        let w = (below.w - pad * 2.0).min(MOST_W).round();
+        let most = if app.gallery.is_some() { GALLERY_W } else { MOST_W };
+        let w = (below.w - pad * 2.0).min(most).round();
         let x = (side + (below.w - w) / 2.0).round();
 
-        let top = self.page.begin(ui, below).round();
         let current = app.library.piece(&app.library.current_id).or(app.library.pieces.first()).cloned();
         let portrait = current.as_ref().and_then(|entry| app.portrait(&entry.id));
-        // an extension may have a page here instead of the pieces
+        // an extension may have a page here instead of the pieces, and
+        // extensions themselves have one
         let pages = app.panels.pages();
         app.page = app.page.take().filter(|(by, id)| pages.iter().any(|p| (&p.by, &p.id) == (by, id)));
-        let foot = if let Some((by, id)) = &app.page.clone() {
-            panels::page(app, ui, (by, id), x, top + 14.0, w.min(720.0))
+        let place = app.place;
+        if place != Some(Place::Piano) {
+            self.room.leave();
+        }
+        if place != Some(Place::Studio) {
+            self.studio.leave(app);
+        }
+        let top = if place == Some(Place::Piano) {
+            self.room.update_and_draw(app, ui, below, (x, w));
+            below.y
+        } else if place == Some(Place::Studio) {
+            self.studio.update_and_draw(app, ui, below, (x, w));
+            below.y
+        } else if app.gallery.is_some() {
+            self.gallery.update_and_draw(app, ui, below, (x, w))
         } else {
-            let mut y = top + 10.0;
-            if let Some(entry) = current.as_ref().filter(|_| app.shows("card")) {
-                card(app, ui, entry, portrait.as_deref(), Rect::new(x, y, w, CARD_H));
-                y += CARD_H + 18.0;
-            }
-            self.pieces(app, ui, x, y, w, below)
+            let top = self.page.begin(ui, below).round();
+            let foot = if let Some((by, id)) = &app.page.clone() {
+                panels::page(app, ui, (by, id), x, top + 14.0, w.min(720.0))
+            } else {
+                let mut y = top + 10.0;
+                if let Some(entry) = current.as_ref().filter(|_| app.shows("card")) {
+                    card(app, ui, entry, portrait.as_deref(), Rect::new(x, y, w, CARD_H));
+                    y += CARD_H + 18.0;
+                }
+                self.pieces(app, ui, x, y, w, below)
+            };
+            self.page.end(ui, below, foot + 16.0);
+            top
         };
-        self.page.end(ui, below, foot + 16.0);
         // the pieces go away beneath the row at the top
         let under = smooth(0.0, 12.0, below.y - top);
         if under > 0.0 {
             draw_rectangle(side, HEADER - 1.0, sw - side, 1.0, fade(theme().line, under));
         }
 
+        // what the row at the top belongs to, whatever is clicked at the side
+        let extensions = app.gallery.is_some();
+        let lent = place == Some(Place::Studio) && app.is_lent();
         self.side(app, pane, ui, side, open, roomy, lights, sh, &pages);
         let left = (lights + 14.0).max(x);
         match pages.iter().find(|p| app.page.as_ref().is_some_and(|(by, id)| (by, id) == (&p.by, &p.id))) {
             Some(Page { title, .. }) => _ = ui.text(&ui.fonts.fit(title, 24.0, Weight::Semi, x + w - left), left, TOP_ROW + 8.5, 24.0, Weight::Semi, 1.0),
+            None if place == Some(Place::Piano) => self.room.head(app, pane, ui, left, x + w),
+            None if lent => {
+                let (x, w) = StudioPage::edges(below);
+                self.studio.head(app, ui, (lights + 14.0).max(x), x + w);
+            }
+            None if place == Some(Place::Studio) => self.studio.head(app, ui, left, x + w),
+            None if extensions => self.gallery.head(app, ui, left, x + w),
             None => self.head(app, ui, current.as_ref(), portrait.as_deref(), left, x + w),
         }
     }
@@ -94,11 +146,9 @@ impl Landing {
     /// is called, and at the other end a search and a way to add to the pieces
     fn head(&mut self, app: &mut App, ui: &mut Ui, entry: Option<&PieceEntry>, portrait: Option<&Portrait>, x: f32, end: f32) {
         let w = end - x;
-        let words = w > 640.0;
-        let add_w = if words { ui.button_width(Some(Icon::Plus), "Add a piece") } else { 38.0 };
         let field_w = (w * 0.32).clamp(130.0, 240.0);
         let search = app.shows("search");
-        let field_x = if search { end - add_w - 10.0 - field_w } else { end - add_w };
+        let field_x = if search { end - field_w } else { end + 20.0 };
         if let Some(entry) = entry {
             let room = field_x - x - 58.0 - 20.0;
             draw_orb(portrait, x, TOP_ROW - 22.0, 44.0);
@@ -111,12 +161,6 @@ impl Landing {
             ui.text_field("search", Rect::new(field_x.round(), TOP_ROW - 19.0, field_w.round(), 38.0), &mut self.search, "Find a piece", Some(Icon::Search));
         } else {
             self.search.clear();
-        }
-        let add = Rect::new(end - add_w, TOP_ROW - 19.0, add_w, 38.0);
-        if ui.button(add, Some(Icon::Plus), if words { "Add a piece" } else { "" }, Face::Plain) {
-            if let Some(path) = choose_music() {
-                add_file(app, &path);
-            }
         }
     }
 
@@ -134,7 +178,7 @@ impl Landing {
             ui.text(name, sort.x + 9.0, y + 17.5, 13.0, Weight::Regular, strength);
             draw_icon(Icon::Sort, sort.x + sort.w - 13.0, y + 13.0, 14.0, ui.ink(strength));
             if ui.clicked(sort) {
-                let item = |order: Order| Item { icon: (order == app.order).then_some(Icon::Tick), name: order.name().into(), deed: Deed::Sort(order) };
+                let item = |order: Order| Item::new((order == app.order).then_some(Icon::Tick), order.name(), Deed::Sort(order));
                 app.menu = Some(Menu::under(sort, Order::ALL.map(item).into()));
             }
         }
@@ -158,7 +202,7 @@ impl Landing {
         }
         let few = app.library.pieces.len() < FEW;
         if few {
-            ui.text("Drop MIDI or MusicXML files anywhere in this window to add them.", x, y + 28.0, 13.0, Weight::Regular, SOFT);
+            ui.text(&format!("Drop {} files anywhere in this window to add them.", app.kinds_of_music()), x, y + 28.0, 13.0, Weight::Regular, SOFT);
             y += 40.0;
         }
         // what the app brings is there for whoever has little to play; what
@@ -234,63 +278,94 @@ impl Landing {
     fn side(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, w: f32, open: f32, roomy: bool, lights: f32, sh: f32, pages: &[Page]) {
         // the coloured buttons of a Mac don't fit over the narrow one, which
         // then begins beneath them
-        let (ceiling, name) = if lights > 0.0 { ((HEADER * (1.0 - open)).round(), HEADER + 14.0 + (16.0 * (1.0 - open)).round()) } else { (0.0, TOP_ROW) };
-        draw_rectangle(0.0, ceiling, w, sh, theme().side);
+        let shut = 1.0 - open;
+        let (ceiling, name) = if lights > 0.0 { ((HEADER * shut).round(), HEADER + 8.0 + (22.0 * shut).round()) } else { (0.0, TOP_ROW) };
+        draw_rectangle(0.0, ceiling, w, sh, theme().bar);
         draw_rectangle(w - 1.0, ceiling, 1.0, sh, theme().line);
         let words = smooth(0.55, 1.0, open);
-        // in line with the icons beneath it
-        self.mark(30.5 + (1.0 - open) * 1.5, name - 13.0);
-        ui.text("Subarashi Player", 51.0, name + 5.5, 15.0, Weight::Semi, words);
-        let mut y = name + 32.0;
-        // pushing the bar aside: at the end of the row with the name, and
-        // beneath the mark once there is no room beside it
+        // everything in it begins at one edge, that of the coloured buttons
+        self.mark(EDGE + 9.0 + 3.0 * shut, name - MARK_H / 2.0);
+        ui.text("Subarashi Player", WORDS, name + 5.5, 15.0, Weight::Semi, words);
+        let mut y = name + 25.0;
+        // right behind the word, and in the middle once the word is gone
+        let word = ui.fonts.width("New", 14.0, Weight::Semi);
+        let plus = w / 2.0 + (EDGE + word + 13.0 - w / 2.0) * open;
+        let new = Rect::new(12.0, y, plus + 2.0, 36.0);
+        y += 39.0;
+        let is_open = app.menu.as_ref().is_some_and(|menu| menu.is_from(new));
+        self.turned = towards(self.turned, is_open as u8 as f32, ui.step(), 13.0);
+        if new_line(ui, new, plus, self.turned, words) {
+            app.menu = Some(Menu::of_new_things(app, new));
+        }
+        let line = |y: f32| Rect::new(12.0, y, w - 24.0, 36.0);
+        let places = [
+            (Icon::Home, "Home", !app.is_away()),
+            (Icon::Keys, "Piano", app.place == Some(Place::Piano)),
+            (Icon::Roll, "Studio", app.place == Some(Place::Studio)),
+            (Icon::Tiles, "Extensions", app.gallery.is_some()),
+        ];
+        for (icon, name, here) in places {
+            if place_line(ui, icon, name, line(y), here, open, words) {
+                match icon {
+                    Icon::Home => app.show_pieces(),
+                    Icon::Keys => app.show_place(Place::Piano),
+                    Icon::Roll => app.show_place(Place::Studio),
+                    _ => app.show_extensions(View::All),
+                }
+            }
+            y += 38.0;
+        }
+        // Settings open over whatever is there and are no place to be, so
+        // they are apart from those, at the foot
+        let row = sh - 50.0;
+        let mut settings = row;
+        let mut beside = 0.0;
         if roomy {
-            let shut = 1.0 - open;
-            if ui.chevrons((w - 29.0 + (29.0 - SIDE_NARROW / 2.0) * shut).round(), (name + 38.0 * shut).round(), open * 2.0 - 1.0) {
+            // pushing the bar aside: at the end of the same row, which it has
+            // to itself once there is no room beside the icon
+            if ui.chevrons((w - 29.0 + (29.0 - SIDE_NARROW / 2.0) * shut).round(), row + 18.0, open * 2.0 - 1.0) {
                 app.settings.sidebar ^= true;
                 app.unsaved = true;
             }
-            y += (36.0 * shut).round();
+            settings -= (38.0 * shut).round();
+            beside = (38.0 * open).round();
         }
-        let places = [(Icon::Home, "Home", None), (Icon::Tiles, "Extensions", Some(Tab::Extensions)), (Icon::Tune, "Settings", Some(Tab::Look))];
-        for (icon, name, tab) in places {
-            let line = Rect::new(12.0, y, w - 24.0, 36.0);
-            y += 38.0;
-            let here = tab.is_none() && app.page.is_none();
-            if place_line(ui, icon, name, line, here, open, words) {
-                match tab {
-                    Some(tab) => pane.open(tab),
-                    None => app.page = None,
-                }
-            }
+        let settings = settings.max(y);
+        if place_line(ui, Icon::Tune, "Settings", Rect { w: w - 24.0 - beside, ..line(settings) }, false, open, words) {
+            pane.open(Tab::Look);
         }
         for page in pages {
-            // the small ones and this week's practice come after them
-            if y + 38.0 > sh - 170.0 {
+            if y + 38.0 > settings {
                 break;
             }
-            let line = Rect::new(12.0, y, w - 24.0, 36.0);
-            y += 38.0;
             let here = app.page.as_ref().is_some_and(|(by, id)| (by, id) == (&page.by, &page.id));
-            if place_line(ui, page.icon, &page.title, line, here, open, words) {
-                app.page = Some((page.by.clone(), page.id.clone()));
+            if place_line(ui, page.icon, &page.title, line(y), here, open, words) {
+                app.go_to_page(page.by.clone(), page.id.clone());
             }
+            y += 38.0;
         }
-        if open == 1.0 && sh > y + 170.0 {
-            let week_rect = Rect::new(12.0, sh - 154.0, w - 25.0, 140.0);
-            let shown = app.shows("week");
-            if shown {
-                week(app, ui, week_rect);
-            }
-            panels::at_the_side(app, ui, week_rect.x, week_rect.w, if shown { week_rect.y - 10.0 } else { sh - 14.0 }, y + 12.0);
+        if words == 0.0 {
+            return;
+        }
+        // from the foot up: this week's practice, the small ones of
+        // extensions, and your last pieces in what is left
+        let mut foot = settings - 4.0;
+        if app.shows("week") && foot - WEEK_H > y {
+            foot -= WEEK_H;
+            week(app, ui, Rect::new(EDGE, foot, w - EDGE * 2.0, WEEK_H), words);
+        }
+        if open == 1.0 {
+            foot = panels::at_the_side(app, ui, 12.0, w - 25.0, foot - 4.0, y + 12.0);
+        }
+        if app.shows("recent") {
+            recent(app, ui, Rect::new(12.0, y, w - 24.0, foot - y), words);
         }
     }
 
     /// The mark of the app, `x` its middle. It is shrunk once, with care, to
     /// the exact size it is shown at, which keeps the thin gaps in it sharp.
     fn mark(&mut self, x: f32, y: f32) {
-        const TALL: f32 = 26.0;
-        let tall = (TALL * screen_dpi_scale()).round().max(1.0) as u32;
+        let tall = (MARK_H * screen_dpi_scale()).round().max(1.0) as u32;
         let ink = theme().ink;
         let ink = [ink.r, ink.g, ink.b].map(|v| (v * 255.0).round() as u8);
         if self.mark.as_ref().is_none_or(|(made, _)| *made != (tall, ink)) {
@@ -308,10 +383,28 @@ impl Landing {
             self.mark = Some(((tall, ink), Texture2D::from_rgba8(wide as u16, tall as u16, small.as_raw())));
         }
         let Some((_, mark)) = &self.mark else { return };
-        let w = TALL * mark.width() / mark.height();
-        let size = Some(vec2(w, TALL));
+        let w = MARK_H * mark.width() / mark.height();
+        let size = Some(vec2(w, MARK_H));
         draw_texture_ex(mark, (x - w / 2.0).round(), y, WHITE, DrawTextureParams { dest_size: size, ..Default::default() });
     }
+}
+
+/// What opens the menu of new things: the word, and behind it a plus around
+/// `x` that turns into a cross while the menu is there
+fn new_line(ui: &mut Ui, line: Rect, x: f32, turned: f32, words: f32) -> bool {
+    // no box around it, not even under the mouse: only the plus gets darker
+    let hover = ui.hover(line).max(turned);
+    if words > 0.0 {
+        ui.text("New", EDGE - 1.0, line.y + 23.0, 14.0, Weight::Semi, words);
+    }
+    let centre = vec2(x, line.y + 18.0);
+    // a cross reads smaller than a plus of the same size
+    let arm = 5.4 + 0.6 * turned;
+    for side in [0.0, 0.5] {
+        let way = Vec2::from_angle((side + 0.25 * turned) * std::f32::consts::PI) * arm;
+        stroke(&[centre - way, centre + way], false, 1.5, ui.ink(SOFT + (1.0 - SOFT) * hover));
+    }
+    ui.clicked(line)
 }
 
 /// one of the places in the bar at the side
@@ -321,10 +414,10 @@ fn place_line(ui: &mut Ui, icon: Icon, name: &str, line: Rect, here: bool, open:
         Shape::new(line, 9.0).fill(if here { theme().chosen } else { ui.ink(0.035 * hover) });
     }
     let strength = if here { 1.0 } else { 0.8 };
-    draw_icon(icon, line.x + 18.5 + (1.0 - open) * 1.5, line.y + 18.0, 18.0, ui.ink(strength));
+    draw_icon(icon, EDGE + 8.0 + (1.0 - open) * 4.0, line.y + 18.0, 18.0, ui.ink(strength));
     if words > 0.0 {
         let weight = if here { Weight::Semi } else { Weight::Medium };
-        ui.text(&ui.fonts.fit(name, 14.0, weight, line.w - 45.0), line.x + 37.0, line.y + 23.0, 14.0, weight, strength * words);
+        ui.text(&ui.fonts.fit(name, 14.0, weight, line.x + line.w - 8.0 - WORDS), WORDS, line.y + 23.0, 14.0, weight, strength * words);
     }
     ui.clicked(line)
 }
@@ -360,7 +453,8 @@ fn listed(app: &App, wanted: &str) -> Vec<PieceEntry> {
             Order::Title => std::cmp::Ordering::Equal,
             Order::Length => b.duration.total_cmp(&a.duration),
             Order::Reached => reached(b).1.total_cmp(&reached(a).1),
-            Order::LastPlayed => b.last_played.unwrap_or(0.0).total_cmp(&a.last_played.unwrap_or(0.0)),
+            // what has just been added is what you are about to play
+            Order::LastPlayed => b.last_played.unwrap_or(b.added_at).total_cmp(&a.last_played.unwrap_or(a.added_at)),
         };
         order.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
@@ -458,33 +552,62 @@ fn glow(rect: Rect) {
     });
 }
 
+/// The pieces you played last, as many as there is room for. With only one
+/// piece there is nothing to choose from.
+fn recent(app: &mut App, ui: &mut Ui, room: Rect, words: f32) {
+    const HEAD: f32 = 46.0;
+    const LINE: f32 = 34.0;
+    let fit = ((room.h - HEAD - 12.0) / LINE).max(0.0) as usize;
+    if fit == 0 || app.library.pieces.len() < 2 {
+        return;
+    }
+    let pieces: Vec<(String, String)> = app.library.recent().into_iter().take(fit.min(RECENT)).map(|p| (p.id.clone(), p.title.clone())).collect();
+    ui.text("Recent", EDGE, room.y + 36.0, 12.0, Weight::Regular, SOFT * words);
+    for (i, (id, title)) in pieces.iter().enumerate() {
+        let line = Rect::new(room.x, room.y + HEAD + i as f32 * LINE, room.w, LINE);
+        let (hover, cy) = (ui.hover(line), line.y + LINE / 2.0);
+        if hover > 0.0 {
+            Shape::new(line, 9.0).fill(ui.ink(0.035 * hover));
+        }
+        match app.portrait(id) {
+            Some(portrait) => portrait.draw_orb(EDGE, cy - 9.0, 18.0, words),
+            None => draw_orb(None, EDGE, cy - 9.0, 18.0),
+        }
+        if hover > 0.0 {
+            // as in the list: the ball turns into the way to play it
+            disc(EDGE + 9.0, cy, 9.0, fade(theme().ink, hover));
+            draw_icon(Icon::Play, EDGE + 9.0, cy, 8.0 * (0.6 + 0.4 * hover), fade(theme().page, hover));
+        }
+        let strength = 0.8 + 0.2 * hover;
+        ui.text(&ui.fonts.fit(title, 14.0, Weight::Medium, room.x + room.w - 8.0 - WORDS), WORDS, cy + 5.0, 14.0, Weight::Medium, strength * words);
+        if ui.clicked(line) {
+            app.open_or_say(id);
+        }
+    }
+}
+
 /// this week's practice: the total, and day by day
-fn week(app: &App, ui: &mut Ui, rect: Rect) {
+fn week(app: &App, ui: &mut Ui, rect: Rect, words: f32) {
     let now = miniquad::date::now();
-    let shape = Shape::new(rect, 14.0);
-    shape.fill(theme().page);
-    shape.outline(1.0, theme().line);
     let days = app.library.week_minutes(now);
-    let today = weekday(days_since_epoch(now)) as usize;
     let most = days.iter().copied().fold(20.0, f32::max);
-    let (x, foot) = (rect.x + 14.0, rect.y + rect.h - 33.0);
-    let step = (rect.w - 28.0 + 5.0) / 7.0;
+    let (gap, foot) = (4.0, rect.y + 54.0);
+    let step = (rect.w + gap) / 7.0;
 
     // the day under the mouse has the word
-    let over = |i: usize| Rect::new(x + i as f32 * step, rect.y + 62.0, step, 78.0);
+    let over = |i: usize| Rect::new(rect.x + i as f32 * step, rect.y + 28.0, step, 34.0);
     let pointed = (0..7).find(|i| ui.hovering(over(*i)));
     const NAMES: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
     let (what, minutes) = pointed.map_or(("This week", app.library.week_total_minutes(now)), |i| (NAMES[i], days[i]));
-    ui.text(what, x, rect.y + 28.0, 13.0, Weight::Regular, SOFT);
-    ui.text(&fmt_hours_minutes(minutes), x, rect.y + 49.5, 17.0, Weight::Semi, 1.0);
+    ui.text(what, rect.x, rect.y + 19.5, 13.0, Weight::Regular, SOFT * words);
+    ui.text_right(&fmt_hours_minutes(minutes), rect.x + rect.w, rect.y + 19.5, 13.0, Weight::Semi, words);
 
     for (i, day) in days.into_iter().enumerate() {
         let some = day >= 0.5;
-        let h = if some { (38.0 * day / most).max(5.0) } else { 3.0 };
+        let h = if some { (18.0 * day / most).max(5.0) } else { 3.0 };
         let faint = pointed.is_some_and(|p| p != i);
-        fill(x + i as f32 * step, foot - h, step - 5.0, h, 4.0, if !some { theme().edge } else if faint { theme().idle } else { theme().ink });
-        let weight = if i == today { Weight::Medium } else { Weight::Regular };
-        ui.centred(&NAMES[i][..1], x + i as f32 * step + (step - 5.0) / 2.0, foot + 13.5, 12.0, weight, if i == today { 1.0 } else { SOFT });
+        let tone = if !some { theme().edge } else if faint { theme().idle } else { theme().ink };
+        fill(rect.x + i as f32 * step, foot - h, step - gap, h, 3.0, fade(tone, words));
     }
 }
 

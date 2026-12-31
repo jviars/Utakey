@@ -5,6 +5,7 @@ version = "1.0.0"
 kind = "integration"
 description = "Intervals, chords and melodies to recognise. What you miss comes back."
 icon = "icon.png"
+pictures = ["picture.png"]
 author = "Subarashi Player"
 
 [integration]

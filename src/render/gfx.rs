@@ -95,7 +95,8 @@ impl Shape {
         for (radius, edge, inward) in [(top, r.y, 1.0), (bottom, r.y + r.h, -1.0)] {
             out.push(edge);
             if radius > 0.0 {
-                let steps = (radius * 0.7).clamp(4.0, 18.0) as usize;
+                // nobody sees the corners of something this small
+                let steps = (radius * 0.7).clamp(if radius < 3.0 { 2.0 } else { 4.0 }, 18.0) as usize;
                 for i in 1..=steps {
                     let angle = i as f32 / steps as f32 * std::f32::consts::FRAC_PI_2;
                     out.push(edge + inward * radius * (1.0 - angle.cos()));
@@ -383,6 +384,18 @@ thread_local! {
     static ELSEWHERE: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
 }
 
+/// The last thing to draw before it all goes to the graphics chip: a point
+/// that nobody sees, without a picture on it.
+///
+/// A font whose letters no longer fit gets a larger picture for them, and the
+/// old one is deleted. The library remembers what it drew last, though not
+/// that it is gone. Had that been the old picture, and the new one been given
+/// its number, the letters would never arrive in it: all words turn into black
+/// boxes and stay so.
+pub fn let_go() {
+    draw_rectangle(-4.0, -4.0, 1.0, 1.0, WHITE);
+}
+
 /// pixels to a point on whatever is being drawn on
 pub fn pixels_per_point() -> f32 {
     ELSEWHERE.get().unwrap_or_else(screen_dpi_scale)
@@ -392,9 +405,12 @@ pub fn pixels_per_point() -> f32 {
 /// Read it from the bottom row up.
 pub fn draw_into(target: &RenderTarget, scale: f32, draw: impl FnOnce()) {
     let (w, h) = (target.texture.width() / scale, target.texture.height() / scale);
+    // either camera hands over what has been drawn before it
+    let_go();
     set_camera(&Camera2D { target: vec2(w / 2.0, h / 2.0), zoom: vec2(2.0 / w, -2.0 / h), render_target: Some(target.clone()), ..Default::default() });
     ELSEWHERE.set(Some(scale));
     draw();
+    let_go();
     ELSEWHERE.set(None);
     set_default_camera();
 }

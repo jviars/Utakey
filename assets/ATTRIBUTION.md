@@ -54,3 +54,23 @@ Font files are the Google Fonts latin subsets. The OFL text is in
 
 `wallpapers/*.jpg` — made for Subarashi Player. `tools/make_wallpapers.py`
 computes every one of them; no photograph or other artwork went into them.
+
+## The program of MP3 to MIDI
+
+`extensions/mp3-to-midi/mp3-to-midi` is built from `programs/mp3-to-midi`. The
+libraries in it are free software, among them RTen by Robert Knight, which runs
+the models, and Symphonia by Philip Deljanov, which reads the recordings. Their
+licences are in `licenses/MP3-to-MIDI.txt` and `licenses/MPL-2.0.txt`.
+
+The models aren't part of the app. One is downloaded when you first choose it:
+
+- **Transkun** by Yujia Yan, Frank Cwitkowitz and Zhiyao Duan, made ready by Ossia:
+  https://huggingface.co/ossia-music/transkun-onnx. MIT License.
+- **High-resolution piano transcription** by Qiuqiang Kong, Bochen Li, Xuchen Song,
+  Yuan Wan and Yuxuan Wang of ByteDance, turned into the ONNX format by Ossia:
+  https://huggingface.co/ossia-music/piano-transcription-onnx. Creative Commons
+  Attribution 4.0, see `licenses/CC-BY-4.0.txt`.
+
+Both learned from the MAESTRO recordings, which are for non-commercial use (CC
+BY-NC-SA 4.0). What that means for the models is not settled, so ask their
+authors before you use them in a business.

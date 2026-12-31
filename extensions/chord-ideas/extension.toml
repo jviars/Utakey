@@ -1,0 +1,14 @@
+[extension]
+id = "chord-ideas"
+name = "Chord ideas"
+version = "1.0.0"
+kind = "integration"
+description = "Suggests the next chord for a song in the Studio, or another one in its place, and lets you hear it first."
+icon = "icon.png"
+pictures = ["picture.png"]
+author = "Subarashi Player"
+
+[integration]
+engine = "process"
+entry = "ideas.py"
+capabilities = ["studio.read", "studio.change", "panel.show", "sound.play"]

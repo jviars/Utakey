@@ -621,6 +621,7 @@ mod tests {
                     tick_off: 0,
                     finger: None,
                     alter: None,
+                    soft: false,
                 })
                 .collect(),
             division: 480,
@@ -631,6 +632,7 @@ mod tests {
             bass: vec![],
             track_names: vec![],
             duration: 10.0,
+            asks: Default::default(),
         }
     }
 

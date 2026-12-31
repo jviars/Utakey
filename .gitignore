@@ -2,3 +2,8 @@
 .DS_Store
 packaging/dist/
 assets/branding/icon.iconset/
+assets/branding/dark.iconset/
+/programs/*/target
+# built by packaging/build_programs.sh
+/extensions/mp3-to-midi/mp3-to-midi
+/extensions/mp3-to-midi/mp3-to-midi.exe

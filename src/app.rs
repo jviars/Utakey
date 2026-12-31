@@ -2,9 +2,12 @@
 
 mod everything;
 pub mod looks;
+pub mod playing;
 pub mod recording;
 mod serving;
+pub mod songs;
 mod sounding;
+pub mod studio;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -25,10 +28,12 @@ use crate::film::Shoot;
 use crate::hand::Hand;
 use crate::host::Host;
 use crate::input::{Input, InputHub, MidiDeviceInfo};
+use self::playing::{Hands, Memory};
 use crate::library::{day_key, Attempt, Library, PieceEntry, Removed};
 use crate::lights::KeyLights;
 use crate::midi::{read_midi, MidiOptions, Score};
 use crate::musicxml::{self, is_musicxml, read_musicxml};
+use crate::pane::View;
 use crate::panels::{Badges, Panels};
 use crate::practice::{timing_window, HandChoice, PassScore, Practice, PracticeMode, StampedNote};
 use crate::progress::{bars_in_words, Bars, Trainer};
@@ -36,7 +41,8 @@ use crate::registry::{PieceOffer, Registry, WallpaperDef, MATCH_WALLPAPER, OWN_S
 use crate::render::sheet::SheetRenderer;
 use crate::render::sheet_model::engrave;
 use crate::render::wallpaper::{open_picture, Paper, Wallpapers};
-use crate::settings::Settings;
+use crate::settings::{Quality, Settings};
+use crate::studio::{patterns, Studio};
 pub use sounding::piano_of;
 use sounding::Sounds;
 
@@ -62,6 +68,16 @@ pub enum Screen {
     Player,
 }
 
+/// what there is to go to from Home besides the pieces and the extensions
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// a piano to play on, and nothing else
+    Piano,
+    /// songs of your own
+    Studio,
+}
+
 /// the midi devices the system last admitted to having
 #[derive(Default)]
 pub struct Devices {
@@ -83,17 +99,49 @@ pub enum Reply {
     None,
     /// have back what was just removed
     Undo,
+    /// have back the song that was removed from the Studio
+    UndoSong,
     /// play what was just recorded
     Listen,
+    /// draw something plainer, in time
+    Faster,
 }
 
 impl Reply {
     pub fn name(self) -> &'static str {
         match self {
             Reply::None => "",
-            Reply::Undo => "Undo",
+            Reply::Undo | Reply::UndoSong => "Undo",
             Reply::Listen => "Listen",
+            Reply::Faster => "Use faster graphics",
         }
+    }
+}
+
+/// how smoothly the notes have been moving
+#[derive(Default)]
+struct Pace {
+    /// seconds of playing, and how many of them went on late frames
+    played: f32,
+    late: f32,
+    told: bool,
+}
+
+impl Pace {
+    /// true once, after a stretch in which many frames were late
+    fn is_poor(&mut self, took: f32) -> bool {
+        const STRETCH: f32 = 8.0;
+        self.played += took;
+        // a whole second is the window being moved, or the computer waking up
+        if (1.0 / 45.0..1.0).contains(&took) {
+            self.late += took;
+        }
+        if self.told || self.played < STRETCH {
+            return false;
+        }
+        self.told = self.late > self.played * 0.4;
+        (self.played, self.late) = (0.0, 0.0);
+        self.told
     }
 }
 
@@ -132,8 +180,19 @@ pub struct App {
     /// the page of an extension that is open on Home in place of the pieces:
     /// whose, and which
     pub page: Option<(String, String)>,
+    /// or the page about extensions, and which part of it
+    pub gallery: Option<View>,
+    /// or a room with a piano in it
+    pub place: Option<Place>,
+    pub studio: Studio,
+    /// the song that was removed last, while you can still have it back
+    removed_song: Option<String>,
+    /// a sound file on its way to disk, and what it will be called
+    rendering: Option<studio::Rendering>,
     /// when an extension last changed something
     stirred: f64,
+    /// how the song in the Studio was when the extensions last heard of it
+    told: songs::Told,
     /// what is being asked or shown on top of everything else
     pub card: Option<Card>,
     /// the small menu that is open
@@ -169,6 +228,12 @@ pub struct App {
     waited: f32,
     /// where your playing comes in — midi device, typing keys, mouse
     pub input: InputHub,
+    /// what is down right now, wherever you play
+    pub hands: Hands,
+    /// what you played in the last minutes
+    pub memory: Memory,
+    /// when we last looked for keyboards
+    looked_at: f64,
     /// the practice state machine: modes, waiting, scoring
     pub practice: Practice,
     /// how the bars you are playing are going
@@ -185,6 +250,9 @@ pub struct App {
     /// the attempt currently on the results card, if one is showing
     pub results: Option<(PassScore, String)>,
     notice: Option<Notice>,
+    pace: Pace,
+    /// what the window was made for
+    pub opened_with: Quality,
     /// the piece that was removed last, and when, while you can still have it back
     removed: Option<(Removed, f64)>,
 }
@@ -220,6 +288,7 @@ impl App {
             registry.add_wallpaper(your_picture(picture));
         }
         sounding::find_yours(&mut registry);
+        patterns::yours().into_iter().for_each(|p| registry.add_pattern(p));
         let extensions = load_extensions(&mut registry, &settings.extension_folders);
 
         fall_back(&registry, &mut settings);
@@ -248,8 +317,14 @@ impl App {
             pressed_for_you: Vec::new(),
             photos: Vec::new(),
             stirred: 0.0,
+            told: songs::Told::default(),
             wardrobe: Default::default(),
             page: None,
+            gallery: None,
+            place: None,
+            studio: Studio::default(),
+            removed_song: None,
+            rendering: None,
             card: None,
             menu: None,
             recorder: None,
@@ -269,7 +344,10 @@ impl App {
             practice_pending: 0.0,
             last_practice_flush: 0.0,
             waited: 0.0,
-            input: InputHub::new(),
+            input: InputHub::new(Some(audio.fingers())),
+            hands: Hands::default(),
+            memory: Memory::default(),
+            looked_at: 0.0,
             practice: Practice::new(),
             bars: Bars::default(),
             trainer: None,
@@ -279,6 +357,8 @@ impl App {
             mouse_key: None,
             results: None,
             notice: None,
+            pace: Pace::default(),
+            opened_with: settings.quality,
             removed: None,
             settings,
             audio,
@@ -311,7 +391,13 @@ impl App {
     pub fn answer_notice(&mut self) {
         match self.notice.take().map(|n| n.reply) {
             Some(Reply::Undo) => self.undo_remove(),
+            Some(Reply::UndoSong) => self.bring_song_back(),
             Some(Reply::Listen) if self.screen == Screen::Player => self.listen_to_last(),
+            Some(Reply::Faster) => {
+                self.settings.quality = Quality::Fast;
+                self.unsaved = true;
+                self.say("Graphics are set to Fast. Open the app again to finish");
+            }
             _ => {}
         }
     }
@@ -330,6 +416,17 @@ impl App {
     }
 
     // ---- the window ----
+
+    /// `took` is how long the last frame did. When the notes keep coming late,
+    /// say once what can be done about it
+    pub fn watch_pace(&mut self, took: f32, in_front: bool) {
+        // behind other windows the system itself holds the app back
+        if !in_front || !self.is_playing() || self.shoot.is_some() || self.settings.quality == Quality::Fast {
+            self.pace = Pace { told: self.pace.told, ..Default::default() };
+        } else if self.pace.is_poor(took) {
+            self.tell("This computer can't keep the notes smooth", Reply::Faster);
+        }
+    }
 
     pub fn toggle_full_screen(&mut self) {
         self.full_screen ^= true;
@@ -398,18 +495,11 @@ impl App {
 
     // ---- devices ----
 
-    /// connect the midi devices the settings remember, or the first one
-    /// the system offers when nothing is remembered yet
+    /// listen to the keyboards that are there, and light up the one the
+    /// settings remember
     pub fn connect_devices(&mut self) {
+        self.follow_keyboards();
         self.find_devices();
-        if self.input.connected_name.is_none() {
-            let remembered = self.settings.input_device.as_ref();
-            let pianos = &self.devices.pianos;
-            let chosen = pianos.iter().find(|d| Some(&d.name) == remembered).or_else(|| pianos.first());
-            if let Some(index) = chosen.map(|d| d.index) {
-                let _ = self.input.connect(Some(index));
-            }
-        }
         if self.lights.connected_name.is_none() {
             let remembered = self.settings.output_device.as_ref();
             if let Some(index) = self.devices.lights.iter().find(|d| Some(&d.name) == remembered).map(|d| d.index) {
@@ -422,8 +512,12 @@ impl App {
     pub fn find_devices(&mut self) {
         let now = miniquad::date::now();
         if self.devices.asked_at.is_none_or(|at| now - at > 1.0) {
-            self.devices = Devices { pianos: InputHub::devices(), lights: KeyLights::devices(), asked_at: Some(now) };
+            self.look_for_devices();
         }
+    }
+
+    fn look_for_devices(&mut self) {
+        self.devices = Devices { pianos: self.input.devices(), lights: KeyLights::devices(), asked_at: Some(miniquad::date::now()) };
     }
 
     // ---- practice ----
@@ -432,6 +526,10 @@ impl App {
     /// song: the assignment of your notes, what the sequencer strikes,
     /// how fast time flows, whether the metronome ticks
     pub fn apply_practice_setup(&mut self) {
+        // it all is done again when the piece has the piano back
+        if self.is_lent() {
+            return;
+        }
         // to choose how to practise is to be done with listening
         if self.comparing.as_ref().is_some_and(|c| c.mode != self.settings.practice_mode) {
             self.comparing = None;
@@ -468,7 +566,9 @@ impl App {
             Some(old) if !afresh => Some(Trainer { speed: old.speed.min(goal), goal }),
             _ => Some(Trainer::new(self.settings.trainer_from, goal)),
         };
-        self.audio.set_tempo(self.speed());
+        if !self.is_lent() {
+            self.audio.set_tempo(self.speed());
+        }
     }
 
     /// the clicks before the music starts from `t`, if you want them. Melody
@@ -501,6 +601,9 @@ impl App {
     /// the loop turns by itself, in the sound. Where you are graded and want
     /// clicks, you get them each time round
     pub fn apply_loop(&mut self) {
+        if self.is_lent() {
+            return;
+        }
         // a recording is played from end to end
         let region = self.loop_region().filter(|_| self.comparing.is_none());
         self.audio.set_loop(region, region.and_then(|(from, _)| self.loop_lead(from)));
@@ -523,46 +626,30 @@ impl App {
         self.notice_lap();
         // while counting in, the music is still to come
         let lead = self.audio.clock.lead_seconds();
-        let at = self.position() - lead;
+        let turns_at = self.position() - lead;
         // with a bar counted first, nothing before the turn is meant for after it
-        let turning = self.loop_region().filter(|(from, to)| self.is_playing() && lead == 0.0 && at <= *to && self.loop_lead(*from).is_none());
-        for event in events {
-            self.sound_and_tell(event);
+        let turning = self.loop_region().filter(|(from, to)| self.is_playing() && lead == 0.0 && turns_at <= *to && self.loop_lead(*from).is_none());
+        for arrived in events {
+            let event = arrived.input;
+            // it may have waited here for a while, and the sound moves in steps
+            let at = self.audio.clock.seconds_at(arrived.at) - lead;
+            self.sound_and_tell(arrived);
             // what is played while a bar is counted isn't part of it yet
             let early = lead > timing_window(self.mode());
             if let Some(recorder) = self.recorder.as_mut().filter(|_| !early || !matches!(event, Input::Key(note) if note.on)) {
                 recorder.hear(event, at.max(0.0));
             }
-            match event {
-                Input::Pedal(_) => {}
-                Input::Key(note) => {
-                    // what you play during the count is only heard, up to
-                    // where it could be meant for the first beat
-                    if note.on && early {
-                        continue;
-                    }
-                    let event = StampedNote { note, at };
-                    match turning {
-                        Some(region) => self.practice.handle_near_turn(event, region),
-                        None => self.practice.handle_input(&[event]),
-                    }
-                }
+            let Input::Key(note) = event else { continue };
+            // what you play during the count is only heard, up to where it
+            // could be meant for the first beat
+            if note.on && early {
+                continue;
             }
-        }
-    }
-
-    /// what you play is heard at once, and followed by whoever asked to
-    fn sound_and_tell(&mut self, event: Input) {
-        match event {
-            Input::Pedal(down) => self.audio.pedal(down),
-            Input::Key(note) => self.audio.live_note(note.on, note.pitch, note.vel),
-        }
-        if self.host.follows_keys() {
-            self.bus.emit(&match event {
-                Input::Pedal(down) => AppEvent::Pedal { down: down >= 64 },
-                Input::Key(note) if note.on => AppEvent::KeyDown { pitch: note.pitch, velocity: note.vel as f32 / 127.0 },
-                Input::Key(note) => AppEvent::KeyUp { pitch: note.pitch },
-            });
+            let event = StampedNote { note, at };
+            match turning {
+                Some(region) => self.practice.handle_near_turn(event, region),
+                None => self.practice.handle_input(&[event]),
+            }
         }
     }
 
@@ -570,15 +657,17 @@ impl App {
     /// while an extension shows something there to play with.
     pub fn listen_at_home(&mut self) {
         let events = self.input.drain();
-        if self.panels.any(Screen::Library) {
+        if self.listens() {
             events.into_iter().for_each(|event| self.sound_and_tell(event));
         }
+        self.follow_song();
     }
 
     /// let go of every key, as when the player closes under your fingers
     fn release_keys(&mut self) {
         self.input.clear();
         self.mouse_key = None;
+        self.hands = Hands { expression: self.hands.expression, ..Default::default() };
         self.practice.release_held();
         self.audio.live_off();
     }
@@ -819,7 +908,9 @@ impl App {
             let (at, running) = (self.position(), std::mem::take(&mut self.running));
             self.release_keys();
             self.hold(entry, score);
-            self.seek(at);
+            if !self.is_lent() {
+                self.seek(at);
+            }
             if running {
                 self.running = true;
                 self.audio.play(None);
@@ -847,6 +938,7 @@ impl App {
     pub fn open_piece(&mut self, id: &str) -> Result<(), String> {
         let (entry, score) = self.read_piece(id)?;
 
+        self.leave_place();
         self.release_keys();
         self.results = None;
         self.panels.forget_music();
@@ -869,6 +961,9 @@ impl App {
         self.trainer = None;
         self.recorder = None;
         self.comparing = None;
+        if self.is_lent() {
+            return;
+        }
         self.audio.set_song(&self.song.score);
         self.apply_practice_setup();
         self.practice.take_judged();
@@ -1026,6 +1121,7 @@ impl App {
             self.forget_removed();
         }
         self.follow_sound();
+        self.follow_rendering();
     }
 
     /// everything pending, written out — on the way home, and on the way out
@@ -1050,8 +1146,56 @@ impl App {
         self.flush();
     }
 
+    /// Home shows a page of an extension's own in place of the pieces
+    pub fn go_to_page(&mut self, by: String, id: String) {
+        self.show_pieces();
+        self.page = Some((by, id));
+    }
+
+    /// or the page about all of them
+    pub fn show_extensions(&mut self, view: View) {
+        self.show_pieces();
+        self.gallery = Some(view);
+    }
+
+    /// or a room with a piano in it
+    pub fn show_place(&mut self, place: Place) {
+        if self.screen == Screen::Player {
+            self.go_home();
+        }
+        if self.place != Some(place) {
+            self.show_pieces();
+            self.place = Some(place);
+            if place == Place::Studio {
+                self.enter_studio();
+            }
+        }
+    }
+
+    /// or the pieces again
+    pub fn show_pieces(&mut self) {
+        self.leave_place();
+        (self.page, self.gallery) = (None, None);
+    }
+
+    /// the door closes, and nothing goes on sounding behind it
+    fn leave_place(&mut self) {
+        if self.place == Some(Place::Studio) {
+            self.leave_studio();
+        }
+        if self.place.take().is_some() {
+            self.release_keys();
+        }
+    }
+
+    /// Home shows something else than the pieces
+    pub fn is_away(&self) -> bool {
+        self.page.is_some() || self.gallery.is_some() || self.place.is_some()
+    }
+
     pub fn go_home(&mut self) {
         self.leave_piece();
+        self.gallery = None;
         self.panels.forget_music();
         self.screen = Screen::Library;
         self.bus.emit(&AppEvent::WentHome);
@@ -1061,8 +1205,10 @@ impl App {
         if self.screen == Screen::Player {
             self.leave_piece();
         }
+        self.leave_place();
         self.flush();
         self.forget_removed();
+        self.studio.forget_removed();
         self.shoot = None;
         self.bus.emit(&AppEvent::Shutdown);
         self.host.stop_all();
@@ -1088,12 +1234,15 @@ impl App {
         if still || drift.abs() > 0.08 {
             self.view = sounding;
         } else {
-            self.view += dt * self.speed() + drift * 0.1;
+            self.view += dt * self.audio.clock.tempo() + drift * 0.1;
         }
         self.view
     }
 
     pub fn play(&mut self) {
+        if self.is_lent() {
+            return self.play_song();
+        }
         // a recording starts again where it began
         if let Some(from) = self.comparing.as_ref().filter(|c| self.position() >= c.take.to - 0.05).map(|c| c.take.from) {
             self.seek(from);
@@ -1109,6 +1258,9 @@ impl App {
     }
 
     pub fn pause(&mut self) {
+        if self.is_lent() {
+            return self.stop_song();
+        }
         if self.running {
             self.finish_recording();
             self.running = false;
@@ -1118,7 +1270,7 @@ impl App {
     }
 
     pub fn toggle_play(&mut self) {
-        if self.running {
+        if self.running || self.is_lent() && self.is_playing() {
             self.pause();
         } else {
             self.play();
@@ -1128,6 +1280,9 @@ impl App {
     /// Jump. In a judged mode every jump starts a fresh scorecard from where
     /// you land, whichever control you used.
     pub fn seek(&mut self, to: f32) {
+        if self.is_lent() {
+            return self.go_to_second(to);
+        }
         let to = to.clamp(0.0, self.song.score.duration);
         self.finish_recording();
         if self.mode().scored() {
@@ -1151,8 +1306,16 @@ fn your_picture(path: std::path::PathBuf) -> WallpaperDef {
     WallpaperDef::picture(YOUR_PICTURE.into(), "Your picture".into(), path, "user".into())
 }
 
-fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// "MIDI, MusicXML or MP3"
+pub fn in_a_row(names: &[String]) -> String {
+    match names {
+        [most @ .., last] if !most.is_empty() => format!("{} or {last}", most.join(", ")),
+        _ => names.concat(),
+    }
 }
 
 /// "fuer_elise.mid" becomes "Fuer Elise"
@@ -1171,6 +1334,24 @@ pub fn title_from_filename(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_playing_is_told_once() {
+        let after = |frames: &[f32]| {
+            let mut pace = Pace::default();
+            frames.iter().cycle().take(3000).filter(|took| pace.is_poor(**took)).count()
+        };
+        assert_eq!(after(&[0.0167]), 0);
+        assert_eq!(after(&[0.0167, 0.0167, 0.0167, 0.0167, 0.0167, 0.0334]), 0, "a late one now and then is no reason");
+        assert_eq!(after(&[0.0334]), 1);
+        assert_eq!(after(&[1.0 / 144.0]), 0);
+    }
+
+    #[test]
+    fn names_in_a_row() {
+        let row = |names: &[&str]| in_a_row(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!([row(&[]), row(&["MIDI"]), row(&["MIDI", "MP3"]), row(&["MIDI", "MusicXML", "MP3"])], ["", "MIDI", "MIDI or MP3", "MIDI, MusicXML or MP3"]);
+    }
 
     #[test]
     fn file_names_become_titles() {

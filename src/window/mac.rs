@@ -12,10 +12,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSMenu,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSImage, NSMenu,
     NSMenuItem, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSUserDefaults};
+use objc2_foundation::{ns_string, NSArray, NSBundle, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSUserDefaults};
 
 use crate::menubar::{Command, Entry, Key, Menu, System};
 
@@ -35,6 +35,10 @@ thread_local! {
     static APART: Cell<f64> = const { Cell::new(20.0) };
     static DARK: Cell<bool> = const { Cell::new(false) };
     static DRESSED: Cell<bool> = const { Cell::new(false) };
+    /// is the icon in the Dock the dark one?
+    static WORN: Cell<bool> = const { Cell::new(false) };
+    /// frames until the next look at what the Mac is set to
+    static NEXT_LOOK: Cell<u8> = const { Cell::new(0) };
     static PICKED: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
     /// what each line of the menus does; its tag is its place in here
     static DOES: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
@@ -129,6 +133,35 @@ fn tint(window: &NSWindow) {
     window.setBackgroundColor(Some(&*if dark { NSColor::blackColor() } else { NSColor::whiteColor() }));
 }
 
+/// is the Mac itself set to dark?
+pub fn dark_outside() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    let nearest = NSApplication::sharedApplication(mtm).effectiveAppearance().bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]));
+    nearest.is_some_and(|name| *name == *dark)
+}
+
+/// The icon in the Dock goes with the Mac while the app is open. Where icons
+/// have been given a style of their own in System Settings, the Mac sees to it
+/// by itself, open or not.
+fn wear_icon() {
+    let left = NEXT_LOOK.get();
+    NEXT_LOOK.set(left.checked_sub(1).unwrap_or(30));
+    if left > 0 {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let has_style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleIconAppearanceTheme")).is_some();
+    let dark = !has_style && dark_outside();
+    if WORN.replace(dark) == dark {
+        return;
+    }
+    let ours = NSBundle::mainBundle().pathForResource_ofType(Some(ns_string!("dark")), Some(ns_string!("icns")));
+    let icon = ours.filter(|_| dark).and_then(|path| NSImage::initWithContentsOfFile(mtm.alloc(), &path));
+    // without one it is the app's own again
+    unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(icon.as_deref()) };
+}
+
 pub fn shade(dark: bool) {
     if DARK.replace(dark) != dark && DRESSED.get() {
         later(sel!(shade:));
@@ -211,9 +244,14 @@ pub fn keep(top: f32, held: bool, shown: f32) {
     TOP.set(top as f64);
     HELD.set(held);
     SHOWN.set(shown as f64);
+    wear_icon();
     if let Some(window) = window() {
         place(&window);
     }
+}
+
+pub fn in_front() -> bool {
+    MainThreadMarker::new().is_none_or(|mtm| NSApplication::sharedApplication(mtm).isActive())
 }
 
 pub fn fills_screen() -> Option<bool> {
@@ -359,4 +397,24 @@ fn item(name: &str, action: Option<Sel>, key: Option<&Key>, mtm: MainThreadMarke
         item.setKeyEquivalentModifierMask(with);
     }
     item
+}
+
+/// The drawing library gives up its turn once a frame. A Mac takes that as
+/// leave to put the window off for a hundredth of a second whenever anything
+/// else is busy, and the frame comes late. So on the drawing thread, which
+/// already sleeps until the screen is ready for the next one, it does nothing.
+#[no_mangle]
+extern "C" fn sched_yield() -> i32 {
+    extern "C" {
+        fn pthread_main_np() -> i32;
+        fn swtch_pri(priority: i32) -> i32;
+    }
+    // SAFETY: neither takes anything of ours; the second is what this function
+    // does when it is the system's own
+    unsafe {
+        if pthread_main_np() == 0 {
+            swtch_pri(0);
+        }
+    }
+    0
 }

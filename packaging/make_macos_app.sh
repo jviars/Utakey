@@ -18,9 +18,12 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp target/release/subarashi-player "$APP/Contents/MacOS/subarashi-player"
-cp assets/branding/icon.icns "$APP/Contents/Resources/icon.icns"
+# macOS 26 and later take the icon from Assets.car, light, dark or tinted; the
+# app itself puts on the dark one where the Mac leaves that to it
+cp assets/branding/icon.icns assets/branding/dark.icns assets/branding/mac/Assets.car "$APP/Contents/Resources/"
 
 sh packaging/copy_extras.sh "$APP/Contents/Resources/extensions" "$APP/Contents/Resources/licences"
+sh packaging/build_programs.sh "$APP/Contents/Resources/extensions"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,6 +44,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<string>subarashi-player</string>
 	<key>CFBundleIconFile</key>
 	<string>icon.icns</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>NSHighResolutionCapable</key>

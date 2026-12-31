@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use crate::app::songs::SongEdit;
 use crate::events::{AppEvent, EventBus};
 use crate::extension::{data_dir, keep, Capability, Extension};
 use crate::panels::{Mark, Panel};
@@ -178,6 +179,9 @@ pub enum Request {
         choices: Map<String, Value>,
         #[serde(default)]
         piece: Option<String>,
+        /// for an action that takes files
+        #[serde(default)]
+        files: Vec<std::path::PathBuf>,
     },
     /// play on the piano as you do, so that it counts
     PressKeys {
@@ -199,6 +203,62 @@ pub enum Request {
     Scroll { x: f32, y: f32, down: f32 },
     Type { text: String },
     PressKey { key: String },
+    // ---- the Studio; `app/songs.rs` does these ----
+    /// one of the songs there, or a copy of a piece
+    OpenSong {
+        #[serde(default)]
+        song: Option<String>,
+        #[serde(default)]
+        piece: Option<String>,
+    },
+    NewSong {
+        #[serde(default)]
+        title: String,
+        #[serde(default = "hundred")]
+        tempo: f32,
+        #[serde(default = "four")]
+        beats: u8,
+        /// what a beat is: 4 for a quarter note
+        #[serde(default = "quarter")]
+        unit: u32,
+        #[serde(default = "eight")]
+        bars: usize,
+        #[serde(default)]
+        key: Option<String>,
+    },
+    CloseSong,
+    /// all of it one step that can be undone
+    EditSong(SongEdit),
+    /// choose notes, a stretch or a chord in it; nothing, if none is said
+    Pick {
+        #[serde(default)]
+        notes: Option<Vec<u32>>,
+        #[serde(default)]
+        from: Option<f64>,
+        #[serde(default)]
+        to: Option<f64>,
+        #[serde(default)]
+        chord: Option<f64>,
+    },
+    /// have a pattern play the chords there, by its id or name; where you are,
+    /// if no place is said. To `listen` changes nothing
+    PlayPattern {
+        pattern: String,
+        #[serde(default)]
+        from: Option<f64>,
+        #[serde(default)]
+        to: Option<f64>,
+        #[serde(default)]
+        hands: String,
+        #[serde(default)]
+        listen: bool,
+    },
+    /// as a .mid or a .wav
+    ExportSong {
+        path: std::path::PathBuf,
+        #[serde(default)]
+        replace: bool,
+    },
     /// film a piece for a program listening on `port` of this computer; see
     /// `film.rs` for what is sent there
     Film(FilmRequest),
@@ -210,6 +270,9 @@ pub enum Request {
         what: Topic,
         #[serde(default)]
         piece: Option<String>,
+        /// of the Studio, with every note
+        #[serde(default = "yes")]
+        notes: bool,
     },
 }
 
@@ -236,6 +299,22 @@ fn a_second() -> f32 {
 
 fn half_a_second() -> f32 {
     0.5
+}
+
+fn hundred() -> f32 {
+    100.0
+}
+
+fn four() -> u8 {
+    4
+}
+
+fn quarter() -> u32 {
+    4
+}
+
+fn eight() -> usize {
+    8
 }
 
 fn moderate() -> f32 {
@@ -293,6 +372,12 @@ pub enum Topic {
     Pianos,
     /// of the window, as a file
     Picture,
+    /// the song on the workbench of the Studio
+    Studio,
+    /// all the songs there
+    Songs,
+    /// what can play the chords of a song
+    Patterns,
 }
 
 /// what can be done with a recording
@@ -310,6 +395,11 @@ impl Request {
         self.needs() == Some(Capability::Everything)
     }
 
+    /// one about the songs in the Studio
+    pub fn is_for_the_studio(&self) -> bool {
+        matches!(self.needs(), Some(Capability::ReadSongs | Capability::ChangeSongs))
+    }
+
     /// what the program must have asked for in its manifest
     fn needs(&self) -> Option<Capability> {
         match self {
@@ -324,6 +414,8 @@ impl Request {
             Request::SetTheme { keep: true, .. } => Some(Capability::Everything),
             Request::SetLook(_) | Request::SetTheme { .. } | Request::Hide { .. } | Request::Get { what: Topic::Look, .. } => Some(Capability::Look),
             Request::Film(_) => Some(Capability::Film),
+            Request::Get { what: Topic::Studio | Topic::Songs | Topic::Patterns, .. } | Request::ExportSong { .. } => Some(Capability::ReadSongs),
+            Request::OpenSong { .. } | Request::NewSong { .. } | Request::CloseSong | Request::EditSong(_) | Request::Pick { .. } | Request::PlayPattern { .. } => Some(Capability::ChangeSongs),
             Request::AddPiece { .. } => Some(Capability::AddPieces),
             Request::Say { .. } => None,
             Request::Get { what: Topic::State, .. } => Some(Capability::Events),
@@ -382,6 +474,7 @@ impl AppEvent {
         match self {
             AppEvent::NoteOn { .. } | AppEvent::NoteOff { .. } => Capability::Notes,
             AppEvent::KeyDown { .. } | AppEvent::KeyUp { .. } | AppEvent::Pedal { .. } => Capability::Keys,
+            AppEvent::StudioOpened { .. } | AppEvent::StudioChanged { .. } | AppEvent::StudioPicked { .. } | AppEvent::StudioClosed => Capability::ReadSongs,
             _ => Capability::Events,
         }
     }
@@ -398,7 +491,7 @@ impl Host {
             }
             let wanted = event.needs();
             let Ok(lines) = lines.lock() else { return };
-            let mut listeners = lines.iter().filter(|l| l.capabilities.contains(&wanted)).peekable();
+            let mut listeners = lines.iter().filter(|l| wanted.is_among(&l.capabilities)).peekable();
             if listeners.peek().is_none() {
                 return;
             }
@@ -415,12 +508,17 @@ impl Host {
     }
 
     fn someone_has(&self, capability: Capability) -> bool {
-        self.running.iter().any(|r| r.line.capabilities.contains(&capability))
+        self.running.iter().any(|r| capability.is_among(&r.line.capabilities))
     }
 
     /// is anyone following note by note?
     pub fn follows_notes(&self) -> bool {
         self.someone_has(Capability::Notes)
+    }
+
+    /// does anyone want to know what happens in the Studio?
+    pub fn follows_studio(&self) -> bool {
+        self.someone_has(Capability::ReadSongs)
     }
 
     /// is anyone listening to what you play?
@@ -646,7 +744,7 @@ fn understand(line: &str, capabilities: &[Capability]) -> (Option<Value>, Result
     };
     let id = said.get("id").filter(|id| id.is_number() || id.is_string()).cloned();
     let request = serde_json::from_value::<Request>(said).map_err(wrong).and_then(|request| match request.needs() {
-        Some(needed) if !capabilities.contains(&needed) => Err(format!("this needs the capability {}", needed.key())),
+        Some(needed) if !needed.is_among(capabilities) => Err(format!("this needs the capability {}", needed.key())),
         _ => Ok(request),
     });
     (id, request)

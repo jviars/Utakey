@@ -7,7 +7,7 @@ use crate::midi::{Hand, Score};
 use crate::render::gfx::{alpha, fade, mix, rgb, shadow, smooth, Shape};
 use crate::render::palette::{is_pale, rich, Palette, JET};
 use crate::render::piano::{is_black, KeyLight, KeyLights, PianoLayout};
-use crate::render::words::{Fonts, Weight};
+use crate::render::words::{letters_last, Fonts, Weight};
 use crate::render::theme::theme;
 use crate::settings::{NoteShape, NoteStyle};
 
@@ -111,7 +111,7 @@ impl Bar<'_> {
         }
     }
 
-    fn draw(&self, style: NoteStyle) {
+    fn draw(&self, style: NoteStyle, shadows: bool) {
         let r = self.shape.rect;
         let body = self.body();
         let veil = stops(self.field);
@@ -125,7 +125,7 @@ impl Bar<'_> {
             NoteStyle::Solid => self.shape.fill_with(&veil, |y| seen(body, y)),
             NoteStyle::Shaded => {
                 let middle = r.y + r.h / 2.0;
-                if r.y > self.field.ceiling {
+                if shadows && r.y > self.field.ceiling {
                     shadow(Rect::new(r.x, r.y + 5.0, r.w, r.h), RADIUS, 14.0, seen(Color::new(0.0, 0.0, 0.0, if self.palette.is_light() { 0.16 } else { 0.28 }), middle));
                 }
                 let (light, dark) = (mix(body, WHITE, 0.3), mix(body, JET, 0.18));
@@ -160,6 +160,8 @@ pub struct NoteLook<'a> {
     pub words: Option<(LabelKind, &'a Fonts)>,
     /// soft notes are paler than loud ones
     pub loudness: bool,
+    /// under the shaded ones
+    pub shadows: bool,
     /// only there to compare others with
     pub faint: bool,
     /// which of the notes are none of the piece's, if they are your own
@@ -181,68 +183,73 @@ impl NoteLook<'_> {
 /// Draw every note in the air at song time `t`. They run on above the ceiling
 /// and below the keys: what is drawn there afterwards covers them.
 pub fn draw_falling(score: &Score, t: f32, field: &FallField, layout: &PianoLayout, look: &NoteLook) {
-    let line = layout.top;
-    let palette = &look.palette;
     let quiet = if look.loudness { quietness(score) } else { [0.0; 128] };
     // whites first, so a black key's note is never hidden behind its neighbour
     for blacks in [false, true] {
-        for (i, n) in score.notes.iter().enumerate().filter(|(_, n)| is_black(n.p) == blacks) {
-            let bottom = line - (n.t - t) * field.speed - GAP;
-            let height = (n.d * field.speed - GAP * 2.0).max(5.0);
-            let top = bottom - height;
-            let w = layout.w[n.p as usize];
-            if bottom + w < field.ceiling || top - w > line {
-                continue;
-            }
-            let inset = if blacks { 0.0 } else { w * 0.05 };
-            let base = palette.hand(n.hand);
-            let color = match (blacks, n.hand) {
-                (false, _) => base,
-                _ if palette.is_light() => rich(base, 0.38, 0.6),
-                // black and white has no colour to make stronger
-                _ if palette.one_colour() => mix(base, JET, 0.2),
-                (true, Hand::L) => rich(base, 0.6, 0.42),
-                (true, Hand::R) => rich(base, 0.58, 0.45),
-            };
-            // towards the ground, but never so far that it is lost on it
-            let color = mix(color, palette.ground, 0.4 * quiet[(n.v * 127.0).round().clamp(0.0, 127.0) as usize]);
-            let wrong = look.wrong.get(i).is_some_and(|wrong| *wrong);
-            let color = if wrong { WRONG } else { color };
-            let plays = look.plays(n.hand) && !look.faint;
-            let rect = Rect::new(layout.x[n.p as usize] + inset, top, w - inset * 2.0, height);
-            let lean = match (look.shape, n.hand) {
-                (NoteShape::Straight, _) => 0.0,
-                (_, Hand::R) => rect.w * 0.3,
-                (_, Hand::L) => -rect.w * 0.3,
-            };
-            let bar = Bar {
-                shape: Shape::new(rect, RADIUS.min(w * 0.24)).leaning(lean),
-                color,
-                palette,
-                hollow: palette.one_colour() && n.hand == Hand::L && !wrong,
-                sounding: plays && !wrong && t >= n.t && t < n.t + n.d,
-                opacity: if plays { 1.0 } else if look.faint { 0.26 } else { 0.16 },
-                field,
-            };
-            // two black notes that touch would run into one
-            if blacks && palette.one_colour() {
-                let r = bar.shape.rect;
-                let around = Shape { rect: Rect::new(r.x - 1.5, r.y - 1.5, r.w + 3.0, r.h + 3.0), ..bar.shape };
-                around.fill_with(&stops(field), |y| fade(palette.ground, field.seen(y)));
-            }
-            bar.draw(look.style);
+        letters_last(|| draw_kind(blacks, score, t, field, layout, look, &quiet));
+    }
+}
 
-            // the words ride near the end that lands first, where the eye looks
-            let Some((kind, fonts)) = look.words.filter(|_| plays) else { continue };
-            let Some(text) = label_for(kind, n.p, score.key_sig, n.finger) else { continue };
-            let size = (rect.w * 0.62).clamp(9.0, 17.0);
-            let size = size * (rect.w * 0.92 / fonts.width(&text, size, Weight::Medium)).min(1.0);
-            let foot = bottom.min(line) - size * 0.45;
-            if foot - size > top && size >= 7.0 {
-                let clear = bar.hollow || (look.style == NoteStyle::Glass && !palette.is_light());
-                let ink = if clear && !bar.sounding { palette.line() } else if is_pale(bar.body()) { JET } else { WHITE };
-                fonts.centred(&text, rect.x + rect.w / 2.0, foot - size * 0.36, size, Weight::Medium, alpha(ink, 0.95 * field.seen(foot - size)));
-            }
+/// the notes of all the white keys, or of the black ones
+fn draw_kind(blacks: bool, score: &Score, t: f32, field: &FallField, layout: &PianoLayout, look: &NoteLook, quiet: &[f32; 128]) {
+    let line = layout.top;
+    let palette = &look.palette;
+    for (i, n) in score.notes.iter().enumerate().filter(|(_, n)| is_black(n.p) == blacks) {
+        let bottom = line - (n.t - t) * field.speed - GAP;
+        let height = (n.d * field.speed - GAP * 2.0).max(5.0);
+        let top = bottom - height;
+        let w = layout.w[n.p as usize];
+        if bottom + w < field.ceiling || top - w > line {
+            continue;
+        }
+        let inset = if blacks { 0.0 } else { w * 0.05 };
+        let base = palette.hand(n.hand);
+        let color = match (blacks, n.hand) {
+            (false, _) => base,
+            _ if palette.is_light() => rich(base, 0.38, 0.6),
+            // black and white has no colour to make stronger
+            _ if palette.one_colour() => mix(base, JET, 0.2),
+            (true, Hand::L) => rich(base, 0.6, 0.42),
+            (true, Hand::R) => rich(base, 0.58, 0.45),
+        };
+        // towards the ground, but never so far that it is lost on it
+        let color = mix(color, palette.ground, 0.4 * quiet[(n.v * 127.0).round().clamp(0.0, 127.0) as usize]);
+        let wrong = look.wrong.get(i).is_some_and(|wrong| *wrong);
+        let color = if wrong { WRONG } else { color };
+        let plays = look.plays(n.hand) && !look.faint;
+        let rect = Rect::new(layout.x[n.p as usize] + inset, top, w - inset * 2.0, height);
+        let lean = match (look.shape, n.hand) {
+            (NoteShape::Straight, _) => 0.0,
+            (_, Hand::R) => rect.w * 0.3,
+            (_, Hand::L) => -rect.w * 0.3,
+        };
+        let bar = Bar {
+            shape: Shape::new(rect, RADIUS.min(w * 0.24)).leaning(lean),
+            color,
+            palette,
+            hollow: palette.one_colour() && n.hand == Hand::L && !wrong,
+            sounding: plays && !wrong && t >= n.t && t < n.t + n.d,
+            opacity: if plays { 1.0 } else if look.faint { 0.26 } else { 0.16 },
+            field,
+        };
+        // two black notes that touch would run into one
+        if blacks && palette.one_colour() {
+            let r = bar.shape.rect;
+            let around = Shape { rect: Rect::new(r.x - 1.5, r.y - 1.5, r.w + 3.0, r.h + 3.0), ..bar.shape };
+            around.fill_with(&stops(field), |y| fade(palette.ground, field.seen(y)));
+        }
+        bar.draw(look.style, look.shadows);
+
+        // the words ride near the end that lands first, where the eye looks
+        let Some((kind, fonts)) = look.words.filter(|_| plays) else { continue };
+        let Some(text) = label_for(kind, n.p, score.key_sig, n.finger) else { continue };
+        let size = (rect.w * 0.62).clamp(9.0, 17.0);
+        let size = size * (rect.w * 0.92 / fonts.width(&text, size, Weight::Medium)).min(1.0);
+        let foot = bottom.min(line) - size * 0.45;
+        if foot - size > top && size >= 7.0 {
+            let clear = bar.hollow || (look.style == NoteStyle::Glass && !palette.is_light());
+            let ink = if clear && !bar.sounding { palette.line() } else if is_pale(bar.body()) { JET } else { WHITE };
+            fonts.centred(&text, rect.x + rect.w / 2.0, foot - size * 0.36, size, Weight::Medium, alpha(ink, 0.95 * field.seen(foot - size)));
         }
     }
 }
@@ -272,8 +279,8 @@ mod tests {
     use crate::midi::Note;
 
     fn played(loud: &[f32]) -> Score {
-        let note = |v: &f32| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: *v, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None };
-        Score { notes: loud.iter().map(note).collect(), division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0 }
+        let note = |v: &f32| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: *v, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None, soft: false };
+        Score { notes: loud.iter().map(note).collect(), division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default() }
     }
 
     #[test]

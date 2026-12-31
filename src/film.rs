@@ -172,7 +172,8 @@ impl Film {
     /// what to play while it is shown
     fn sound(&self) -> Take {
         let (from, frames) = (self.start.max(0.0), self.frames as f32 / self.fps as f32);
-        Take { from, to: self.start + frames - TAIL, before: (-self.start).max(0.0), after: TAIL, hands: (self.subject.look.left_hand, self.subject.look.right_hand) }
+        let look = &self.subject.look;
+        Take { from, to: self.start + frames - TAIL, before: (-self.start).max(0.0), after: TAIL, hands: (look.left_hand, look.right_hand), manner: look.manner(&self.subject.score), room: look.reverb_for(&self.subject.score.asks), tone: look.tone }
     }
 
     /// draw the next frame, in what the app wore when it was asked for

@@ -1,39 +1,55 @@
 //! Cards: what is laid over the whole window until you have answered it. They
 //! look and work the same on Home and in the player.
 
+use std::path::PathBuf;
+
 use macroquad::prelude::*;
 use serde_json::Value;
 
-use crate::app::App;
-use crate::extension::{Action, Extension, Source};
-use crate::fields::{self, Field, Kind};
+use crate::app::{file_name, in_a_row, App, Screen};
+use crate::extension::{is_extension, Action, Extension, Source};
+use crate::fields::{self, Kind};
 use crate::keys;
-use crate::landing::reached;
+use crate::landing::{add_file, reached};
+use crate::menu::choose_music;
 use crate::library::{describe_last_played, fmt_hours_minutes, Attempt, PieceEntry};
-use crate::render::gfx::{disc, fill, stroke};
+use crate::render::gfx::{disc, fill, mix, stroke, Shape};
 use crate::render::palette::SOFT;
 use crate::recordings::Takes;
 use crate::render::words::Weight;
 use crate::render::theme::theme;
-use crate::ui::{Face, Ui};
+use crate::ui::{draw_icon, Face, Icon, Ui};
 
 /// above everything else that floats
 const LAYER: u8 = 9;
 
 pub enum Card {
     /// before someone else's program runs for the first time; `then` is what
-    /// you were about to have it do, and with which piece
-    Allow { extension: Extension, then: Option<(Action, String)> },
+    /// you were about to have it do
+    Allow { extension: Extension, then: Option<Wish> },
     /// the choices that come with an action
-    Act { extension: Extension, action: Action, chosen: Vec<Value>, piece: String },
+    Act { extension: Extension, wish: Wish, chosen: Vec<Value> },
     RemoveExtension(Extension),
     /// a piece by its id, and what its names are being changed to
     Rename { piece: String, title: String, composer: String },
+    /// a song in the Studio
+    NameSong { song: String, title: String },
     RemovePiece(String),
     /// how a piece is coming along
     Progress(String),
     /// what you recorded of a piece
     Takes(Takes),
+    /// a place to drop a song
+    NewSong,
+}
+
+/// an action, and what it is to be done with
+pub struct Wish {
+    pub action: Action,
+    /// by its id
+    pub piece: String,
+    /// for an action that takes files
+    pub files: Vec<PathBuf>,
 }
 
 impl Card {
@@ -65,6 +81,32 @@ pub fn which(app: &App) -> u8 {
         Some(Card::RemovePiece(_)) => 6,
         Some(Card::Progress(_)) => 7,
         Some(Card::Takes(_)) => 8,
+        Some(Card::NewSong) => 9,
+        Some(Card::NameSong { .. }) => 10,
+    }
+}
+
+/// Files you chose or dropped. On Home music goes into the library, over a
+/// piece it opens. What only an extension has a use for comes on its card.
+pub fn take(app: &mut App, files: Vec<PathBuf>) {
+    let opens = app.screen == Screen::Player;
+    take_in(app, files, opens);
+}
+
+/// the same, but music opens wherever you are
+pub fn open(app: &mut App, files: Vec<PathBuf>) {
+    take_in(app, files, true);
+}
+
+fn take_in(app: &mut App, files: Vec<PathBuf>, opens: bool) {
+    for file in files {
+        if let Some((extension, action)) = app.taker(&file) {
+            app.hand_over(&extension, &action, file);
+        } else if is_extension(&file) || !opens {
+            add_file(app, &file);
+        } else {
+            app.import_and_open(&file);
+        }
     }
 }
 
@@ -142,20 +184,20 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
                 if yes {
                     app.allow_extension(&extension);
                 }
-                if let Some((action, piece)) = then.filter(|_| yes && app.host.is_running(&extension.id)) {
-                    app.act(&extension, &action, &piece);
+                if let Some(wish) = then.filter(|_| yes && app.host.is_running(&extension.id)) {
+                    app.wish(&extension, wish);
                 }
                 // which may have put up a card of its own
                 app.card.take()
             }
         },
-        Card::Act { extension, action, mut chosen, piece } => {
-            let title = app.library.piece(&piece).filter(|_| action.is_for_a_piece()).map(|p| p.title.clone()).unwrap_or_default();
-            match act(ui, place, &action, &mut chosen, &title) {
-                None => Some(Card::Act { extension, action, chosen, piece }),
+        Card::Act { extension, mut wish, mut chosen } => {
+            let title = app.library.piece(&wish.piece).filter(|_| wish.action.is_for_a_piece()).map(|p| p.title.clone()).unwrap_or_default();
+            match act(ui, place, &mut wish, &mut chosen, &title) {
+                None => Some(Card::Act { extension, wish, chosen }),
                 Some(yes) => {
                     if yes {
-                        app.perform(&extension, &action, &chosen, &piece);
+                        app.perform(&extension, &wish, &chosen);
                     }
                     None
                 }
@@ -196,7 +238,28 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
             let done = takes.draw(app, ui, card);
             (!done).then_some(Card::Takes(takes))
         }
-        Card::Rename { piece, mut title, mut composer } => match rename(ui, place, &mut title, &mut composer) {
+        Card::NewSong => match new_song(ui, place, &app.kinds_of_music()) {
+            None => Some(Card::NewSong),
+            Some(chosen) => {
+                if chosen {
+                    let files = choose_music(app);
+                    take(app, files);
+                }
+                // which may have put up a card of its own
+                app.card.take()
+            }
+        },
+        Card::NameSong { song, mut title } => match rename(ui, place, &mut [("rename-title", "Title", &mut title)]) {
+            None => Some(Card::NameSong { song, title }),
+            Some(yes) => {
+                if yes {
+                    app.rename_song(&song, &title);
+                }
+                ui.stop_typing();
+                None
+            }
+        },
+        Card::Rename { piece, mut title, mut composer } => match rename(ui, place, &mut [("rename-title", "Title", &mut title), ("rename-composer", "Composer", &mut composer)]) {
             None => Some(Card::Rename { piece, title, composer }),
             Some(yes) => {
                 if yes {
@@ -206,6 +269,62 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
                 None
             }
         },
+    }
+}
+
+/// true to choose a file, false to leave it; dropping one anywhere on the
+/// window does as well
+fn new_song(ui: &mut Ui, place: Place, kinds: &str) -> Option<bool> {
+    let inner = place.inner(500.0);
+    let (card, x) = place.card(ui, inner, 330.0);
+    ui.text("New song", x, card.y + 46.0, 20.0, Weight::Semi, 1.0);
+    let away = ui.icon(card.x + card.w - 36.0, card.y + 39.0, Icon::Close);
+    let drop = Rect::new(x, card.y + 74.0, inner, 224.0);
+    drop_zone(ui, drop);
+    let (cx, y) = (drop.x + drop.w / 2.0, drop.y);
+    draw_icon(Icon::Fetch, cx, y + 50.0, 30.0, ui.ink(1.0));
+    ui.centred(&format!("Drop a {kinds} file here"), cx, y + 94.0, 15.0, Weight::Medium, 1.0);
+    ui.centred("It goes into your library, with sheet music and falling notes.", cx, y + 118.0, 13.0, Weight::Regular, SOFT);
+    let w = ui.button_width(None, "Choose a file");
+    let choose = ui.button(Rect::new(cx - w / 2.0, y + 152.0, w, 40.0), None, "Choose a file", Face::Primary) || ui.clicked(drop);
+    if choose { Some(true) } else { away.then_some(false) }
+}
+
+/// the ground of a place to drop files on
+fn drop_zone(ui: &mut Ui, rect: Rect) {
+    let hover = ui.hover(rect);
+    Shape::new(rect, 16.0).fill(mix(theme().side, theme().panel, hover));
+    dashed(rect, 16.0, mix(theme().idle, theme().ink, hover * 0.5));
+}
+
+/// a line of dashes just inside a rounded box
+fn dashed(rect: Rect, radius: f32, color: Color) {
+    let (l, t, r, b) = (rect.x + 0.75, rect.y + 0.75, rect.x + rect.w - 0.75, rect.y + rect.h - 0.75);
+    let corner = |cx: f32, cy: f32, from: f32| (0..=8).map(move |i| vec2(cx, cy) + Vec2::from_angle((from + i as f32 * 11.25).to_radians()) * radius);
+    let around: Vec<Vec2> = corner(l + radius, t + radius, 180.0).chain(corner(r - radius, t + radius, 270.0)).chain(corner(r - radius, b - radius, 0.0)).chain(corner(l + radius, b - radius, 90.0)).chain([vec2(l, t + radius)]).collect();
+    let whole: f32 = around.windows(2).map(|p| p[0].distance(p[1])).sum();
+    // as many as fit, so that the last meets the first like any other
+    let step = whole / (whole / 11.0).round();
+    let (mut dash, mut along) = (vec![around[0]], 0.0);
+    for pair in around.windows(2) {
+        let (mut at, long) = (0.0, pair[0].distance(pair[1]));
+        while at < long {
+            let within = along % step;
+            let drawn = within < step * 0.55;
+            let left = if drawn { step * 0.55 - within } else { step - within };
+            let go = left.min(long - at).max(0.01);
+            (at, along) = (at + go, along + go);
+            let point = pair[0].lerp(pair[1], (at / long).min(1.0));
+            if drawn {
+                dash.push(point);
+            }
+            if go >= left - 0.001 {
+                if drawn {
+                    stroke(&dash, false, 1.5, color);
+                }
+                dash = vec![point];
+            }
+        }
     }
 }
 
@@ -249,20 +368,22 @@ fn allow(ui: &mut Ui, place: Place, extension: &Extension, again: bool) -> Optio
     answer(ui, card, "Not now", "Turn it on")
 }
 
-/// an integration's own card: a name, a sentence, and rows to choose from
-fn act(ui: &mut Ui, place: Place, action: &Action, chosen: &mut [Value], piece: &str) -> Option<bool> {
+/// An integration's own card: a name, a sentence, the files it is done with
+/// and rows to choose from.
+fn act(ui: &mut Ui, place: Place, wish: &mut Wish, chosen: &mut [Value], piece: &str) -> Option<bool> {
     let inner = place.inner(520.0);
-    // plain choices keep their even rows; anything else is as tall as it is
-    let plain = |c: &Field| c.kind == Kind::Options && c.options.len() <= 4 && c.hint.is_empty();
-    if !action.choices.iter().all(plain) {
-        return act_on_fields(ui, place, action, chosen, piece);
-    }
+    let action = &wish.action;
     let named = if piece.is_empty() { 0.0 } else { 26.0 };
     let hint = if action.hint.is_empty() { 0.0 } else { tall(ui, &action.hint, 14.0, inner) + 4.0 };
-    // a low window has the rows closer together, so that the buttons fit
-    let (count, rest) = (action.choices.len() as f32, 68.0 + named + hint + 92.0);
-    let row = ((place.sh - 16.0 - rest) / count.max(1.0)).clamp(66.0, 80.0);
-    let (card, x) = place.card(ui, inner, rest + count * row);
+    let files = if action.takes.is_empty() { 0.0 } else { files_height(wish.files.len()) };
+    let above = 68.0 + named + hint + files;
+    // Plain choices keep their even rows, closer together in a low window so
+    // that the buttons fit; anything else is as tall as it is
+    let even = action.choices.iter().all(|c| c.kind == Kind::Options && c.options.len() <= 4 && c.hint.is_empty());
+    let count = action.choices.len() as f32;
+    let row = ((place.sh - 16.0 - above - 92.0) / count.max(1.0)).clamp(66.0, 80.0);
+    let rows: f32 = if even { count * row + 92.0 } else { action.choices.iter().map(|c| fields::height(ui, c, inner)).sum::<f32>() + 96.0 };
+    let (card, x) = place.card(ui, inner, if even { above + rows } else { (above + rows).min(place.sh - 16.0) });
     ui.text(&ui.fonts.fit(&action.label, 20.0, Weight::Semi, inner), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
     let mut y = card.y + 68.0;
     if named > 0.0 {
@@ -273,54 +394,94 @@ fn act(ui: &mut Ui, place: Place, action: &Action, chosen: &mut [Value], piece: 
         ui.paragraph(&action.hint, x, y - 4.0, inner, 14.0, SOFT);
         y += hint;
     }
+    let mut choose = files > 0.0 && the_files(ui, &action.takes, &mut wish.files, x, y, inner);
+    y += files;
     for (choice, chosen) in action.choices.iter().zip(chosen) {
-        ui.text(&choice.label, x, y + 16.0, 14.0, Weight::Semi, 1.0);
-        let options: Vec<&str> = choice.options.iter().map(String::as_str).collect();
-        let current = choice.options.iter().position(|o| Some(o.as_str()) == chosen.as_str()).unwrap_or(0);
-        if let Some(i) = ui.segments(Rect::new(x, y + 26.0, inner, 38.0), &options, current) {
-            *chosen = Value::String(choice.options[i].clone());
+        if even {
+            ui.text(&choice.label, x, y + 16.0, 14.0, Weight::Semi, 1.0);
+            let options: Vec<&str> = choice.options.iter().map(String::as_str).collect();
+            let current = choice.options.iter().position(|o| Some(o.as_str()) == chosen.as_str()).unwrap_or(0);
+            if let Some(i) = ui.segments(Rect::new(x, y + 26.0, inner, 38.0), &options, current) {
+                *chosen = Value::String(choice.options[i].clone());
+            }
+            y += row;
+            continue;
         }
-        y += row;
-    }
-    let go = if action.button.is_empty() { "Start" } else { &action.button };
-    answer(ui, card, "Cancel", go)
-}
-
-fn act_on_fields(ui: &mut Ui, place: Place, action: &Action, chosen: &mut [Value], piece: &str) -> Option<bool> {
-    let inner = place.inner(520.0);
-    let named = if piece.is_empty() { 0.0 } else { 26.0 };
-    let hint = if action.hint.is_empty() { 0.0 } else { tall(ui, &action.hint, 14.0, inner) + 4.0 };
-    let fields: f32 = action.choices.iter().map(|c| fields::height(ui, c, inner)).sum();
-    let (card, x) = place.card(ui, inner, (68.0 + named + hint + fields + 96.0).min(place.sh - 16.0));
-    ui.text(&ui.fonts.fit(&action.label, 20.0, Weight::Semi, inner), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
-    let mut y = card.y + 68.0;
-    if named > 0.0 {
-        ui.text(&ui.fonts.fit(piece, 14.0, Weight::Regular, inner), x, y + 8.0, 14.0, Weight::Regular, SOFT);
-        y += named;
-    }
-    if hint > 0.0 {
-        ui.paragraph(&action.hint, x, y - 4.0, inner, 14.0, SOFT);
-        y += hint;
-    }
-    for (choice, chosen) in action.choices.iter().zip(chosen) {
         let (foot, set) = fields::draw(ui, choice, chosen, &format!("act/{}/{}", action.id, choice.id), (x, inner), y);
         y = foot;
         if let Some(set) = set {
             *chosen = set;
         }
     }
-    let go = if action.button.is_empty() { "Start" } else { &action.button };
-    answer(ui, card, "Cancel", go)
+    // there is nothing to start without a file
+    let without = files > 0.0 && wish.files.is_empty();
+    let go = if without { "Choose a file" } else if action.button.is_empty() { "Start" } else { &action.button };
+    let mut said = answer(ui, card, "Cancel", go);
+    if without && said == Some(true) {
+        (choose, said) = (true, None);
+    }
+    if choose {
+        let ends: Vec<&str> = action.takes.iter().map(String::as_str).collect();
+        wish.files = rfd::FileDialog::new().add_filter(kinds(&action.takes), &ends).pick_files().unwrap_or_default();
+    }
+    said
 }
 
-fn rename(ui: &mut Ui, place: Place, title: &mut String, composer: &mut String) -> Option<bool> {
+/// how many files of a card have a line of their own
+const LINES: usize = 3;
+
+fn files_height(count: usize) -> f32 {
+    match count {
+        0 => 138.0 + 18.0,
+        n => n.min(LINES) as f32 * 54.0 + if n > LINES { 26.0 } else { 0.0 } + 10.0,
+    }
+}
+
+/// a place to drop files, or the ones that are there; true to choose one
+fn the_files(ui: &mut Ui, takes: &[String], files: &mut Vec<PathBuf>, x: f32, y: f32, w: f32) -> bool {
+    if files.is_empty() {
+        let drop = Rect::new(x, y, w, 138.0);
+        drop_zone(ui, drop);
+        let cx = x + w / 2.0;
+        draw_icon(Icon::Fetch, cx, y + 42.0, 26.0, ui.ink(1.0));
+        ui.centred("Drop a file here", cx, y + 82.0, 15.0, Weight::Medium, 1.0);
+        ui.centred(&kinds(takes), cx, y + 105.0, 13.0, Weight::Regular, SOFT);
+        return ui.clicked(drop);
+    }
+    let mut gone = None;
+    for (i, file) in files.iter().take(LINES).enumerate() {
+        let line = Rect::new(x, y + i as f32 * 54.0, w, 46.0);
+        Shape::new(line, 12.0).fill(theme().side);
+        let cy = line.y + line.h / 2.0;
+        draw_icon(Icon::Note, x + 22.0, cy, 17.0, ui.ink(1.0));
+        let name = ui.fonts.fit(&file_name(file), 14.0, Weight::Medium, w - 90.0);
+        ui.text(&name, x + 42.0, cy + 5.0, 14.0, Weight::Medium, 1.0);
+        if ui.icon(x + w - 24.0, cy, Icon::Close) {
+            gone = Some(i);
+        }
+    }
+    if files.len() > LINES {
+        ui.text(&format!("and {} more", files.len() - LINES), x, y + LINES as f32 * 54.0 + 12.0, 13.0, Weight::Regular, SOFT);
+    }
+    if let Some(i) = gone {
+        files.remove(i);
+    }
+    false
+}
+
+/// "MP3, WAV or FLAC"
+fn kinds(takes: &[String]) -> String {
+    in_a_row(&takes.iter().map(|t| t.to_uppercase()).collect::<Vec<_>>())
+}
+
+fn rename(ui: &mut Ui, place: Place, fields: &mut [(&str, &str, &mut String)]) -> Option<bool> {
     let inner = place.inner(460.0);
-    let (card, x) = place.card(ui, inner, 312.0);
+    let (card, x) = place.card(ui, inner, 152.0 + 80.0 * fields.len() as f32);
     ui.text("Rename", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
     // Enter says yes, but not on the frame it only finished a field
     let enter = keys::pressed(KeyCode::Enter);
     let mut y = card.y + 72.0;
-    for (id, label, value) in [("rename-title", "Title", title), ("rename-composer", "Composer", composer)] {
+    for (id, label, value) in fields {
         ui.text(label, x, y + 14.0, 14.0, Weight::Semi, 1.0);
         ui.text_field(id, Rect::new(x, y + 24.0, inner, 42.0), value, "", None);
         y += 80.0;

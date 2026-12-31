@@ -5,7 +5,7 @@
 //!
 //! What stays yours is to say whether a program may run at all.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use macroquad::prelude::*;
@@ -16,12 +16,12 @@ use super::sounding::is_sound;
 use super::{App, Screen};
 use crate::registry::YOUR_THEME;
 use crate::pianos::{Piano, PIANOS};
-use crate::cards::{self, Card};
+use crate::cards::{self, Card, Wish};
 use crate::extension::{data_dir, is_extension, kept_as};
 use crate::fields::{Field, Kind};
 use crate::hand::Asker;
 use crate::host::{Request, TakeUse, Topic};
-use crate::input::InputNote;
+use crate::input::{InputNote, Role};
 use crate::keys;
 use crate::menubar::{self, Listed};
 use crate::pane::Pane;
@@ -46,6 +46,8 @@ enum Choice {
     Piano,
     /// a keyboard with lights
     Lights,
+    /// parts for its pedals and buttons to play
+    Controls,
 }
 
 struct Setting {
@@ -63,7 +65,7 @@ const fn set(name: &'static str, field: &'static str, about: &'static str, choic
 const LABELS: &[&str] = &["None", "English", "FixedDo", "MovableDo", "ScaleDegree", "FingerHints"];
 
 /// everything in Settings, page by page
-const SETTINGS: [Setting; 42] = [
+const SETTINGS: [Setting; 54] = [
     set("mode", "practice_mode", "How the piece is practised", Choice::Words(&["Watch", "Melody", "Rhythm", "Recital"])),
     set("hands", "hand_choice", "Which hand you play", Choice::Words(&["Both", "Left", "Right"])),
     set("speed", "tempo", "In percent of what is written", Choice::Number(25.0, 150.0, 100.0)),
@@ -75,6 +77,7 @@ const SETTINGS: [Setting; 42] = [
     set("sheet_music", "sheet_music", "Show the page above the falling notes", Choice::Switch),
     set("hide_top_bar", "focus", "Hide the bar at the top while the music plays", Choice::Switch),
     set("side_bar", "sidebar", "The names beside the icons at the side of Home", Choice::Switch),
+    set("studio_panel", "studio_panel", "What can be done with a song in the Studio, beside its notes", Choice::Switch),
     set("note_shape", "note_shape", "The ends of the falling notes", Choice::Words(&["Slanted", "Straight"])),
     set("note_style", "note_style", "The finish of the falling notes", Choice::Words(&["Solid", "Shaded", "Glass"])),
     set("hand_colours", "color_pair_id", "The colours of the two hands", Choice::Colours),
@@ -88,6 +91,7 @@ const SETTINGS: [Setting; 42] = [
     set("theme", "theme_id", "The colours of the page and its controls. For ones of your own, ask for “set_theme” with “keep”", Choice::Theme),
     set("show_card", "", "On Home, the piece you left off at", Choice::Part("card")),
     set("show_search", "", "On Home, the search", Choice::Part("search")),
+    set("show_recent", "", "On Home, the pieces you played last, at the side", Choice::Part("recent")),
     set("show_week", "", "On Home, this week's practice", Choice::Part("week")),
     set("show_names", "", "In the player's top row, the name of the piece", Choice::Part("names")),
     set("show_record", "", "In the player's top row, the record button", Choice::Part("record")),
@@ -97,12 +101,22 @@ const SETTINGS: [Setting; 42] = [
     set("darken", "darken", "How much", Choice::Number(0.0, 0.8, 1.0)),
     set("blur", "blur", "How blurred the wallpaper is", Choice::Number(0.0, 1.0, 1.0)),
     set("air_effect", "air_effect", "What drifts through the air", Choice::Words(&["None", "Mist", "Rain", "Snow"])),
+    set("quality", "quality", "How much work the picture is; plainer is smoother on a slow computer. How sharp it is changes when the app is next opened", Choice::Words(&["Best", "Fast"])),
     set("volume", "volume", "In percent", Choice::Number(0.0, 100.0, 100.0)),
     set("piano_sound", "sound_id", "What the piano sounds like", Choice::Sound),
+    set("piece_reverb", "piece_reverb", "The reverb the piece asks for comes first, where it asks for any. To change room or reverb while it does switches this off", Choice::Switch),
+    set("room", "room", "What the piano stands in", Choice::Words(&["None", "Room", "Hall", "Church"])),
+    set("reverb", "reverb", "How much of the room is heard, in percent", Choice::Number(0.0, 100.0, 100.0)),
+    set("piece_pedal", "piece_pedal", "The pedals written in the piece hold and soften its notes", Choice::Switch),
+    set("lift_quiet_pieces", "lift_quiet", "A piece that is written too softly to hear is played louder, with its louds and softs kept", Choice::Switch),
+    set("tone", "tone", "How bright the piano is, from -100 for dark to 100; 0 is as it was recorded", Choice::Number(-100.0, 100.0, 100.0)),
+    set("touch", "touch", "How your keyboard's touch is taken: Light is loud with little force, Even is the same for every key", Choice::Words(&["Light", "Normal", "Heavy", "Even"])),
+    set("controls", "controls", "The pedals, knobs and buttons of your keyboard that do something else than MIDI says, as {\"their number\": \"what they do\"}. Those left out do what they usually do", Choice::Controls),
+    set("swap_pedal", "contrary_pedal", "For a sustain pedal that works the wrong way round", Choice::Switch),
     set("hear_left_hand", "left_hand", "The left hand sounds", Choice::Switch),
     set("hear_right_hand", "right_hand", "The right hand sounds", Choice::Switch),
     set("typing_keys_play", "virtual_piano", "The computer's keyboard plays notes", Choice::Switch),
-    set("piano", "input_device", "The MIDI piano you play on", Choice::Piano),
+    set("piano", "input_device", "The one MIDI keyboard that is listened to. Null for all of them", Choice::Piano),
     set("lights", "output_device", "The MIDI keyboard that lights up", Choice::Lights),
     // these two aren't kept
     set("octave", "", "The octave the lower row of typing keys starts in", Choice::Number(0.0, 5.0, 1.0)),
@@ -236,7 +250,7 @@ impl App {
                     return Err(format!("“{}” is here already. Choose it with the setting “piano_sound”", piano.name));
                 }
             }
-            Request::UseExtension { extension, on, settings, action, choices, piece } => return self.use_extension(&extension, on, settings, action, choices, piece),
+            Request::UseExtension { extension, on, settings, action, choices, piece, files } => return self.use_extension(&extension, on, settings, action.map(|action| Asked { action, choices, piece, files })),
             Request::PressKeys { keys, seconds, velocity } => {
                 if keys.iter().any(|k| *k > 127) {
                     return Err("keys go up to 127".into());
@@ -293,6 +307,7 @@ impl App {
     /// does its answer come later, once it has been carried out?
     pub(super) fn answers_later(request: &Request) -> bool {
         matches!(request, Request::Click { .. } | Request::Point { .. } | Request::Scroll { .. } | Request::Type { .. } | Request::PressKey { .. } | Request::Get { what: Topic::Picture, .. })
+            || matches!(request, Request::ExportSong { path, .. } if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wav")))
     }
 
     /// Once a frame: keys are let go again, and those who asked for something
@@ -348,6 +363,7 @@ impl App {
             Choice::Sound => self.registry.sounds.iter().map(|s| (s.name.clone(), s.id.clone())).collect(),
             Choice::Piano => self.devices.pianos.iter().map(|d| same(&d.name)).collect(),
             Choice::Lights => self.devices.lights.iter().map(|d| same(&d.name)).collect(),
+            Choice::Controls => Role::ALL.iter().map(|r| same(&format!("{r:?}"))).collect(),
             Choice::Switch | Choice::Part(_) | Choice::Number(..) => Vec::new(),
         }
     }
@@ -389,6 +405,12 @@ impl App {
                 let whole = ["mistakes", "octave"].contains(&name);
                 Ok(if whole { json!(number.round() as u32) } else { json!(number / *scale as f64) })
             }
+            Choice::Controls => {
+                let words = || Role::ALL.map(|r| format!("{r:?}")).join(", ");
+                let parts: Result<std::collections::BTreeMap<u8, Role>, _> = serde_json::from_value(value.clone());
+                let parts = parts.ok().filter(|parts| parts.keys().all(|control| *control < 120));
+                parts.map(|parts| json!(parts)).ok_or_else(|| format!("“{name}” is like {{\"4\": \"Sustain\"}}, with numbers up to 119 and any of {}", words()))
+            }
             // these may also be nothing
             Choice::Piano | Choice::Lights if value.is_null() => Ok(Value::Null),
             choice => {
@@ -422,6 +444,11 @@ impl App {
         }
         let new: Settings = serde_json::from_value(all).map_err(|e| e.to_string())?;
         let old = std::mem::replace(&mut self.settings, new);
+        // to choose it is to want it, as in the pane
+        if !wants.contains_key("piece_reverb") && ["room", "reverb"].iter().any(|name| wants.contains_key(*name)) {
+            let (room, amount) = (self.settings.room, self.settings.reverb);
+            self.settings.choose_reverb(&self.song.score.asks, room, amount);
+        }
         self.base_octave = octave;
         parts.into_iter().for_each(|(part, shown)| self.show_part(part, shown));
         if wants.contains_key("theme") {
@@ -448,7 +475,7 @@ impl App {
         if new.practice_mode != old.practice_mode && new.practice_mode == crate::practice::PracticeMode::Recital {
             self.settings.tempo = 1.0;
         }
-        let practice = |s: &Settings| (s.practice_mode, s.hand_choice, s.max_loop_errors, s.metronome, s.count_in);
+        let practice = |s: &Settings| (s.practice_mode, s.hand_choice, s.max_loop_errors, s.metronome, s.count_in, s.piece_pedal, s.lift_quiet);
         if practice(&new) != practice(old) {
             self.apply_practice_setup();
         }
@@ -459,9 +486,8 @@ impl App {
         }
         self.audio.set_volume(new.volume);
         if new.input_device != old.input_device {
-            let index = self.devices.pianos.iter().find(|d| Some(&d.name) == new.input_device.as_ref()).map(|d| d.index);
-            if self.input.connect(index).is_err() {
-                self.settings.input_device = old.input_device.clone();
+            self.settings.input_device = old.input_device.clone();
+            if !self.choose_keyboard(new.input_device.clone()) {
                 self.say("That piano didn't answer. Another app may be using it");
             }
         }
@@ -500,6 +526,17 @@ impl App {
             self.choose_picture(path)?;
             return Ok(json!({ "event": "done", "kind": "wallpaper" }));
         }
+        if let Some((extension, action)) = self.taker(path) {
+            // the way it was set last, as long as it may run
+            let on = self.host.is_running(&extension.id);
+            if on {
+                let asked = Asked { action: action.id, choices: Map::new(), piece: None, files: vec![path.to_path_buf()] };
+                self.use_extension(&extension.id, None, Map::new(), Some(asked))?;
+            } else {
+                self.hand_over(&extension, &action, path.to_path_buf());
+            }
+            return Ok(json!({ "event": "done", "kind": "handed_over", "extension": extension.id, "waits_for_the_person": !on }));
+        }
         let piece = self.import_music(path)?;
         Ok(json!({ "event": "done", "kind": "piece", "piece": piece }))
     }
@@ -534,6 +571,7 @@ impl App {
                     "label": a.label,
                     "about": a.hint,
                     "with_a_piece": a.is_for_a_piece(),
+                    "takes_files": a.takes,
                     "choices": a.choices.iter().map(|f| told(f, now(&a.id, f))).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
             })
@@ -541,7 +579,7 @@ impl App {
         json!({ "event": "extensions", "extensions": all })
     }
 
-    fn use_extension(&mut self, id: &str, on: Option<bool>, settings: Map<String, Value>, action: Option<String>, choices: Map<String, Value>, piece: Option<String>) -> Result<Option<Value>, String> {
+    fn use_extension(&mut self, id: &str, on: Option<bool>, settings: Map<String, Value>, asked: Option<Asked>) -> Result<Option<Value>, String> {
         let extension = self.extensions.iter().find(|e| e.id == id).cloned().ok_or("there is no such extension. Ask for “extensions”")?;
         for (key, value) in settings {
             let field = extension.settings.iter().find(|f| f.id == key).ok_or(format!("it has no setting called “{key}”"))?;
@@ -560,10 +598,16 @@ impl App {
             }
             _ => {}
         }
-        let Some(action) = action else { return Ok(None) };
+        let Some(Asked { action, choices, piece, files }) = asked else { return Ok(None) };
         let action = extension.actions.iter().find(|a| a.id == action).cloned().ok_or(format!("it has no action called “{action}”"))?;
         if !self.host.is_running(id) {
             return Err("it is off. Turn it on first, which the person at the computer has to agree to".into());
+        }
+        if action.takes.is_empty() != files.is_empty() {
+            return Err(if files.is_empty() { format!("“files” must say with which files: {}", action.takes.join(", ")) } else { "it takes no files".into() });
+        }
+        if let Some(wrong) = files.iter().find(|f| !f.is_absolute() || !f.is_file() || !action.takes(f)) {
+            return Err(format!("{} isn't the whole path of a file it takes: {}", wrong.display(), action.takes.join(", ")));
         }
         let mut chosen = Vec::new();
         for field in &action.choices {
@@ -578,10 +622,20 @@ impl App {
             return Err(format!("it has no choice called “{unknown}”"));
         }
         let piece = piece.unwrap_or_else(|| self.song.piece_id.clone());
-        self.library.piece(&piece).ok_or("there is no such piece")?;
-        self.perform(&extension, &action, &chosen, &piece);
+        if action.is_for_a_piece() {
+            self.library.piece(&piece).ok_or("there is no such piece")?;
+        }
+        self.perform(&extension, &Wish { action, piece, files }, &chosen);
         Ok(None)
     }
+}
+
+/// an action of an extension, and what to do it with
+struct Asked {
+    action: String,
+    choices: Map<String, Value>,
+    piece: Option<String>,
+    files: Vec<PathBuf>,
 }
 
 /// a place in the window

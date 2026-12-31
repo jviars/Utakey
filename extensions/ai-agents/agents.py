@@ -33,8 +33,14 @@ HERE = Path(__file__).resolve().parent
 # the app, where nothing may be changed
 KEEP = Path(os.environ.get("SUBARASHI_DATA") or HERE)
 DOOR = Path(sys.argv[2]) if len(sys.argv) > 2 else KEEP / "door.json"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PATIENCE = 15
+# making a sound file takes longer than anything else
+MUCH_PATIENCE = 240
+
+
+def patience(request):
+    return MUCH_PATIENCE if request.get("do") == "export_song" else PATIENCE
 
 
 # ---- the side the player runs ----
@@ -59,7 +65,7 @@ class Bridge:
             self.waiting[number] = answer
             self.send({**request, "id": number})
         try:
-            return answer.get(timeout=PATIENCE)
+            return answer.get(timeout=patience(request))
         except queue.Empty:
             return {"event": "error", "about": "The player didn't answer in time. If its window is minimised, ask the person to bring it back"}
         finally:
@@ -146,14 +152,14 @@ class Trouble(Exception):
     """something to tell the agent, in words it can act on"""
 
 
-CLOSED = "Subarashi Player isn't open, or its AI agents extension is off. Ask the person to open the app and turn the extension on in Settings, under Extensions."
+CLOSED = "Subarashi Player isn't open, or its AI agents extension is off. Ask the person to open the app and turn it on under Extensions, which is on Home."
 
 
 def player(do, **details):
     try:
         door = json.loads(DOOR.read_text(encoding="utf-8"))
         with socket.create_connection(("127.0.0.1", door["port"]), timeout=5) as connection:
-            connection.settimeout(PATIENCE + 5)
+            connection.settimeout(patience({"do": do}) + 5)
             with connection.makefile("rw", encoding="utf-8", newline="\n") as line:
                 line.write(json.dumps({"key": door["key"], "request": {"do": do, **details}}) + "\n")
                 line.flush()
@@ -266,7 +272,7 @@ def practice_history(piece=None):
 
 
 def recordings(piece=None, notes_of=None):
-    piece = find_piece(piece)["piece"] if piece else state()["piece"]
+    piece = find_piece(piece)["piece"] if piece else piece_now()
     score = player("get", what="score", piece=piece)
     takes = player("get", what="recordings", piece=piece)["recordings"]
     bar_at = lambda t: max(1, sum(start <= t + 0.05 for start in score["bars"]))  # noqa: E731
@@ -328,11 +334,27 @@ def key_words(sharps):
     return f"{abs(sharps)} {kind}{'s' if abs(sharps) > 1 else ''}"
 
 
+def song_now():
+    """the song that is open in the Studio, if one is: it has the piano then"""
+    here = state()
+    return player("get", what="studio", notes=False) if here.get("song") else None
+
+
+def piece_now():
+    piece = state()["piece"]
+    if not piece:
+        raise Trouble("A song is open in the Studio, not a piece. Say which piece you mean")
+    return piece
+
+
 def go(bar=None, seconds=None):
     if bar is not None and seconds is not None:
         raise Trouble("Give a bar or seconds, not both")
     if bar is not None:
-        seconds = bar_start(score_of(), bar)
+        song = song_now()
+        if song and not 1 <= bar <= len(song["bar_seconds"]):
+            raise Trouble(f"“{song['title']}” has bars 1 to {len(song['bar_seconds'])}")
+        seconds = song["bar_seconds"][bar - 1] if song else bar_start(score_of(), bar)
     if seconds is not None:
         player("seek", to=seconds)
 
@@ -366,6 +388,9 @@ def go_to(bar=None, seconds=None):
 def loop_bars(from_bar, to_bar):
     if to_bar < from_bar:
         raise Trouble("to_bar comes before from_bar")
+    if song_now():
+        player("set_loop", bars=[from_bar, to_bar])
+        return state()
     score = score_of()
     start = bar_start(score, from_bar)
     bar_start(score, to_bar)
@@ -509,7 +534,7 @@ def starter_pieces(add=None):
 def bookmark(bar=None, seconds=None, remove=False):
     where = {key: value for key, value in (("bar", bar), ("at", seconds)) if value is not None}
     player("bookmark", remove=remove, **where)
-    here = state()["piece"]
+    here = piece_now()
     return {"bookmarks_at_seconds": round_all(find_piece(here)["bookmarks"])}
 
 
@@ -537,8 +562,8 @@ def list_extensions():
     return player("get", what="extensions")["extensions"]
 
 
-def use_extension(extension, on=None, settings=None, action=None, choices=None, piece=None):
-    wants = {"on": on, "settings": settings, "action": action, "choices": choices, "piece": find_piece(piece)["piece"] if piece else None}
+def use_extension(extension, on=None, settings=None, action=None, choices=None, piece=None, files=None):
+    wants = {"on": on, "settings": settings, "action": action, "choices": choices, "piece": find_piece(piece)["piece"] if piece else None, "files": [str(Path(file).expanduser()) for file in files] if files else None}
     return told(player("use_extension", extension=extension, **{key: value for key, value in wants.items() if value is not None}))
 
 
@@ -596,6 +621,181 @@ def press_key(key):
     return Picture()
 
 
+# ---- the Studio ----
+
+
+class Bars:
+    """where the bars of a song are. The player counts in quarter notes from the
+    beginning, an agent in bars and their beats"""
+
+    def __init__(self, song):
+        self.starts = song["bars"]
+        self.length = song["length"]
+        self.metres = song["metres"]
+
+    def metre(self, at):
+        return [m for m in self.metres if m["at"] <= at + 1e-6][-1]
+
+    def start(self, bar):
+        """it may be one after the end"""
+        if bar <= len(self.starts):
+            return self.starts[bar - 1]
+        last = self.metres[-1]
+        return self.length + (bar - 1 - len(self.starts)) * last["beats"] * 4 / last["unit"]
+
+    def place(self, bar, beat=1):
+        start = self.start(bar)
+        return start + (beat - 1) * 4 / self.metre(start)["unit"]
+
+    def beats(self, bar, count):
+        return count * 4 / self.metre(self.start(bar))["unit"]
+
+    def said(self, at):
+        """the bar and the beat of a place"""
+        bar = max(1, len([s for s in self.starts if s <= at + 1e-6]))
+        start = self.starts[bar - 1]
+        return {"bar": bar, "beat": round((at - start) * self.metre(start)["unit"] / 4 + 1, 3)}
+
+
+def the_song(notes=True):
+    song = player("get", what="studio", notes=notes)
+    if not song["song"]:
+        raise Trouble("No song is open in the Studio. list_songs says which there are; open_song and new_song open one")
+    return song, Bars(song)
+
+
+def list_songs():
+    songs = player("get", what="songs")["songs"]
+    now = player("get", what="studio", notes=False)["song"]
+    return {"open": now, "songs": [{"song": s["song"], "title": s["title"], "bars": s["bars"], "seconds": round(s["seconds"])} for s in songs]}
+
+
+def open_song(song=None, piece=None):
+    if piece:
+        return player("open_song", piece=find_piece(piece)["piece"])
+    if not song:
+        raise Trouble("Say which song, or which piece to make a copy of")
+    songs = player("get", what="songs")["songs"]
+    low = song.strip().lower()
+    found = [s for s in songs if s["song"] == song] or [s for s in songs if s["title"].lower() == low] or [s for s in songs if low in s["title"].lower()]
+    if len(found) != 1:
+        raise Trouble(("More than one song fits: " if found else f"There is no song “{song}”. There is: ") + "; ".join(f"{s['title']} ({s['song']})" for s in found or songs))
+    player("open_song", song=found[0]["song"])
+    return {"song": found[0]["song"], "title": found[0]["title"]}
+
+
+def new_song(title, beats_per_minute=100, time_signature="4/4", bars=8, key=None):
+    beats, unit = metre_of(time_signature)
+    return player("new_song", title=title, tempo=beats_per_minute * 4 / unit, beats=beats, unit=unit, bars=bars, **({"key": key} if key else {}))
+
+
+def read_song(from_bar=1, to_bar=None):
+    song, bars = the_song()
+    last = min(to_bar or from_bar + 7, from_bar + MOST_BARS - 1, len(bars.starts))
+    if from_bar > last:
+        raise Trouble(f"“{song['title']}” has bars 1 to {len(bars.starts)}")
+    first, end = bars.start(from_bar), bars.start(last + 1)
+    within = lambda at: first - 1e-6 <= at < end - 1e-6
+    unit = bars.metre(first)["unit"]
+    picked = song["picked"]
+    return {
+        "title": song["title"],
+        "bars": len(bars.starts),
+        "key": song["key"],
+        "beats_per_minute": round(song["tempo"] * unit / 4, 1),
+        "time_signature": "{beats}/{unit}".format(**bars.metre(first)),
+        "parts": [{"bar": bars.said(p["at"])["bar"], "name": p["name"]} for p in song["parts"]],
+        "chosen_by_the_person": picked if picked["what"] == "nothing" else {"what": picked["what"], "from": bars.said(picked["from"]), "to": bars.said(picked["to"]), "notes": picked["notes"][:200]},
+        "chords": [{**bars.said(c["at"]), "chord": c["chord"], "in_the_key": c["numeral"]} for c in song["chords"] if within(c["at"])],
+        "notes": [
+            {
+                "id": n["id"],
+                "pitch": note_name(n["pitch"]),
+                **bars.said(n["at"]),
+                "beats": round(n["length"] * unit / 4, 3),
+                "hand": "left" if n["hand"] == "L" else "right",
+                "loudness": round(n["velocity"], 2),
+            }
+            for n in song["notes"]
+            if within(n["at"])
+        ],
+    }
+
+
+def edit_song(label, remove=None, clear_bars=None, change=None, add=None, chords=None, title=None, beats_per_minute=None, key=None, bars=None, parts=None):
+    song, where = the_song()
+    edit = {"label": label}
+    unit = where.metre(0)["unit"]
+    if remove:
+        edit["remove"] = remove
+    if clear_bars:
+        edit["clear"] = [where.start(clear_bars["from_bar"]), where.start(clear_bars.get("to_bar", clear_bars["from_bar"]) + 1)]
+    hands = {"left": "L", "right": "R"}
+    there = {n["id"]: n for n in song["notes"]}
+    edit["set"] = []
+    for n in change or []:
+        if n["id"] not in there:
+            raise Trouble(f"There is no note {n['id']}. read_song gives their ids")
+        now = where.said(there[n["id"]]["at"])
+        bar, new = n.get("bar", now["bar"]), {"id": n["id"]}
+        if "bar" in n or "beat" in n:
+            new["at"] = where.place(bar, n.get("beat", now["beat"]))
+        if "beats" in n:
+            new["length"] = where.beats(bar, n["beats"])
+        if "pitch" in n:
+            new["pitch"] = pitch_of(n["pitch"])
+        if "hand" in n:
+            new["hand"] = hands[n["hand"]]
+        if "loudness" in n:
+            new["velocity"] = n["loudness"]
+        edit["set"].append(new)
+    edit["add"] = [
+        {
+            "at": where.place(n["bar"], n["beat"]),
+            "length": where.beats(n["bar"], n["beats"]),
+            "pitch": pitch_of(n["pitch"]),
+            "velocity": n.get("loudness", 0.63),
+            **({"hand": hands[n["hand"]]} if "hand" in n else {}),
+        }
+        for n in add or []
+    ]
+    edit["chords"] = []
+    for c in chords or []:
+        at = where.place(c["bar"], c.get("beat", 1))
+        until = at + where.beats(c["bar"], c["beats"]) if "beats" in c else where.start(c["bar"] + 1)
+        edit["chords"].append({"at": at, "until": until, "chord": c.get("chord"), "along": c.get("notes_go_along", True)})
+    if title:
+        edit["title"] = title
+    if beats_per_minute:
+        edit["tempo"] = beats_per_minute * 4 / unit
+    if key:
+        edit["key"] = key
+    if bars:
+        edit["bars"] = bars
+    if parts is not None:
+        edit["parts"] = [{"at": where.start(p["bar"]), "name": p["name"]} for p in parts]
+    done = player("edit_song", **edit)
+    # one for each in “add”, in the same order
+    return {"changed": done["changed"], "ids_of_added_notes": done["added"]} if done["changed"] else "Nothing is different: the song was that way already"
+
+
+def patterns():
+    return [{"pattern": p["pattern"], "name": p["name"], "group": p["group"], "time_signature": f"{p['beats']}/{p['unit']}"} for p in player("get", what="patterns")["patterns"]]
+
+
+def play_pattern(pattern, from_bar, to_bar, hands="both", listen=False):
+    _, where = the_song(notes=False)
+    if to_bar < from_bar:
+        raise Trouble("to_bar comes before from_bar")
+    player("play_pattern", pattern=pattern, **{"from": where.start(from_bar), "to": where.start(to_bar + 1)}, hands=hands, listen=listen)
+    return "It sounds now; nothing is changed" if listen else "It is in the song. One undo takes it back"
+
+
+def export_song(path, replace=False):
+    player("export_song", path=str(Path(path).expanduser()), replace=replace)
+    return "Saved"
+
+
 # ---- writing a midi file ----
 
 PER_BEAT = 480
@@ -618,13 +818,18 @@ def track(events):
     return b"MTrk" + len(body).to_bytes(4, "big") + body
 
 
-def midi_file(notes, beats_per_minute, time_signature, sharps):
+def metre_of(time_signature):
     try:
         beats, unit = (int(n) for n in time_signature.split("/"))
-        power = {1: 0, 2: 1, 4: 2, 8: 3, 16: 4}[unit]
-        assert 1 <= beats <= 32
-    except (ValueError, KeyError, AssertionError):
+        assert 1 <= beats <= 32 and unit in (1, 2, 4, 8, 16)
+    except (ValueError, AssertionError):
         raise Trouble(f"“{time_signature}” isn't a time signature. Write it like 4/4, 3/4 or 6/8") from None
+    return beats, unit
+
+
+def midi_file(notes, beats_per_minute, time_signature, sharps):
+    beats, unit = metre_of(time_signature)
+    power = {1: 0, 2: 1, 4: 2, 8: 3, 16: 4}[unit]
     a_beat = PER_BEAT * 4 // unit
     # the tempo in the file counts quarter notes, whatever the beat is
     a_quarter = round(60_000_000 / beats_per_minute * unit / 4)
@@ -678,6 +883,27 @@ NOTE = {
     "required": ["pitch", "bar", "beat", "beats"],
     "additionalProperties": False,
 }
+
+CHANGED_NOTE = {
+    "type": "object",
+    "description": "Only what is given changes",
+    "properties": {"id": kind("integer", "Its id, from read_song"), **NOTE["properties"]},
+    "required": ["id"],
+    "additionalProperties": False,
+}
+CHORD = {
+    "type": "object",
+    "properties": {
+        "bar": NOTE["properties"]["bar"],
+        "beat": NOTE["properties"]["beat"],
+        "beats": kind("number", "How many beats it lasts; the rest of its bar from the first beat if left out", exclusiveMinimum=0),
+        "chord": kind("string", "Like Am7, F#dim or C/E. Left out, the name goes and it is heard in the notes again"),
+        "notes_go_along": kind("boolean", "The notes there are moved to the new chord; true if left out"),
+    },
+    "required": ["bar"],
+    "additionalProperties": False,
+}
+SONG_BAR = kind("integer", "A bar of the song, counted from 1", minimum=1)
 
 X = kind("number", "Points from the left of the window, as in the picture look gives", minimum=0)
 Y = kind("number", "Points from the top", minimum=0)
@@ -783,7 +1009,7 @@ TOOLS = {
             "page": {**COLOUR, "description": "What everything lies on, very light or very dark, like #fbf6ec"},
             "ink": {**COLOUR, "description": "Words and the main buttons"},
             "accent": {**COLOUR, "description": "The bar that is played, and the keys that sound"},
-            "side": {**COLOUR, "description": "The bar at the side of Home"},
+            "side": {**COLOUR, "description": "The bar at the side of Home, which else has the colour of the page"},
             "panel": {**COLOUR, "description": "What stands out from the page a little"},
             "keep": kind("boolean", "Make it the person's own theme. True unless you say otherwise"),
         },
@@ -888,6 +1114,7 @@ TOOLS = {
             "action": kind("string", "The id of one of its actions"),
             "choices": kind("object", "For the action, by their ids. What is left out stays as it was last"),
             "piece": PIECE,
+            "files": kind("array", "For an action that takes files: their whole paths", items=kind("string", "A whole path")),
             "settings": kind("object", "Settings of its own to change, by their ids"),
             "on": kind("boolean", "Turn it on or off"),
         },
@@ -896,7 +1123,7 @@ TOOLS = {
     ),
     "add_file": (
         add_file,
-        "Add a file on this computer by its path: music (.mid, .musicxml, .mxl), a piano sound (.sf2), a picture for the wallpaper (.png, .jpg), or an extension (.spext, or the folder of one you have written).",
+        "Add a file on this computer by its path: music (.mid, .musicxml, .mxl), a piano sound (.sf2), a picture for the wallpaper (.png, .jpg), an extension (.spext, or the folder of one you have written), or a file that another extension takes: a recording of a piano (.mp3 and others) goes to mp3-to-midi, which writes a piece from it. That takes a minute or so, then it is in list_pieces.",
         {"path": kind("string", "The whole path")},
         ["path"],
         CHANGES,
@@ -907,6 +1134,79 @@ TOOLS = {
         {"download": kind("string", "The name of the one to download"), "stop": kind("string", "The name of one to stop downloading")},
         [],
         {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    ),
+    "list_songs": (list_songs, "The person's own songs in the Studio, where music is written and recorded, and which of them is open.", {}, [], READS),
+    "open_song": (
+        open_song,
+        "Open a song in the Studio, or a copy of a piece to work on. The piece itself stays as it is.",
+        {"song": kind("string", "Its id, its title, or part of the title"), "piece": PIECE},
+        [],
+        CHANGES,
+    ),
+    "new_song": (
+        new_song,
+        "Begin an empty song in the Studio.",
+        {
+            "title": kind("string", "What it is called", maxLength=120),
+            "beats_per_minute": kind("number", "100 if left out", minimum=20, maximum=400),
+            "time_signature": kind("string", "Like 4/4, 3/4 or 6/8; 4/4 if left out"),
+            "bars": kind("integer", "8 if left out; it grows as notes are added", minimum=1, maximum=1000),
+            "key": kind("string", "Like D major or F# minor"),
+        },
+        ["title"],
+        CHANGES,
+    ),
+    "read_song": (
+        read_song,
+        f"The song that is open in the Studio: its key, parts, chords, every note with its id, and what the person has chosen in it. Up to {MOST_BARS} bars at a time, 8 if to_bar is left out.",
+        {"from_bar": SONG_BAR, "to_bar": SONG_BAR},
+        [],
+        READS,
+    ),
+    "edit_song": (
+        edit_song,
+        "Change the song that is open in the Studio. Everything in one call is one step, which the person can undo. First notes go, then the others change, then new ones come, then chords.",
+        {
+            "label": kind("string", "What the step is called, a few words, such as Add a bass line", maxLength=60),
+            "remove": kind("array", "Notes to take out, by their ids", items=kind("integer", "An id from read_song"), maxItems=5000),
+            "clear_bars": {"type": "object", "description": "Empty these bars, the last one included", "properties": {"from_bar": SONG_BAR, "to_bar": SONG_BAR}, "required": ["from_bar"], "additionalProperties": False},
+            "change": {"type": "array", "items": CHANGED_NOTE, "maxItems": 5000},
+            "add": {"type": "array", "items": NOTE, "maxItems": 5000},
+            "chords": {"type": "array", "description": "Name chords, or change them", "items": CHORD, "maxItems": 1000},
+            "title": kind("string", "A new title", maxLength=120),
+            "beats_per_minute": kind("number", "A new tempo", minimum=20, maximum=400),
+            "key": kind("string", "Like D major or F# minor. It is how things are written; the notes stay"),
+            "bars": kind("integer", "How many bars it has. Notes after the last keep it longer", minimum=1, maximum=1000),
+            "parts": {
+                "type": "array",
+                "description": "Its parts, in place of the ones there are",
+                "items": {"type": "object", "properties": {"bar": SONG_BAR, "name": kind("string", "Like Verse or Chorus", maxLength=40)}, "required": ["bar", "name"], "additionalProperties": False},
+                "maxItems": 100,
+            },
+        },
+        ["label"],
+        CHANGES,
+    ),
+    "list_patterns": (patterns, "Ways of playing chords, such as rolling eighths or a waltz, for play_pattern.", {}, [], READS),
+    "play_pattern": (
+        play_pattern,
+        "Have a pattern play the chords that are written in some bars of the open song, in place of the notes there. Name the chords first with edit_song.",
+        {
+            "pattern": kind("string", "Its id or name, from list_patterns. It has to have the time signature of the song"),
+            "from_bar": SONG_BAR,
+            "to_bar": SONG_BAR,
+            "hands": one_of("Only what this hand plays; both if left out", "both", "left", "right"),
+            "listen": kind("boolean", "Only let it be heard, and change nothing"),
+        },
+        ["pattern", "from_bar", "to_bar"],
+        CHANGES,
+    ),
+    "export_song": (
+        export_song,
+        "Save the open song as a MIDI file, or as a sound file with the piano the app plays with.",
+        {"path": kind("string", "The whole path, ending in .mid or .wav"), "replace": kind("boolean", "Write over the file that is there")},
+        ["path"],
+        DELETES,
     ),
     "look": (look, "A picture of the window as the person sees it now.", {}, [], READS),
     "click": (click, "Click in the window, or drag if to_x and to_y are given. Returns a picture of what came of it. For whatever no other tool does; look first to see where things are.", {"x": X, "y": Y, "to_x": X, "to_y": Y}, ["x", "y"], DELETES),
@@ -920,6 +1220,7 @@ ADVICE = (
     "Subarashi Player is a piano practice app on this computer: notes fall onto a keyboard, with sheet music above. "
     "Start with get_state or list_pieces. To set up practice of a hard spot: open_piece, loop_bars, then set_practice with a lower speed. "
     "practice_history, recordings and the bars_that_go_wrong in list_pieces show what went badly; write_piece makes an exercise for it, and write_on_music leaves a remark where it belongs. "
+    "The Studio is where the person writes and records songs of their own: read_song shows the open one and what is chosen in it, edit_song changes it, play_pattern has the piano play its chords, and play and pause work there too. "
     "Everything the person can do here, you can do too: get_settings and change_settings reach every setting, list_commands and run_command every menu, use_extension the other extensions. "
     "For anything left, look shows you the window and click, scroll, type_text and press_key use it. Only the person can agree to a program being turned on or removed. "
     "The person sees and hears everything you do in the player, so say what you are about to do, and ask before you delete something."

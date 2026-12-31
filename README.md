@@ -14,6 +14,11 @@ that sounds, turning the page a bar early — click it anywhere to jump there.
 Everything there is to set is in one place, Settings: on Home from the side, and
 beside the music while it plays, so what you change shows at once.
 
+Two more places are on Home. **Piano** is an instrument to sit down at: choose a
+piano, its room and its tone, and play it with a MIDI keyboard, the mouse or the
+typing keys. The **Studio** is for songs of your own: record or draw notes, write
+chords and have the piano play them, and save the song as MIDI or as sound.
+
 It is made to be added to. [Extensions](#extensions) can follow what you play,
 show panels, write on the music, bring sounds, pieces and wallpapers, or hand the
 player over to an AI agent, and a new one starts with a click.
@@ -45,6 +50,15 @@ to run.
   mouse on the keys themselves
 - Lighted-keyboard output: keys light on supported hardware for the notes
   the music is waiting for
+- Piano: every piano you have in a row, with tone, touch, room and reverb beside it.
+  Pedals and other controls of a MIDI keyboard work as the standard has them, half
+  pedalling included, and each can be given another part to play: move it once and
+  choose. What you just played can be kept as a song without having pressed record
+- Studio: a piano roll with a line of chords and one of parts above it, and loudness
+  and pedal below. Record with a count-in, on top of what is there; put notes on the
+  beat, by as much as you like; change a chord and its notes come along. Playing
+  patterns, from ballads to stride, play the chords you wrote; find one by tapping its
+  rhythm, or save bars of your own as one. Any piece can be opened there as a copy
 - Trouble spots: bars you often get wrong are marked under the timeline. Click
   one and it goes round until it sits
 - Speed trainer: a loop starts slowly and gets faster each time you play it well
@@ -55,7 +69,13 @@ to run.
   auto-restart after a chosen number of mistakes), a bar counted in before the
   music, bookmarks within a piece, a metronome that follows the time
   signature, speed from 25% to 150%
-- The sustain pedal of a MIDI keyboard holds the notes you play
+- Reverb: the piano stands in a room, a hall, a church or nothing at all, and you
+  choose how much of it you hear. It works with every piano sound. A MIDI file that
+  asks for reverb of its own gets it, until you choose something else
+- All three pedals of a MIDI piano: sustain, sostenuto and soft. Without one, hold
+  Tab. Those written in a piece are followed, or not if you'd rather
+- Made for a steady 60 frames a second. On a slower computer, choose Fast under
+  Settings → Look → Graphics; the player offers it when it falls behind
 - Labels your way: note names in English or fixed-do or movable-do, scale
   numbers, octave numbers, finger hints where the file carries them — written
   on the falling bars or on the keys themselves, or not at all
@@ -107,23 +127,29 @@ themes, wallpapers, hand colours, piano sounds and pieces. **Integrations** are
 programs in any language that follow the music and your playing. They can show
 panels and pages of their own, put buttons in the player's top row, write and draw
 on the notes, light keys, play sounds, set up practice, change the colours, hide
-parts of the app and make films. Each has a page in the player with its settings,
-and says what it may do before it runs.
+parts of the app and make films. **Extensions**, on Home, shows them all; each has
+a page there with pictures and its settings, and says what it may do before it runs.
 
-To write one, open Extensions, press **Make one**, then **New extension**: you get
-one that works, in Python, that starts again whenever you save.
+To write one, press **New** on Home, then **New extension**: you get one that
+works, in Python, that starts again whenever you save.
 [The guide](examples/README.md) explains everything there is.
 
 These come with the player, in `extensions/`, and are off until you switch them
-on. They need Python 3.8 or later on the computer.
+on. All but MP3 to MIDI need Python 3.8 or later on the computer.
 
 - **Chord names** writes the name of each chord over the falling notes, names what
   you hold down, and lists the chords of a piece.
+- **Chord ideas** suggests the next chord for a song in the Studio, or another one
+  in its place, with a word on what it does. Hear it first, then click it in.
 - **Ear training** plays intervals, chords and melodies to recognise. What you
   miss comes back.
 - **Daily goal** keeps count of today's minutes on Home, and suggests the passage
   most worth another look.
-
+- **MP3 to MIDI** turns a recording of a piano into a piece to practise, with bars,
+  a key and a part for each hand. Drop an MP3, WAV, FLAC, M4A or OGG on the window,
+  or choose it under **New song**. Two models can listen, Transkun (58 MB) and
+  ByteDance's (154 MB); one is downloaded the first time you use it, and the
+  recording never leaves the computer. It is best with a piano on its own.
 - **Video export** turns a piece, or only its loop, into an MP4 that looks the
   way the player looks: 1080p, 1440p, 4K or tall, at 30 or 60 frames a second,
   with or without the title and the sheet music at the top.
@@ -145,8 +171,10 @@ cargo build --release
 cargo run
 ```
 
-The logo in `assets/branding` is the app's face: on a white tile with round
-corners as the icon, and with nothing behind it inside the app. Windows
+The logo in `assets/branding` is the app's face: on a tile with round corners as
+the icon, white or black as the computer is set, and with nothing behind it
+inside the app. On a Mac the icon in the Dock changes while the app is open; when
+it is closed it follows the icon style in System Settings, under Appearance. Windows
 builds embed the icon in the exe automatically, and
 `sh packaging/make_macos_app.sh` produces a real `Subarashi Player.app`
 with the icon in the Dock and the extensions inside. On Windows,
@@ -161,6 +189,10 @@ it on, everything goes where it goes at once.
 `sh packaging/make_spext.sh extensions/video-export` packs an extension's
 folder into one `.spext` file, in `packaging/dist/`, as **Pack it** does on the
 page of one you are writing.
+
+MP3 to MIDI runs a program of its own, from `programs/mp3-to-midi`. The packages
+above build it too; to have it in a checkout, run `sh packaging/build_programs.sh`,
+which fetches the newer Rust it needs.
 
 Everything needed is bundled: the Canon in D, the pieces to start with, the soundfont, the music and
 interface fonts. It takes Rust 1.87+, and on Debian `libasound2-dev`,

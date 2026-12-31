@@ -24,7 +24,7 @@ use crate::render::piano::{is_black, PianoLayout, HIGHEST, LOWEST};
 use crate::render::wallpaper::open_picture;
 use crate::render::theme::{theme, Theme};
 use crate::render::words::{Fonts, Weight};
-use crate::ui::{Face, Icon, Scroll, Ui};
+use crate::ui::{draw_icon, Face, Icon, Scroll, Ui};
 
 /// under Settings, the results, menus and cards
 const LAYER: u8 = 3;
@@ -36,6 +36,9 @@ const GAP: f32 = 12.0;
 /// more than this is no longer a panel
 const MOST_BLOCKS: usize = 40;
 const MOST_PANELS: usize = 3;
+const MOST_ITEMS: usize = 60;
+/// so many of them fit beside Edit and Patterns
+const MOST_IN_STUDIO: usize = 2;
 const MOST_MARKS: usize = 4000;
 /// a key that should not have been pressed
 const WRONG: Color = rgb(0xF0846B);
@@ -57,6 +60,8 @@ pub enum Place {
     Side,
     /// a page of its own, with a line in the bar at the side of Home
     Page,
+    /// in the panel beside a song in the Studio, after Edit and Patterns
+    Studio,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -108,6 +113,8 @@ pub enum Block {
     /// two words to a line, one at either end
     Rows { rows: Vec<(String, String)> },
     Buttons { buttons: Vec<Press> },
+    /// things to choose from, one to a line
+    List { items: Vec<Item> },
     /// something to set; see `fields.rs`
     Field {
         #[serde(flatten)]
@@ -147,6 +154,19 @@ pub struct Press {
     /// the one you most likely want
     #[serde(default)]
     pub primary: bool,
+}
+
+/// one line of a list. The event says its id; the value is "play" if it was
+/// the circle in front of it that was pressed
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
+    /// it can be heard first
+    #[serde(default)]
+    pub play: bool,
 }
 
 /// a word written at a moment of the piece
@@ -364,6 +384,7 @@ impl Panels {
                     }
                 }
                 Block::Buttons { buttons } if buttons.len() > 12 => return Err("a row of buttons may have up to 12".into()),
+                Block::List { items } if items.len() > MOST_ITEMS => return Err(format!("a list may have up to {MOST_ITEMS} lines")),
                 Block::Bars { values, .. } if values.len() > 31 => return Err("a chart may have up to 31 bars".into()),
                 Block::Keys { from, to, .. } => {
                     // whole keys at either end, and at least an octave to play on
@@ -451,9 +472,20 @@ impl Panels {
 
     /// the pages extensions have beside Home
     pub fn pages(&self) -> Vec<Page> {
+        self.at(Place::Page)
+    }
+
+    /// and the ones in the Studio
+    pub fn in_studio(&self) -> Vec<Page> {
+        let mut all = self.at(Place::Studio);
+        all.truncate(MOST_IN_STUDIO);
+        all
+    }
+
+    fn at(&self, place: Place) -> Vec<Page> {
         let title = |o: &Open| if o.panel.title.is_empty() { o.name.clone() } else { o.panel.title.clone() };
         let page = |o: &Open| Page { by: o.by.clone(), id: o.panel.panel.clone(), title: title(o), icon: Icon::called(&o.panel.icon).unwrap_or(Icon::Tiles) };
-        self.open.iter().filter(|o| o.panel.place == Place::Page).map(page).collect()
+        self.open.iter().filter(|o| o.panel.place == place).map(page).collect()
     }
 
     /// what was written on the last piece means nothing on the next
@@ -557,7 +589,7 @@ impl Open {
             Place::Player => screen == Screen::Player,
             Place::Home => screen == Screen::Library,
             Place::Everywhere => true,
-            Place::Side | Place::Page => false,
+            Place::Side | Place::Page | Place::Studio => false,
         }
     }
 }
@@ -730,6 +762,35 @@ fn blocks(ui: &mut Ui, blocks: &mut [Block], (by, panel): (&str, &str), (x, w): 
                 }
                 y += buttons.len().div_ceil(columns) as f32 * 44.0 + 2.0;
             }
+            Block::List { items } => {
+                for item in items {
+                    let row = Rect::new(x - 8.0, y, w + 16.0, 46.0);
+                    let circle = Rect::new(x, y + 8.0, 30.0, 30.0);
+                    let hover = ui.hover(row);
+                    fill(row.x, row.y, row.w, row.h, 10.0, ui.ink(0.05 * hover));
+                    let mut left = x;
+                    let mut played = false;
+                    if item.play {
+                        let over = ui.hover(circle);
+                        disc(x + 15.0, y + 23.0, 15.0, ui.tone(mix(theme().panel, theme().chosen, over)));
+                        draw_icon(Icon::Play, x + 15.5, y + 23.0, 13.0, ui.ink(1.0));
+                        played = ui.clicked(circle);
+                        left += 41.0;
+                    }
+                    let room = x + w - left;
+                    let taken = ui.text(&ui.fonts.fit(&item.label, 14.0, Weight::Medium, room), left, y + 28.0, 14.0, Weight::Medium, 1.0);
+                    if !item.detail.is_empty() && room - taken > 40.0 {
+                        ui.text_right(&ui.fonts.fit(&item.detail, 12.5, Weight::Regular, room - taken - 12.0), x + w, y + 27.5, 12.5, Weight::Regular, SOFT);
+                    }
+                    if played {
+                        tell(&item.id, json!("play"));
+                    } else if ui.clicked(row) {
+                        tell(&item.id, Value::Null);
+                    }
+                    y += 46.0;
+                }
+                y += 6.0;
+            }
             Block::Field { field, value } => {
                 let now = field.value(value.as_ref());
                 let (foot, set) = fields::draw(ui, field, &now, &format!("{by}/{panel}/{}", field.id), (x, w), y);
@@ -869,18 +930,23 @@ pub fn on_the_music(app: &App, ui: &Ui, piano: &PianoLayout, field: &FallField, 
     }
 }
 
-/// The small pictures extensions are known by, read once.
+/// The small pictures extensions are known by, and the large ones that show
+/// them at work, each read once.
 #[derive(Default)]
-pub struct Badges(BTreeMap<String, Option<Texture2D>>);
+pub struct Badges {
+    small: BTreeMap<String, Option<Texture2D>>,
+    large: BTreeMap<(String, usize), Option<Texture2D>>,
+}
 
 impl Badges {
     /// an extension changed, and its picture may have too
     pub fn forget(&mut self, id: &str) {
-        self.0.remove(id);
+        self.small.remove(id);
+        self.large.retain(|(of, _), _| of != id);
     }
 
     pub fn of(&mut self, extension: &Extension) -> Option<Texture2D> {
-        const ACROSS: u32 = 160;
+        const ACROSS: u32 = 200;
         let read = || {
             let picture = open_picture(extension.icon.as_ref()?).ok()?;
             let small = ::image::DynamicImage::ImageRgb8(picture).resize_to_fill(ACROSS, ACROSS, ::image::imageops::FilterType::Lanczos3).to_rgba8();
@@ -888,7 +954,21 @@ impl Badges {
             texture.set_filter(FilterMode::Linear);
             Some(texture)
         };
-        self.0.entry(extension.id.clone()).or_insert_with(read).clone()
+        self.small.entry(extension.id.clone()).or_insert_with(read).clone()
+    }
+
+    /// one of the pictures of it at work
+    pub fn picture(&mut self, extension: &Extension, which: usize) -> Option<Texture2D> {
+        /// as wide as they are ever shown
+        const ACROSS: u32 = 1280;
+        let read = || {
+            let picture = ::image::DynamicImage::ImageRgb8(open_picture(extension.pictures.get(which)?).ok()?);
+            let picture = if picture.width() > ACROSS { picture.resize(ACROSS, u32::MAX, ::image::imageops::FilterType::Lanczos3) } else { picture };
+            let texture = Texture2D::from_rgba8(picture.width() as u16, picture.height() as u16, &picture.to_rgba8());
+            texture.set_filter(FilterMode::Linear);
+            Some(texture)
+        };
+        self.large.entry((extension.id.clone(), which)).or_insert_with(read).clone()
     }
 }
 

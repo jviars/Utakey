@@ -1,5 +1,10 @@
 //! Setting type. Sharps, flats and naturals come from the music font, since
-//! the interface font hasn't got them.
+//! the interface font hasn't got them. Neither has it Japanese, Korean, Greek
+//! and so on, which come from a font the computer has already.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use macroquad::prelude::*;
 
@@ -13,11 +18,121 @@ pub enum Weight {
     Semi,
 }
 
+pub const REGULAR: &[u8] = include_bytes!("../../assets/fonts/inter-v21-latin-regular.ttf");
+pub const MEDIUM: &[u8] = include_bytes!("../../assets/fonts/inter-v21-latin-500.ttf");
+pub const MUSIC: &[u8] = include_bytes!("../../assets/Bravura.otf");
+
 #[derive(Clone)]
 pub struct Fonts {
-    pub regular: Font,
-    pub medium: Font,
+    regular: Font,
+    medium: Font,
     pub music: Font,
+    borrowed: Rc<RefCell<Borrowed>>,
+}
+
+/// Where a letter comes from
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Source {
+    Ours,
+    Music,
+    /// which of the computer's own fonts
+    Theirs(usize),
+}
+
+/// Fonts that come with the computer, the first that has a letter being used
+const THEIRS: &[&str] = if cfg!(target_os = "macos") {
+    &[
+        "/System/Library/Fonts/HelveticaNeue.ttc",
+        "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    ]
+} else if cfg!(windows) {
+    &[
+        "C:/Windows/Fonts/segoeui.ttf",
+        "C:/Windows/Fonts/YuGothM.ttc",
+        "C:/Windows/Fonts/malgun.ttf",
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/msgothic.ttc",
+    ]
+} else {
+    &[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    ]
+};
+
+/// What was found in them so far. None is opened before a letter needs it.
+#[derive(Default)]
+struct Borrowed {
+    known: HashMap<char, Source>,
+    letters: HashMap<usize, HashSet<u32>>,
+    fonts: HashMap<usize, Font>,
+}
+
+/// every letter there is in a font
+fn letters_in(font: &[u8]) -> HashSet<u32> {
+    let mut all = HashSet::new();
+    if let Some(map) = ttf_parser::Face::parse(font, 0).ok().and_then(|face| face.tables().cmap) {
+        for table in map.subtables.into_iter().filter(|t| t.is_unicode()) {
+            table.codepoints(|c| {
+                if table.glyph_index(c).is_some_and(|glyph| glyph.0 != 0) {
+                    all.insert(c);
+                }
+            });
+        }
+    }
+    all
+}
+
+impl Borrowed {
+    fn source(&mut self, ch: char) -> Source {
+        if ch.is_ascii() {
+            return Source::Ours;
+        }
+        if is_accidental(ch) {
+            return Source::Music;
+        }
+        if let Some(known) = self.known.get(&ch) {
+            return *known;
+        }
+        let ours = ttf_parser::Face::parse(REGULAR, 0).is_ok_and(|face| face.glyph_index(ch).is_some());
+        let mut theirs = || {
+            (0..THEIRS.len()).find(|i| {
+                let letters = self.letters.entry(*i).or_insert_with(|| std::fs::read(THEIRS[*i]).map(|font| letters_in(&font)).unwrap_or_default());
+                letters.contains(&(ch as u32))
+            })
+        };
+        let source = if ours { Source::Ours } else { theirs().map_or(Source::Ours, Source::Theirs) };
+        self.known.insert(ch, source);
+        source
+    }
+
+    /// one of the computer's fonts, opened when it is first asked for
+    fn font(&mut self, which: usize) -> Option<Font> {
+        if let Some(font) = self.fonts.get(&which) {
+            return Some(font.clone());
+        }
+        let loaded = std::fs::read(THEIRS[which]).ok().and_then(|bytes| load(&bytes));
+        match &loaded {
+            Some(font) => _ = self.fonts.insert(which, font.clone()),
+            // it can't be used after all, so don't come back to it
+            None => {
+                self.letters.insert(which, HashSet::new());
+                self.known.retain(|_, source| *source != Source::Theirs(which));
+            }
+        }
+        loaded
+    }
+}
+
+fn load(bytes: &[u8]) -> Option<Font> {
+    let mut font = load_ttf_font_from_bytes(bytes).ok()?;
+    font.set_filter(FilterMode::Linear);
+    Some(font)
 }
 
 /// Letters are drawn from a copy at least twice their size, so they can sit
@@ -37,10 +152,64 @@ fn closer(size: f32, weight: Weight) -> f32 {
     }
 }
 
+/// Some letters of one font, ready to be drawn
+struct Letters {
+    text: String,
+    font: Font,
+    /// the same for all that share a font
+    kind: usize,
+    at: Vec2,
+    raster: (u16, f32),
+    color: Color,
+}
+
+thread_local! {
+    /// letters that wait for the shapes, while they do
+    static WAITING: RefCell<Option<Vec<Letters>>> = const { RefCell::new(None) };
+}
+
+/// The graphics chip is told what to draw in steps, and going from shapes to
+/// letters or back is another one. A page of music does so hundreds of times,
+/// and telling takes far longer than drawing. So within `draw` the letters wait
+/// until all the shapes are there: only for what no shape is meant to cover.
+pub fn letters_last(draw: impl FnOnce()) {
+    if WAITING.with_borrow(Option::is_some) {
+        return draw();
+    }
+    WAITING.set(Some(Vec::new()));
+    draw();
+    let mut waiting = WAITING.take().unwrap_or_default();
+    waiting.sort_by_key(|letters| letters.kind);
+    for letters in &waiting {
+        letters.draw();
+    }
+}
+
+impl Letters {
+    /// gives how wide they were
+    fn draw(&self) -> f32 {
+        let (font_size, font_scale) = self.raster;
+        draw_text_ex(&self.text, self.at.x, self.at.y, TextParams { font: Some(&self.font), font_size, font_scale, color: self.color, ..Default::default() }).width
+    }
+
+    /// now, or when the shapes are done
+    fn set(self) -> f32 {
+        WAITING.with_borrow_mut(|waiting| match waiting {
+            Some(waiting) => {
+                let width = measure_text(&self.text, Some(&self.font), self.raster.0, self.raster.1).width;
+                waiting.push(self);
+                width
+            }
+            None => self.draw(),
+        })
+    }
+}
+
+const MUSIC_KIND: usize = 2;
+
 /// one glyph of the music font, sized so that an em is exactly `em` tall
-pub fn glyph(font: &Font, ch: char, x: f32, y: f32, em: f32, color: Color) {
-    let (font_size, font_scale) = raster(em);
-    draw_text_ex(ch.encode_utf8(&mut [0; 4]), x, y, TextParams { font: Some(font), font_size, font_scale, color, ..Default::default() });
+pub fn glyph(music: &Font, ch: char, x: f32, y: f32, em: f32, color: Color) {
+    Letters { text: ch.into(), font: music.clone(), kind: MUSIC_KIND, at: vec2(x, y), raster: raster(em), color }.set();
 }
 
 fn is_accidental(c: char) -> bool {
@@ -48,32 +217,43 @@ fn is_accidental(c: char) -> bool {
 }
 
 /// the text in stretches that share a font
-fn runs(text: &str) -> impl Iterator<Item = (&str, bool)> {
+fn runs<'a>(text: &'a str, borrowed: &RefCell<Borrowed>) -> Vec<(&'a str, Source)> {
+    let mut borrowed = borrowed.borrow_mut();
+    let mut all = Vec::new();
     let mut rest = text;
-    std::iter::from_fn(move || {
-        let music = is_accidental(rest.chars().next()?);
-        let end = rest.find(|c| is_accidental(c) != music).unwrap_or(rest.len());
+    while let Some(first) = rest.chars().next() {
+        let source = borrowed.source(first);
+        let end = rest.find(|c| borrowed.source(c) != source).unwrap_or(rest.len());
         let (run, after) = rest.split_at(end);
         rest = after;
-        Some((run, music))
-    })
+        all.push((run, source));
+    }
+    all
 }
 
 impl Fonts {
-    fn face(&self, weight: Weight) -> &Font {
-        match weight {
-            Weight::Regular => &self.regular,
-            Weight::Medium | Weight::Semi => &self.medium,
-        }
+    pub fn load() -> Fonts {
+        let ours = |bytes| load(bytes).expect("a bundled font must load");
+        Fonts { regular: ours(REGULAR), medium: ours(MEDIUM), music: ours(MUSIC), borrowed: Rc::default() }
+    }
+
+    fn face(&self, source: Source, weight: Weight) -> Font {
+        let theirs = match source {
+            Source::Ours => None,
+            Source::Music => return self.music.clone(),
+            Source::Theirs(which) => self.borrowed.borrow_mut().font(which),
+        };
+        theirs.unwrap_or_else(|| match weight {
+            Weight::Regular => self.regular.clone(),
+            Weight::Medium | Weight::Semi => self.medium.clone(),
+        })
     }
 
     pub fn width(&self, text: &str, size: f32, weight: Weight) -> f32 {
         let (font_size, font_scale) = raster(size);
-        let set: f32 = runs(text)
-            .map(|(run, music)| {
-                let font = if music { &self.music } else { self.face(weight) };
-                measure_text(run, Some(font), font_size, font_scale).width
-            })
+        let set: f32 = runs(text, &self.borrowed)
+            .into_iter()
+            .map(|(run, source)| measure_text(run, Some(&self.face(source, weight)), font_size, font_scale).width)
             .sum();
         set + closer(size, weight) * text.chars().count() as f32
     }
@@ -83,10 +263,16 @@ impl Fonts {
         let (font_size, font_scale) = raster(size);
         let closer = closer(size, weight);
         let mut at = x;
-        for (run, music) in runs(text) {
+        for (run, source) in runs(text, &self.borrowed) {
             // accidentals are drawn around their middle, letters above the line
-            let (font, lift) = if music { (&self.music, size * 0.34) } else { (self.face(weight), 0.0) };
-            let set = |run: &str, at: f32| draw_text_ex(run, at, y - lift, TextParams { font: Some(font), font_size, font_scale, color, ..Default::default() }).width;
+            let lift = if source == Source::Music { size * 0.34 } else { 0.0 };
+            let font = self.face(source, weight);
+            let kind = match source {
+                Source::Ours => (weight != Weight::Regular) as usize,
+                Source::Music => MUSIC_KIND,
+                Source::Theirs(which) => MUSIC_KIND + 1 + which,
+            };
+            let set = |run: &str, at: f32| Letters { text: run.into(), font: font.clone(), kind, at: vec2(at, y - lift), raster: (font_size, font_scale), color }.set();
             if weight != Weight::Semi {
                 at += set(run, at);
                 continue;
@@ -141,8 +327,28 @@ mod tests {
 
     #[test]
     fn accidentals_are_set_apart() {
-        let parts: Vec<_> = runs("Waltz in C♯ minor").collect();
-        assert_eq!(parts, [("Waltz in C", false), ("♯", true), (" minor", false)]);
-        assert_eq!(runs("").count(), 0);
+        let borrowed = RefCell::<Borrowed>::default();
+        assert_eq!(runs("Waltz in C♯ minor", &borrowed), [("Waltz in C", Source::Ours), ("♯", Source::Music), (" minor", Source::Ours)]);
+        assert!(runs("", &borrowed).is_empty());
+    }
+
+    #[test]
+    fn letters_we_have_are_ours_and_nothing_is_opened_for_them() {
+        let borrowed = RefCell::<Borrowed>::default();
+        assert_eq!(runs("Für Elise, Gymnopédie “1” – …", &borrowed).len(), 1);
+        assert!(borrowed.borrow().letters.is_empty());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn letters_we_lack_are_borrowed() {
+        for word in ["それでも世界は美しい", "사랑", "Дождь", "春江花月夜", "Dvořák"] {
+            let borrowed = RefCell::<Borrowed>::default();
+            for ch in word.chars().filter(|c| !c.is_ascii() && *c != 'á') {
+                assert!(matches!(borrowed.borrow_mut().source(ch), Source::Theirs(_)), "nothing has {ch}");
+            }
+        }
+        // what nobody has falls back to ours
+        assert_eq!(Borrowed::default().source('\u{10fffd}'), Source::Ours);
     }
 }

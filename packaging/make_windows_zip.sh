@@ -15,6 +15,7 @@ MINGW* | MSYS*)
 	export RUSTFLAGS="${RUSTFLAGS:--C target-feature=+crt-static}"
 	cargo build --release --locked
 	made=target/release
+	target=
 	# the tar that comes with Windows makes zip files too
 	pack() { "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -c -f "$@"; }
 	;;
@@ -22,6 +23,7 @@ MINGW* | MSYS*)
 	# whoever gets it needn't know what your home folder is called
 	RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=home" cargo build --release --locked --target x86_64-pc-windows-gnu
 	made=target/x86_64-pc-windows-gnu/release
+	target=x86_64-pc-windows-gnu
 	pack() { zip -q -r -X "$@"; }
 	;;
 esac
@@ -31,6 +33,7 @@ rm -rf "$folder"
 mkdir -p "$folder"
 cp $made/subarashi-player.exe "$folder/Subarashi Player.exe"
 sh packaging/copy_extras.sh "$folder/extensions" "$folder/licences"
+sh packaging/build_programs.sh "$folder/extensions" $target
 
 zip="Subarashi-Player-$(sh packaging/version.sh)-Windows.zip"
 rm -f "packaging/dist/$zip"

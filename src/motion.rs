@@ -13,7 +13,7 @@ use std::rc::Rc;
 use macroquad::prelude::*;
 
 use crate::film::opaque;
-use crate::render::gfx::{alpha, mix, smooth, Shape};
+use crate::render::gfx::{alpha, let_go, mix, smooth, Shape};
 use crate::render::palette::Palette;
 use crate::render::theme::{theme, Theme};
 use crate::render::wallpaper::Paper;
@@ -91,6 +91,7 @@ impl Picture {
         // library, which would then write the next new letter of a font into
         // this picture: put back what was there.
         // SAFETY: called from the drawing thread, between frames' begin and end
+        let_go();
         unsafe {
             get_internal_gl().flush();
             let mut bound = 0;
@@ -143,6 +144,31 @@ struct Leaving {
     picture: Rc<Picture>,
     ground: Ground,
     along: f32,
+}
+
+/// The screen shows a frame at even intervals, and yet the clock says that this
+/// one took a little less and the next a little more. Notes moved on by what
+/// the clock says would tremble, so they move on by whole intervals.
+pub struct Beat(f32);
+
+impl Default for Beat {
+    fn default() -> Self {
+        Beat(1.0 / 60.0)
+    }
+}
+
+impl Beat {
+    /// how long this frame is shown, given how long it seemed to take
+    pub fn even(&mut self, took: f32) -> f32 {
+        let beats = (took / self.0).round();
+        if beats <= 1.0 {
+            // screens differ, and the window may be moved to another
+            self.0 += (took.max(0.002) - self.0) * 0.05;
+        }
+        let whole = beats * self.0;
+        // too far from a whole number of them, it did take what it seemed to
+        if (1.0..=3.0).contains(&beats) && (took - whole).abs() < self.0 * 0.3 { whole } else { took }
+    }
 }
 
 pub struct Motion {
@@ -244,13 +270,19 @@ impl Motion {
             return;
         }
         let Ground { rect, radius, dims } = leaving.ground;
-        ui.alpha = left;
         if dims {
             draw_rectangle(0.0, 0.0, screen_width(), screen_height(), dimness(left));
         }
+        // its shadow falls around it: under it, it would show through as grey
+        let under = self.before.take().filter(Picture::fits).unwrap_or_else(Picture::new);
+        under.take();
+        ui.alpha = left;
         ui.sheet_shadow(rect, radius);
         ui.alpha = 1.0;
-        leaving.picture.lay(copying, rect, Shape::new(rect, radius), left);
+        let shape = Shape::new(rect, radius);
+        under.lay(copying, rect, shape, 1.0);
+        leaving.picture.lay(copying, rect, shape, left);
+        self.before = Some(under);
     }
 
     /// Everything is drawn: lay the last of the old screen over the new one,
@@ -363,6 +395,20 @@ impl Backdrop {
 mod tests {
     use super::*;
     use crate::render::gfx::rgb;
+
+    #[test]
+    fn frames_that_seem_uneven_are_moved_on_evenly() {
+        for every in [1.0f32 / 50.0, 1.0 / 60.0, 1.0 / 75.0, 1.0 / 120.0, 1.0 / 144.0] {
+            let mut beat = Beat::default();
+            let mut took = |i: usize| beat.even(every + if i % 2 == 0 { 0.001 } else { -0.001 });
+            (0..300).for_each(|i| _ = took(i));
+            let steps: Vec<f32> = (0..100).map(&mut took).collect();
+            assert!(steps.iter().all(|s| (s - every).abs() < 0.0001), "{every}: {steps:?}");
+            // one that is shown twice counts twice, and a hiccup for what it was
+            assert!((beat.even(every * 2.02) - every * 2.0).abs() < 0.0002);
+            assert_eq!(beat.even(every * 9.5), every * 9.5);
+        }
+    }
 
     #[test]
     fn values_arrive_and_stay() {

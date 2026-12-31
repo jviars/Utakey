@@ -99,7 +99,7 @@ impl Take {
             .zip(fits)
             .map(|(n, fit)| {
                 let hand = fit.unwrap_or(if n.p < 60 { Hand::L } else { Hand::R });
-                Note { t: n.t, d: n.d, s: n.s, p: n.p, v: n.v, hand, track: (hand == Hand::L) as usize, tick_on: like.tick_at(n.t), tick_off: like.tick_at(n.t + n.d), finger: None, alter: None }
+                Note { t: n.t, d: n.d, s: n.s, p: n.p, v: n.v, hand, track: (hand == Hand::L) as usize, tick_on: like.tick_at(n.t), tick_off: like.tick_at(n.t + n.d), finger: None, alter: None, soft: false }
             })
             .collect();
         // it keeps the order of those struck together
@@ -119,6 +119,8 @@ pub struct Recorder {
     pedal: bool,
     /// let go while the pedal is down, and sounding on
     ringing: Vec<usize>,
+    /// were down when the pedal in the middle went down, which holds them
+    kept: Option<Vec<usize>>,
 }
 
 impl Recorder {
@@ -130,12 +132,19 @@ impl Recorder {
         match event {
             Input::Pedal(value) => {
                 let down = value >= 64;
-                if self.pedal && !down {
-                    for i in std::mem::take(&mut self.ringing) {
-                        self.notes[i].s = (at - self.notes[i].t).max(self.notes[i].d);
+                self.pedal = down;
+                if !down {
+                    let kept = self.kept.clone().unwrap_or_default();
+                    std::mem::take(&mut self.ringing).into_iter().filter(|i| !kept.contains(i)).for_each(|i| self.damp(i, at));
+                }
+            }
+            Input::Sostenuto(true) => _ = self.kept.get_or_insert_with(|| self.down.values().copied().collect()),
+            Input::Sostenuto(false) => {
+                for i in self.kept.take().unwrap_or_default() {
+                    if !self.ringing.contains(&i) && !self.down.values().any(|down| *down == i) {
+                        self.damp(i, at);
                     }
                 }
-                self.pedal = down;
             }
             Input::Key(note) if note.on => {
                 self.release(note.pitch, at);
@@ -143,7 +152,13 @@ impl Recorder {
                 self.notes.push(Struck { t: at, d: 0.05, s: 0.05, p: note.pitch, v: note.vel as f32 / 127.0 });
             }
             Input::Key(note) => self.release(note.pitch, at),
+            _ => {}
         }
+    }
+
+    /// this note stops sounding
+    fn damp(&mut self, i: usize, at: f32) {
+        self.notes[i].s = (at - self.notes[i].t).max(self.notes[i].d);
     }
 
     fn release(&mut self, pitch: u8, at: f32) {
@@ -162,6 +177,7 @@ impl Recorder {
             self.release(pitch, at);
         }
         self.hear(Input::Pedal(0), at);
+        self.hear(Input::Sostenuto(false), at);
         // what was struck in the last instant belongs to nothing
         self.notes.retain(|n| n.t < at);
         let from = self.notes.iter().map(|n| n.t).fold(self.from, f32::min).max(0.0);
@@ -315,14 +331,15 @@ impl App {
 
     /// what the sequencer strikes
     pub(super) fn sound_out(&mut self) {
+        let manner = self.settings.manner(&self.song.score);
         let Some(comparing) = &self.comparing else {
             let auto = if self.settings.practice_mode == PracticeMode::Watch { (true, true) } else { self.settings.hand_choice.auto_hands() };
-            self.audio.set_auto_hands(&self.song.score, auto, None);
+            self.audio.set_auto_hands(&self.song.score, auto, &manner, None);
             return;
         };
         let piece = comparing.heard != Heard::You;
         let yours = (comparing.heard != Heard::Piece).then_some(&comparing.yours);
-        self.audio.set_auto_hands(&self.song.score, (piece, piece), yours);
+        self.audio.set_auto_hands(&self.song.score, (piece, piece), &manner, yours);
     }
 
     /// a take is no more, so there is nothing left to listen to
@@ -384,8 +401,27 @@ mod tests {
     }
 
     #[test]
+    fn the_middle_pedal_keeps_only_what_was_down() {
+        let mut recorder = Recorder::new(0.0, 0);
+        recorder.hear(key(48, true), 0.0);
+        recorder.hear(key(50, true), 0.0);
+        recorder.hear(Input::Sostenuto(true), 0.5);
+        recorder.hear(key(48, false), 1.0);
+        recorder.hear(key(60, true), 1.0);
+        recorder.hear(key(60, false), 1.5);
+        // the other pedal comes and goes, and it still sounds
+        recorder.hear(Input::Pedal(127), 1.6);
+        recorder.hear(Input::Pedal(0), 2.0);
+        recorder.hear(Input::Sostenuto(false), 3.0);
+        recorder.hear(key(50, false), 4.0);
+        let take = recorder.finish(5.0, 7.0).unwrap();
+        let sounds: Vec<_> = take.notes.iter().map(|n| (n.p, n.d, n.s)).collect();
+        assert_eq!(sounds, [(48, 1.0, 3.0), (50, 4.0, 4.0), (60, 0.5, 0.5)]);
+    }
+
+    #[test]
     fn a_take_is_measured_against_the_piece() {
-        let note = |t: f32, p: u8| Note { t, d: 0.5, s: 0.5, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None };
+        let note = |t: f32, p: u8| Note { t, d: 0.5, s: 0.5, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None, soft: false };
         let score = Score {
             notes: vec![note(0.0, 60), note(1.0, 62), note(2.0, 64), note(9.0, 65)],
             division: 480,
@@ -396,6 +432,7 @@ mod tests {
             bass: vec![],
             track_names: vec![],
             duration: 10.0,
+            asks: Default::default(),
         };
         let struck = |t: f32, p: u8| Struck { t, d: 0.4, s: 0.4, p, v: 0.5 };
         // the second one is late, the third wrong, and the piece goes on after

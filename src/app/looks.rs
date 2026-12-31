@@ -20,9 +20,10 @@ const fn part(id: &'static str, name: &'static str, home: bool) -> Part {
 }
 
 /// none of these is the only way to anything
-pub const PARTS: [Part; 6] = [
+pub const PARTS: [Part; 7] = [
     part("card", "The piece you left off at", true),
     part("search", "Search", true),
+    part("recent", "Recent pieces at the side", true),
     part("week", "This week's practice", true),
     part("names", "Name of the piece", false),
     part("record", "Record button", false),

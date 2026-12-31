@@ -415,6 +415,7 @@ fn score_of(root: &El) -> Result<Score, String> {
                 finger: note.finger,
                 // an instrument that sounds elsewhere is spelled by the key
                 alter: Some(note.alter).filter(|_| !staves.elsewhere),
+                soft: false,
             });
         }
     }
@@ -424,7 +425,7 @@ fn score_of(root: &El) -> Result<Score, String> {
     hands_by_height(&mut notes, &parts.iter().map(|(_, staves)| staves.count).collect::<Vec<_>>());
     let notes = one_key_at_a_time(notes);
     let duration = notes.iter().map(|n| n.t + n.s).fold(0f32, f32::max);
-    Ok(Score { notes, division: DIVISION as u16, tempo_map: tempos, key_sig: key.unwrap_or(0), time_sig, bars, bass, track_names, duration })
+    Ok(Score { notes, division: DIVISION as u16, tempo_map: tempos, key_sig: key.unwrap_or(0), time_sig, bars, bass, track_names, duration, asks: Default::default() })
 }
 
 /// how many staves a part has, and how they are written

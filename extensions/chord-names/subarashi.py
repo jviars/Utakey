@@ -113,6 +113,16 @@ class Player:
         """What was recorded of a piece, the latest first."""
         return self.ask("get", what="recordings", **({"piece": piece} if piece else {}))["recordings"]
 
+    def song(self, notes=True):
+        """The song that is open in the Studio, counted in quarter notes; its
+        "song" is None if none is."""
+        return self.ask("get", what="studio", notes=notes)
+
+    def edit_song(self, label, **changes):
+        """Change it. All of it is one step that can be undone, called `label`:
+        edit_song("Add a fifth", add=[{"at": 0, "length": 1, "pitch": 67}])"""
+        return self.ask("edit_song", label=label, **changes)
+
     def show_panel(self, title, blocks, panel="main", place="player", icon=""):
         """Put up a panel, or change the one that is there."""
         self.send("show_panel", panel=panel, title=title, place=place, icon=icon, blocks=blocks)

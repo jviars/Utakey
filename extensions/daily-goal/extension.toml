@@ -5,6 +5,7 @@ version = "1.0.0"
 kind = "integration"
 description = "How much you practised today, and what is worth another look."
 icon = "icon.png"
+pictures = ["picture.png"]
 author = "Subarashi Player"
 
 [integration]

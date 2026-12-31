@@ -6,8 +6,19 @@
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::HashMap;
+
+use crate::reverb::Room;
+use crate::studio::song::{Song, QUARTER};
+
 pub const DRUM_CHANNEL: u8 = 9;
 pub const SUSTAIN_PEDAL: u8 = 64;
+/// the pedal in the middle, and the one on the left
+pub const SOSTENUTO_PEDAL: u8 = 66;
+pub const SOFT_PEDAL: u8 = 67;
+/// how hard a key still strikes with the left one down
+pub const SOFTLY: f32 = 0.7;
+const REVERB: u8 = 91;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Hand {
@@ -40,6 +51,17 @@ pub struct Note {
     /// Otherwise the key decides
     #[serde(default)]
     pub alter: Option<i8>,
+    /// struck with the soft pedal down. `v` is how hard the finger was
+    #[serde(default)]
+    pub soft: bool,
+}
+
+/// What a file says about the room it wants to be heard in, if anything
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct Asks {
+    pub room: Option<Room>,
+    /// how much of it, 0..1
+    pub reverb: Option<f32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -64,6 +86,8 @@ pub struct Score {
     pub track_names: Vec<String>,
     /// seconds until the last note stops sounding
     pub duration: f32,
+    #[serde(default)]
+    pub asks: Asks,
 }
 
 /// a bar as it lies in the music
@@ -256,7 +280,10 @@ impl<'a> Reader<'a> {
 
 enum Ev {
     Note { tick: u64, ch: u8, on: bool, pitch: u8, vel: u8 },
-    Pedal { tick: u64, ch: u8, down: bool },
+    /// any of the three, by its number
+    Pedal { tick: u64, ch: u8, which: u8, down: bool },
+    Reverb { tick: u64, ch: u8, amount: u8 },
+    Room(Room),
     Tempo { tick: u64, micros: u32 },
     KeySig { tick: u64, sharps: i8 },
     TimeSig { tick: u64, beats: u8, unit: u8 },
@@ -323,7 +350,7 @@ fn next_event(
         }
         0xF0 | 0xF7 => {
             let size = r.varlen()? as usize;
-            r.take(size)?;
+            out.extend(room_named(r.take(size)?).map(Ev::Room));
         }
         0x80..=0xEF => {
             *running = status;
@@ -333,7 +360,10 @@ fn next_event(
             match status >> 4 {
                 0x9 if second > 0 => out.push(Ev::Note { tick, ch, on: true, pitch: first, vel: second }),
                 0x8 | 0x9 => out.push(Ev::Note { tick, ch, on: false, pitch: first, vel: 0 }),
-                0xB if first == SUSTAIN_PEDAL => out.push(Ev::Pedal { tick, ch, down: second >= 64 }),
+                0xB if matches!(first, SUSTAIN_PEDAL | SOSTENUTO_PEDAL | SOFT_PEDAL) => {
+                    out.push(Ev::Pedal { tick, ch, which: first, down: second >= 64 });
+                }
+                0xB if first == REVERB => out.push(Ev::Reverb { tick, ch, amount: second }),
                 _ => {}
             }
         }
@@ -341,6 +371,53 @@ fn next_event(
         _ => return None,
     }
     Some(())
+}
+
+/// The kind of room a file picks for the instrument that plays it. There are
+/// three ways to say it: General MIDI 2, Roland's (GS) and Yamaha's (XG).
+fn room_named(message: &[u8]) -> Option<Room> {
+    match *message {
+        [0x7F, _, 0x04, 0x05, 1, 1, 1, 1, 1, 0, kind, ..] | [0x41, _, 0x42, 0x12, 0x40, 0x01, 0x30, kind, ..] => match kind {
+            0..=2 => Some(Room::Room),
+            // halls, and in the one a plate where the other has an echo
+            3..=5 | 8 => Some(Room::Hall),
+            _ => None,
+        },
+        [0x43, _, 0x4C, 0x02, 0x01, 0x00, kind, ..] => match kind {
+            0 => Some(Room::None),
+            1 | 3 | 4 => Some(Room::Hall),
+            2 | 0x10 | 0x13 => Some(Room::Room),
+            // a tunnel, a canyon
+            0x11 | 0x12 => Some(Room::Church),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// From when to when a pedal is down on each channel. All the tracks that play
+/// on a channel share its pedals, wherever they are written.
+fn pedalled<'a>(events: impl Iterator<Item = &'a Ev>, pedal: u8, end: u64) -> HashMap<u8, Vec<(u64, u64)>> {
+    let mut moves: Vec<(u64, u8, bool)> = events
+        .filter_map(|e| match *e {
+            Ev::Pedal { tick, ch, which, down } if which == pedal => Some((tick, ch, down)),
+            _ => None,
+        })
+        .collect();
+    moves.sort_by_key(|m| m.0);
+    let mut since: HashMap<u8, u64> = HashMap::new();
+    let mut spans: HashMap<u8, Vec<(u64, u64)>> = HashMap::new();
+    for (tick, ch, down) in moves {
+        if down {
+            since.entry(ch).or_insert(tick);
+        } else if let Some(start) = since.remove(&ch) {
+            spans.entry(ch).or_default().push((start, tick));
+        }
+    }
+    for (ch, start) in since {
+        spans.entry(ch).or_default().push((start, end));
+    }
+    spans
 }
 
 #[derive(Default)]
@@ -389,6 +466,15 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         }
         i += 8 + size;
     }
+    let everything = || tracks.iter().flat_map(|(events, _)| events);
+    let end = everything()
+        .map(|e| match *e {
+            Ev::Note { tick, .. } | Ev::Pedal { tick, .. } => tick,
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let [sustain, sostenuto, soft] = [SUSTAIN_PEDAL, SOSTENUTO_PEDAL, SOFT_PEDAL].map(|pedal| pedalled(everything(), pedal, end));
     metres.sort_by_key(|m| m.0);
     metres.dedup_by_key(|m| m.0);
     tempos.sort_by_key(|&(t, _)| t);
@@ -416,13 +502,11 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     let mut hints: Vec<(usize, u64, u8)> = Vec::new();
 
     for (number, (events, name)) in tracks.iter().enumerate() {
-        use std::collections::HashMap;
         let mut held: HashMap<(u8, u8), (u64, f32)> = HashMap::new();
-        let mut pedal_down: HashMap<u8, u64> = HashMap::new();
-        let mut pedals: HashMap<u8, Vec<(u64, u64)>> = HashMap::new();
         let last_tick = events.iter().map(|e| match *e {
             Ev::Note { tick, .. } | Ev::Pedal { tick, .. } => tick,
             Ev::Tempo { tick, .. } | Ev::KeySig { tick, .. } | Ev::TimeSig { tick, .. } | Ev::FingerHint { tick, .. } => tick,
+            Ev::Reverb { .. } | Ev::Room(_) => 0,
         }).max().unwrap_or(0);
         let mut track_notes: Vec<Raw> = Vec::new();
 
@@ -445,49 +529,30 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         }
 
         for ev in events {
-            match *ev {
-                Ev::Note { tick, ch, on, pitch, vel } => {
-                    if ch == DRUM_CHANNEL {
-                        continue;
-                    }
-                    let key = (ch, pitch);
-                    if on {
-                        if held.contains_key(&key) {
-                            // same key struck again before it was let go
-                            release!(key, tick);
-                        }
-                        held.insert(key, (tick, vel as f32 / 127.0));
-                    } else if held.contains_key(&key) {
-                        release!(key, tick);
-                    }
-                }
-                Ev::Pedal { tick, ch, down } => {
-                    if down {
-                        pedal_down.entry(ch).or_insert(tick);
-                    } else if let Some(start) = pedal_down.remove(&ch) {
-                        pedals.entry(ch).or_default().push((start, tick));
-                    }
-                }
-                _ => {}
+            let Ev::Note { tick, ch, on, pitch, vel } = *ev else { continue };
+            if ch == DRUM_CHANNEL {
+                continue;
+            }
+            // the same key can be struck again before it was let go
+            let key = (ch, pitch);
+            if held.contains_key(&key) {
+                release!(key, tick);
+            }
+            if on {
+                held.insert(key, (tick, vel as f32 / 127.0));
             }
         }
         for key in held.keys().copied().collect::<Vec<_>>() {
             release!(key, last_tick);
         }
-        for (channel, tick) in pedal_down {
-            pedals.entry(channel).or_default().push((tick, last_tick));
-        }
         // the pedal stretches how long a note sounds, but not how long the key is held
         for n in track_notes.iter_mut() {
-            let mut ring = n.off;
-            if let Some(spans) = pedals.get(&n.ch) {
-                for &(down, up) in spans {
-                    if down <= n.off && n.off < up {
-                        ring = ring.max(up);
-                    }
-                }
-            }
-            n.ring = ring;
+            let holding = |pedal: &HashMap<u8, Vec<(u64, u64)>>, from: u64| {
+                let spans = pedal.get(&n.ch).into_iter().flatten();
+                spans.filter(|(down, up)| from <= *down && *down <= n.off && n.off < *up).map(|span| span.1).max()
+            };
+            // the one in the middle only holds what was down before it
+            n.ring = holding(&sustain, 0).max(holding(&sostenuto, n.on)).unwrap_or(n.off);
         }
         for ev in events {
             if let Ev::FingerHint { tick, finger } = *ev {
@@ -525,32 +590,8 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
     let middle = (lowest + highest) / 2.0;
 
     // when the whole file is one part it is usually two hands written into
-    // the same stream: find the widest silent gap in the piano's middle
-    // region and split there. without a real gap the music is a single
-    // voice, and middle C is as good a fence as any
-    let single_split = if means.len() <= 1 {
-        let mut present = [false; 128];
-        for n in &raw {
-            present[n.pitch as usize] = true;
-        }
-        let mut best_gap = 0usize;
-        let mut best_at = 60u8;
-        let mut run = 0usize;
-        for (p, here) in present.iter().enumerate().take(73).skip(48) {
-            if *here {
-                if run > best_gap {
-                    best_gap = run;
-                    best_at = (p - run / 2) as u8;
-                }
-                run = 0;
-            } else {
-                run += 1;
-            }
-        }
-        Some(best_at)
-    } else {
-        None
-    };
+    // the same stream
+    let single_split = (means.len() <= 1).then(|| fence(raw.iter().map(|n| n.pitch)));
 
     let hand_of = |n: &Raw| -> Hand {
         if let Some(split) = options.split {
@@ -590,9 +631,24 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
                     .min_by_key(|(_, tick, _)| tick.abs_diff(n.on))
                     .map(|(_, _, f)| *f),
                 alter: None,
+                soft: soft.get(&n.ch).is_some_and(|spans| spans.iter().any(|(down, up)| *down <= n.on && n.on < *up)),
             }
         })
         .collect();
+
+    // How much reverb there is for every note, on the whole. One room holds all
+    // the parts. Notation programs write a zero into every file without anybody
+    // having asked for it, so that alone says nothing
+    let mut levels: Vec<(u8, u64, u8)> = everything()
+        .filter_map(|e| match *e {
+            Ev::Reverb { tick, ch, amount } => Some((ch, tick, amount)),
+            _ => None,
+        })
+        .collect();
+    levels.sort_by_key(|l| l.1);
+    let over: Vec<f32> = raw.iter().filter_map(|n| levels.iter().rev().find(|l| l.0 == n.ch && l.1 <= n.on)).map(|l| l.2 as f32 / 127.0).collect();
+    let reverb = Some(over.iter().sum::<f32>() / over.len().max(1) as f32).filter(|level| *level > 0.0);
+    let room = everything().find_map(|e| if let Ev::Room(room) = *e { Some(room) } else { None });
 
     let kept = one_key_at_a_time(out);
     let duration = kept.iter().map(|n| n.t + n.s).fold(0f32, f32::max);
@@ -607,7 +663,28 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         bass: Vec::new(),
         track_names,
         duration,
+        asks: Asks { room, reverb },
     })
+}
+
+/// Where the right hand begins when nothing says so: in the middle of the
+/// widest silent gap in the piano's middle region. Without a real gap the music
+/// is a single voice, and middle C is as good a fence as any.
+pub fn fence(pitches: impl Iterator<Item = u8>) -> u8 {
+    let mut present = [false; 128];
+    pitches.for_each(|p| present[p as usize & 127] = true);
+    let (mut best_gap, mut best_at, mut run) = (0usize, 60u8, 0usize);
+    for (p, here) in present.iter().enumerate().take(73).skip(48) {
+        if *here {
+            if run > best_gap {
+                (best_gap, best_at) = (run, (p - run / 2) as u8);
+            }
+            run = 0;
+        } else {
+            run += 1;
+        }
+    }
+    best_at
 }
 
 /// One key can only do one thing at a time: a new strike ends whatever that
@@ -639,33 +716,80 @@ pub fn one_key_at_a_time(mut out: Vec<Note>) -> Vec<Note> {
     kept
 }
 
+/// a number as long as it needs to be
+fn number(out: &mut Vec<u8>, n: u64) {
+    let mut bytes = vec![(n & 0x7F) as u8];
+    let mut rest = n >> 7;
+    while rest > 0 {
+        bytes.insert(0, (rest & 0x7F) as u8 | 0x80);
+        rest >>= 7;
+    }
+    out.extend(bytes);
+}
+
+/// a track, from what happens in it and when; of what comes together, the lower
+/// number comes first
+fn track(mut events: Vec<(u64, u8, Vec<u8>)>) -> Vec<u8> {
+    // where one note ends as another begins, the end comes first
+    events.sort_by_key(|(tick, order, _)| (*tick, *order));
+    let (mut body, mut last) = (Vec::new(), 0);
+    for (tick, _, data) in events {
+        number(&mut body, tick - last);
+        body.extend(data);
+        last = tick;
+    }
+    body.extend([0, 0xFF, 0x2F, 0]);
+    let mut out = b"MTrk".to_vec();
+    out.extend((body.len() as u32).to_be_bytes());
+    out.extend(body);
+    out
+}
+
+fn header(tracks: u16, division: u16) -> Vec<u8> {
+    let mut out = b"MThd".to_vec();
+    out.extend(6u32.to_be_bytes());
+    for n in [1u16, tracks, division] {
+        out.extend(n.to_be_bytes());
+    }
+    out
+}
+
+/// what a file says in words: 3 is the name of a track, 6 that of a part
+fn words(kind: u8, text: &str) -> Vec<u8> {
+    let mut out = vec![0xFF, kind];
+    number(&mut out, text.len() as u64);
+    out.extend(text.as_bytes());
+    out
+}
+
+/// A song of the Studio as a MIDI file, with everything where it was put: the
+/// pedal is a pedal, and the parts have their names.
+pub fn write_song(song: &Song) -> Vec<u8> {
+    let at = |tick: i64| tick.max(0) as u64;
+    let mut first = vec![(0, 0, vec![0xFF, 0x59, 2, song.key.signature() as u8, song.key.minor as u8])];
+    first.extend(song.metres.iter().map(|(tick, (beats, unit))| (at(*tick), 0, vec![0xFF, 0x58, 4, *beats, *unit, 24, 8])));
+    first.extend(song.tempo.iter().map(|(tick, tempo)| (at(*tick), 0, [&[0xFF, 0x51, 3], &tempo.to_be_bytes()[1..]].concat())));
+    first.extend(song.parts.iter().map(|part| (at(part.at), 1, words(6, &part.name))));
+    let mut out = header(3, QUARTER as u16);
+    out.extend(track(first));
+    for (hand, name, channel) in [(Hand::R, "Right hand", 0u8), (Hand::L, "Left hand", 1)] {
+        let mut events = vec![(0, 0, words(3, name))];
+        for (down, up) in &song.pedal {
+            events.push((at(*down), 3, vec![0xB0 | channel, SUSTAIN_PEDAL, 127]));
+            events.push((at(*up), 0, vec![0xB0 | channel, SUSTAIN_PEDAL, 0]));
+        }
+        for n in song.notes.iter().filter(|n| n.hand == hand) {
+            events.push((at(n.at), 2, vec![0x90 | channel, n.pitch, n.velocity]));
+            events.push((at(n.end()), 1, vec![0x80 | channel, n.pitch, 0]));
+        }
+        out.extend(track(events));
+    }
+    out
+}
+
 /// The score as a MIDI file, one track for each hand. Notes the pedal held are
 /// written as long as they sounded.
 pub fn write_midi(score: &Score) -> Vec<u8> {
-    fn number(out: &mut Vec<u8>, n: u64) {
-        let mut bytes = vec![(n & 0x7F) as u8];
-        let mut rest = n >> 7;
-        while rest > 0 {
-            bytes.insert(0, (rest & 0x7F) as u8 | 0x80);
-            rest >>= 7;
-        }
-        out.extend(bytes);
-    }
-    fn track(mut events: Vec<(u64, u8, Vec<u8>)>) -> Vec<u8> {
-        // where one note ends as another begins, the end comes first
-        events.sort_by_key(|(tick, order, _)| (*tick, *order));
-        let (mut body, mut last) = (Vec::new(), 0);
-        for (tick, _, data) in events {
-            number(&mut body, tick - last);
-            body.extend(data);
-            last = tick;
-        }
-        body.extend([0, 0xFF, 0x2F, 0]);
-        let mut out = b"MTrk".to_vec();
-        out.extend((body.len() as u32).to_be_bytes());
-        out.extend(body);
-        out
-    }
     let mut first: Vec<(u64, u8, Vec<u8>)> = Vec::new();
     let mut standing = None;
     for (tick, (beats, unit)) in std::iter::once(&(0, score.time_sig)).chain(&score.bars) {
@@ -677,20 +801,18 @@ pub fn write_midi(score: &Score) -> Vec<u8> {
     for (tick, tempo) in &score.tempo_map {
         first.push((*tick, 0, [&[0xFF, 0x51, 3], &tempo.to_be_bytes()[1..]].concat()));
     }
-    let mut out = b"MThd".to_vec();
-    out.extend(6u32.to_be_bytes());
-    for n in [1u16, 3, score.division] {
-        out.extend(n.to_be_bytes());
-    }
+    let mut out = header(3, score.division);
     out.extend(track(first));
     for (hand, name, channel) in [(Hand::R, "Right hand", 0u8), (Hand::L, "Left hand", 1)] {
         let mut events = vec![(0, 0, [&[0xFF, 0x03, name.len() as u8], name.as_bytes()].concat())];
+        events.extend(score.asks.reverb.map(|level| (0, 0, vec![0xB0 | channel, REVERB, (level * 127.0).round() as u8])));
         for n in score.notes.iter().filter(|n| n.hand == hand) {
             let end = score.tick_at(n.t + n.s).max(n.tick_on + 1);
             // the next one on this key cuts it short
             let next = score.notes.iter().filter(|o| o.p == n.p && o.tick_on > n.tick_on).map(|o| o.tick_on).min();
             let end = next.map_or(end, |next| end.min(next));
-            events.push((n.tick_on, 2, vec![0x90 | channel, n.p, ((n.v * 127.0).round() as u8).clamp(1, 127)]));
+            let v = n.v * if n.soft { SOFTLY } else { 1.0 };
+            events.push((n.tick_on, 2, vec![0x90 | channel, n.p, ((v * 127.0).round() as u8).clamp(1, 127)]));
             events.push((end, 1, vec![0x80 | channel, n.p, 0]));
         }
         out.extend(track(events));
@@ -815,6 +937,62 @@ mod tests {
         let score = read_midi(&data, &MidiOptions::default()).unwrap();
         let got: Vec<(f32, f32, f32)> = score.notes.iter().map(|n| (n.t, n.d, n.s)).collect();
         assert_eq!(got, vec![(0.0, 0.25, 0.25), (0.25, 0.25, 0.75)], "{got:?}");
+    }
+
+    /// a piece of one note on each of two tracks, with `extra` in a third
+    fn asking(extra: Vec<(u64, Vec<u8>)>) -> Score {
+        let note = |p: u8, on: u64, off: u64| track(vec![(on, vec![0x90, p, 100]), (off, vec![0x80, p, 0])]);
+        read_midi(&midi(vec![note(48, 0, 480), note(72, 480, 960), track(extra)], 480), &MidiOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn a_pedal_holds_its_channel_on_every_track() {
+        let score = asking(vec![(100, vec![0xB0, 64, 127]), (1920, vec![0xB0, 64, 0])]);
+        assert_eq!(score.notes.iter().map(|n| (n.p, n.d, n.s)).collect::<Vec<_>>(), [(48, 0.5, 2.0), (72, 0.5, 1.5)]);
+        // another channel has pedals of its own
+        let score = asking(vec![(100, vec![0xB1, 64, 127]), (1920, vec![0xB1, 64, 0])]);
+        assert!(score.notes.iter().all(|n| n.s == n.d));
+    }
+
+    #[test]
+    fn the_middle_pedal_and_the_soft_one_are_followed() {
+        // the middle one goes down while only the first note is held
+        let score = asking(vec![(240, vec![0xB0, 66, 127]), (1920, vec![0xB0, 66, 0]), (400, vec![0xB0, 67, 127])]);
+        assert_eq!(score.notes.iter().map(|n| (n.p, n.s, n.soft)).collect::<Vec<_>>(), [(48, 2.0, false), (72, 0.5, true)]);
+        let written = read_midi(&write_midi(&score), &MidiOptions::default()).unwrap();
+        assert!((written.notes[1].v - 0.551).abs() < 0.005, "{}", written.notes[1].v);
+    }
+
+    #[test]
+    fn a_file_says_how_much_reverb_it_wants() {
+        assert_eq!(asking(vec![]).asks, Asks::default());
+        let asks = |extra| asking(extra).asks;
+        assert_eq!(asks(vec![(0, vec![0xB0, 91, 30])]).reverb, Some(30.0 / 127.0));
+        // for each note what stands when it begins
+        let halfway = asks(vec![(0, vec![0xB0, 91, 20]), (480, vec![0xB0, 91, 60])]).reverb.unwrap();
+        assert!((halfway - 40.0 / 127.0).abs() < 0.001, "{halfway}");
+        assert_eq!(asks(vec![(0, vec![0xB0, 91, 0])]).reverb, None, "nobody chose that");
+        assert_eq!(asks(vec![(0, vec![0xB5, 91, 90])]).reverb, None, "nothing plays there");
+        // and it stays with a recording that becomes a piece
+        let again = read_midi(&write_midi(&asking(vec![(0, vec![0xB0, 91, 30])])), &MidiOptions::default()).unwrap();
+        assert_eq!(again.asks.reverb, Some(30.0 / 127.0));
+    }
+
+    #[test]
+    fn a_file_says_which_room_it_wants() {
+        let room = |message: &[u8]| {
+            let mut said = vec![0xF0, message.len() as u8 + 1];
+            said.extend(message);
+            said.push(0xF7);
+            asking(vec![(0, said)]).asks.room
+        };
+        let gm2 = |kind| room(&[0x7F, 0x7F, 0x04, 0x05, 1, 1, 1, 1, 1, 0, kind]);
+        assert_eq!([gm2(1), gm2(4), gm2(7)], [Some(Room::Room), Some(Room::Hall), None]);
+        assert_eq!(room(&[0x41, 0x10, 0x42, 0x12, 0x40, 0x01, 0x30, 4, 11]), Some(Room::Hall));
+        assert_eq!(room(&[0x43, 0x10, 0x4C, 2, 1, 0, 0x12, 0]), Some(Room::Church));
+        assert_eq!(room(&[0x43, 0x10, 0x4C, 2, 1, 0, 0, 0]), Some(Room::None));
+        // a reset is not a room
+        assert_eq!(room(&[0x7E, 0x7F, 0x09, 0x01]), None);
     }
 
     #[test]
@@ -953,10 +1131,10 @@ mod tests {
 
     #[test]
     fn transposing_moves_everything_and_finds_the_easiest_key() {
-        let note = |p: u8| Note { t: 0.0, d: 1.0, s: 1.0, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: Some(1), alter: None };
+        let note = |p: u8| Note { t: 0.0, d: 1.0, s: 1.0, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: Some(1), alter: None, soft: false };
         // D flat major: every note of the scale but two is black
         let notes: Vec<Note> = [61, 63, 65, 66, 68, 70, 72, 73].into_iter().map(note).collect();
-        let score = Score { notes, division: 480, tempo_map: vec![(0, 500_000)], key_sig: -5, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0 };
+        let score = Score { notes, division: 480, tempo_map: vec![(0, 500_000)], key_sig: -5, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default() };
         assert_eq!(score.easiest_shift(0), -1);
         let easy = score.clone().transposed(-1).unwrap();
         assert_eq!((easy.key_sig, easy.notes[0].p, easy.notes[0].finger), (0, 60, None));
@@ -968,7 +1146,7 @@ mod tests {
 
     #[test]
     fn a_written_file_reads_back_the_same() {
-        let note = |t: f32, p: u8, hand| Note { t, d: 0.5, s: 0.5, p, v: 0.5, hand, track: 0, tick_on: 0, tick_off: 0, finger: None, alter: None };
+        let note = |t: f32, p: u8, hand| Note { t, d: 0.5, s: 0.5, p, v: 0.5, hand, track: 0, tick_on: 0, tick_off: 0, finger: None, alter: None, soft: false };
         let mut score = Score {
             notes: vec![note(0.0, 48, Hand::L), note(0.0, 64, Hand::R), note(1.0, 64, Hand::R), note(2.5, 67, Hand::R)],
             division: 480,
@@ -980,6 +1158,7 @@ mod tests {
             bass: vec![],
             track_names: vec![],
             duration: 3.0,
+            asks: Default::default(),
         };
         for i in 0..score.notes.len() {
             let (on, off) = (score.tick_at(score.notes[i].t), score.tick_at(score.notes[i].t + 0.5));
@@ -995,8 +1174,8 @@ mod tests {
 
     #[test]
     fn bars_follow_the_time_signature() {
-        let note = |on: u64, off: u64| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: 0.6, hand: Hand::R, track: 0, tick_on: on, tick_off: off, finger: None, alter: None };
-        let mut score = Score { notes: vec![note(0, 40), note(100, 1000)], division: 100, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0 };
+        let note = |on: u64, off: u64| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: 0.6, hand: Hand::R, track: 0, tick_on: on, tick_off: off, finger: None, alter: None, soft: false };
+        let mut score = Score { notes: vec![note(0, 40), note(100, 1000)], division: 100, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default() };
         let ticks = |score: &Score| score.all_bars().iter().map(|b| b.tick).collect::<Vec<_>>();
         // three to hold the notes, and two to spare
         assert_eq!(ticks(&score), [0, 400, 800, 1200, 1600]);

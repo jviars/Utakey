@@ -1,16 +1,16 @@
 //! Extensions, from the app's side: turning them on, doing what they ask,
 //! telling them how things stand, and keeping what they keep.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use macroquad::miniquad;
 use serde_json::{json, Map, Value};
 
 use super::recording::takes_of;
-use super::{App, Screen};
-use crate::cards::Card;
+use super::{in_a_row, App, Screen};
+use crate::cards::{Card, Wish};
 use crate::events::AppEvent;
-use crate::extension::{self, kept_as, load_extensions, Action, Extension, Source};
+use crate::extension::{self, kept_as, load_extensions, Action, Capability, Extension, Source};
 use crate::film::{Film, Order, Progress, Shoot, Subject};
 use crate::host::{Ask, FilmRequest, Request, Topic, MOST_NOTES};
 use crate::midi::Score;
@@ -18,7 +18,7 @@ use crate::pane::Pane;
 use crate::render::sheet_model::{engrave, Engraving};
 use crate::render::words::Fonts;
 use crate::render::theme::theme;
-use crate::settings::Settings;
+use crate::settings::{Quality, Settings};
 use crate::ui::Ui;
 
 impl App {
@@ -70,16 +70,65 @@ impl App {
     /// Press the button of an action. What there is to choose comes on a card
     /// first, and before that the question whether it may run at all.
     pub fn act(&mut self, extension: &Extension, action: &Action, piece: &str) {
+        self.wish(extension, Wish { action: action.clone(), piece: piece.to_string(), files: Vec::new() });
+    }
+
+    pub fn wish(&mut self, extension: &Extension, wish: Wish) {
         if !self.host.is_running(&extension.id) {
-            self.card = Some(Card::Allow { extension: extension.clone(), then: Some((action.clone(), piece.to_string())) });
+            self.card = Some(Card::Allow { extension: extension.clone(), then: Some(wish) });
             return;
         }
+        let action = &wish.action;
         let chosen: Vec<Value> = action.choices.iter().map(|c| c.value(self.settings.picked.get(&kept_as(&extension.id, &action.id, &c.id)))).collect();
-        if action.choices.is_empty() && action.hint.is_empty() {
-            self.perform(extension, action, &chosen, piece);
+        let waits_for_files = !action.takes.is_empty() && wish.files.is_empty();
+        if action.choices.is_empty() && action.hint.is_empty() && !waits_for_files {
+            self.perform(extension, &wish, &chosen);
         } else {
-            self.card = Some(Card::Act { extension: extension.clone(), action: action.clone(), chosen, piece: piece.to_string() });
+            self.card = Some(Card::Act { extension: extension.clone(), wish, chosen });
         }
+    }
+
+    /// Who takes a file the player itself has no use for? One that is running
+    /// goes before one that you would have to turn on.
+    pub fn taker(&self, file: &Path) -> Option<(Extension, Action)> {
+        const OURS: [&str; 6] = ["mid", "midi", "musicxml", "mxl", "xml", "spext"];
+        let ending = file.extension()?.to_string_lossy().to_lowercase();
+        if OURS.contains(&ending.as_str()) {
+            return None;
+        }
+        let find = |e: &Extension| e.actions.iter().find(|a| a.takes(file)).map(|a| (e.clone(), a.clone()));
+        let able = || self.extensions.iter().filter(|e| e.program.is_some());
+        able().filter(|e| self.host.is_running(&e.id)).find_map(find).or_else(|| able().find_map(find))
+    }
+
+    /// a file for an extension: onto its card, which may be there already
+    pub fn hand_over(&mut self, extension: &Extension, action: &Action, file: PathBuf) {
+        match &mut self.card {
+            Some(Card::Act { extension: there, wish, .. } | Card::Allow { extension: there, then: Some(wish) }) if there.id == extension.id && wish.action.id == action.id => {
+                if !wish.files.contains(&file) {
+                    wish.files.push(file);
+                }
+            }
+            _ => self.wish(extension, Wish { action: action.clone(), piece: String::new(), files: vec![file] }),
+        }
+    }
+
+    /// what else than its own files becomes music here, by how it ends
+    pub fn turned_into_music(&self) -> Vec<String> {
+        let brings_pieces = |e: &&Extension| e.program.as_ref().is_some_and(|p| p.capabilities.contains(&Capability::AddPieces));
+        let mut ends: Vec<String> = Vec::new();
+        for end in self.extensions.iter().filter(brings_pieces).flat_map(|e| &e.actions).flat_map(|a| &a.takes) {
+            if !ends.contains(end) {
+                ends.push(end.clone());
+            }
+        }
+        ends
+    }
+
+    /// "MIDI or MusicXML", and the best known of what an extension takes
+    pub fn kinds_of_music(&self) -> String {
+        let more = self.turned_into_music().first().map(|end| end.to_uppercase());
+        in_a_row(&["MIDI".to_string(), "MusicXML".to_string()].into_iter().chain(more).collect::<Vec<_>>())
     }
 
     /// the actions of running extensions that have a button in the player
@@ -90,7 +139,8 @@ impl App {
     }
 
     /// tell an integration to go ahead
-    pub fn perform(&mut self, extension: &Extension, action: &Action, chosen: &[Value], piece: &str) {
+    pub fn perform(&mut self, extension: &Extension, wish: &Wish, chosen: &[Value]) {
+        let action = &wish.action;
         let mut choices = Map::new();
         for (choice, value) in action.choices.iter().zip(chosen) {
             choices.insert(choice.id.clone(), value.clone());
@@ -98,7 +148,10 @@ impl App {
         }
         self.unsaved = true;
         let mut event = json!({ "event": "action", "action": action.id, "choices": choices });
-        if let Some(entry) = self.library.piece(piece).filter(|_| action.is_for_a_piece()) {
+        if !action.takes.is_empty() {
+            event["files"] = json!(wish.files);
+        }
+        if let Some(entry) = self.library.piece(&wish.piece).filter(|_| action.is_for_a_piece()) {
             event["piece"] = json!(entry.id);
             event["title"] = json!(entry.title);
             event["composer"] = json!(entry.subtitle);
@@ -256,6 +309,7 @@ impl App {
     pub fn serve_extensions(&mut self, pane: &mut Pane, ui: &mut Ui) {
         self.finish_up();
         self.watch_folders();
+        self.tell_of_song();
         let (requests, news) = self.host.listen();
         if !news.is_empty() {
             // one that stopped by itself stays off until you turn it on again
@@ -297,7 +351,8 @@ impl App {
             // for now, any that may change the look; for good, only one that may do all
             Request::SetTheme { theme, keep } => self.wear_colours(by, theme, keep)?,
             request if request.is_everything() => return self.obey_all(by, id, request, pane, ui),
-            Request::Play if self.screen == Screen::Player => self.play(),
+            request if request.is_for_the_studio() => return self.obey_in_studio(by, id, request),
+            Request::Play if self.screen == Screen::Player || self.is_lent() => self.play(),
             Request::Play => self.open_piece(&self.library.current_id.clone())?,
             Request::Pause => self.pause(),
             Request::Seek { to } => self.seek(to),
@@ -318,6 +373,11 @@ impl App {
             Request::Transpose { by } => {
                 let piece = self.song.piece_id.clone();
                 self.transpose(&piece, by)?;
+            }
+            Request::Record { on } if self.is_lent() => {
+                if on != self.studio.recording.is_some() {
+                    self.record_song();
+                }
             }
             Request::Record { on } if on != self.is_recording() => {
                 if self.screen != Screen::Player {
@@ -367,6 +427,22 @@ impl App {
                     self.set_up_extension(&extension, &key, value);
                 }
             }
+            // round and round in the song that is open in the Studio
+            Request::SetLoop { bars, from, to } if self.is_lent() => {
+                let Some(work) = self.work() else { return Err("no song is open".into()) };
+                let (all, times) = (&work.seen().bars, &work.seen().times);
+                let (from, to) = match (bars, from.zip(to)) {
+                    (Some((first, last)), _) if first > 0 && first <= last && first <= all.len() => (all[first - 1].at, all[last.min(all.len()) - 1].end()),
+                    (Some(_), _) => return Err(format!("this song has bars 1 to {}", all.len())),
+                    (None, Some((from, to))) => (times.tick(from.max(0.0)), times.tick(to).min(work.song().end)),
+                    _ => return Err("a loop needs “from” and “to”, or “bars”".into()),
+                };
+                if to <= from {
+                    return Err("a loop has to end after it begins".into());
+                }
+                self.loop_song(Some((from, to)));
+            }
+            Request::ClearLoop if self.is_lent() => self.loop_song(None),
             Request::SetLoop { bars: Some((first, last)), .. } => {
                 let end = self.sheet.eng.bars;
                 if first == 0 || last < first || first > end {
@@ -403,11 +479,11 @@ impl App {
                 let text: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
                 self.say(format!("{}: {text}", self.host.name(by)));
             }
-            Request::Get { what: Topic::Score, piece: Some(piece) } if piece != self.song.piece_id => {
+            Request::Get { what: Topic::Score, piece: Some(piece), .. } if piece != self.song.piece_id => {
                 let (entry, score) = self.read_piece(&piece)?;
                 return Ok(Some(describe_score(&entry.id, &entry.title, &score, &engrave(&score))));
             }
-            Request::Get { what: Topic::Recordings, piece: Some(piece) } => {
+            Request::Get { what: Topic::Recordings, piece: Some(piece), .. } => {
                 self.library.piece(&piece).ok_or("there is no such piece")?;
                 return Ok(Some(describe_takes(&piece)));
             }
@@ -452,36 +528,70 @@ impl App {
         Ok(())
     }
 
+    /// how things stand with the piece in the player
+    fn state(&self) -> Value {
+        let (song, look, eng) = (&self.song, &self.settings, &self.sheet.eng);
+        let from_one = |p: &crate::library::PieceEntry| p.trouble.keys().map(|bar| bar + 1).collect::<Vec<_>>();
+        json!({
+            "event": "state",
+            "screen": if self.screen == Screen::Player { "player" } else { "home" },
+            "place": self.place,
+            "piece": song.piece_id,
+            "title": song.title,
+            "composer": song.subtitle,
+            "position": self.position(),
+            "duration": song.score.duration,
+            "bar": eng.measure_at(self.position() + 0.01) + 1,
+            "bars": eng.bars,
+            "playing": self.running,
+            "recording": self.is_recording(),
+            "speed": self.speed() * 100.0,
+            "chosen_speed": look.tempo * 100.0,
+            "trainer": self.trainer.is_some(),
+            "transpose": self.transposed(),
+            "trouble_bars": self.library.piece(&song.piece_id).map(from_one),
+            "practised_today": self.library.today(miniquad::date::now()),
+            "mode": format!("{:?}", look.practice_mode).to_lowercase(),
+            "hands": format!("{:?}", look.hand_choice).to_lowercase(),
+            "metronome": look.metronome,
+            "count_in": look.count_in,
+            "loop": self.loop_region(),
+            "loop_bars": self.looped_bars().map(|(a, b)| [a + 1, b + 1]),
+        })
+    }
+
     /// the player as an extension sees it
     pub(super) fn describe(&self, what: Topic) -> Value {
         let (song, look, eng) = (&self.song, &self.settings, &self.sheet.eng);
         let from_one = |p: &crate::library::PieceEntry| p.trouble.keys().map(|bar| bar + 1).collect::<Vec<_>>();
         match what {
-            Topic::State => json!({
-                "event": "state",
-                "screen": if self.screen == Screen::Player { "player" } else { "home" },
-                "piece": song.piece_id,
-                "title": song.title,
-                "composer": song.subtitle,
-                "position": self.position(),
-                "duration": song.score.duration,
-                "bar": eng.measure_at(self.position() + 0.01) + 1,
-                "bars": eng.bars,
-                "playing": self.running,
-                "recording": self.is_recording(),
-                "speed": self.speed() * 100.0,
-                "chosen_speed": look.tempo * 100.0,
-                "trainer": self.trainer.is_some(),
-                "transpose": self.transposed(),
-                "trouble_bars": self.library.piece(&song.piece_id).map(from_one),
-                "practised_today": self.library.today(miniquad::date::now()),
-                "mode": format!("{:?}", look.practice_mode).to_lowercase(),
-                "hands": format!("{:?}", look.hand_choice).to_lowercase(),
-                "metronome": look.metronome,
-                "count_in": look.count_in,
-                "loop": self.loop_region(),
-                "loop_bars": self.looped_bars().map(|(a, b)| [a + 1, b + 1]),
-            }),
+            // on the piano is what is open in the Studio, not the piece
+            Topic::State if self.is_lent() => {
+                let mut state = self.state();
+                let Some(work) = self.work() else { return state };
+                let (at, seen) = (self.position(), work.seen());
+                let bar = seen.bars.partition_point(|b| seen.times.seconds(b.at) <= at + 0.01);
+                let title = &work.song().title;
+                for (name, value) in [
+                    ("song", json!(work.id)),
+                    ("piece", Value::Null),
+                    ("title", json!(title)),
+                    ("composer", json!("")),
+                    ("duration", json!(seen.score.duration)),
+                    ("bar", json!(bar.max(1))),
+                    ("bars", json!(seen.bars.len())),
+                    ("playing", json!(self.is_playing())),
+                    ("recording", json!(self.studio.recording.is_some())),
+                    ("transpose", json!(0)),
+                    ("trouble_bars", json!([])),
+                    ("loop", json!(work.looped.map(|(from, to)| [seen.times.seconds(from), seen.times.seconds(to)]))),
+                    ("loop_bars", Value::Null),
+                ] {
+                    state[name] = value;
+                }
+                state
+            }
+            Topic::State => self.state(),
             Topic::Library => json!({
                 "event": "library",
                 "pieces": self.library.pieces.iter().map(|p| json!({
@@ -551,7 +661,7 @@ impl App {
     /// a piece as a film shows it, looking the way the player looks now
     pub fn subject(&mut self, piece: &str) -> Result<Subject, String> {
         let (entry, score) = self.read_piece(piece)?;
-        Ok(Subject { score, title: entry.title, subtitle: entry.subtitle, look: self.settings.clone(), theme: theme(), palette: self.palette(), paper: self.paper() })
+        Ok(Subject { score, title: entry.title, subtitle: entry.subtitle, look: Settings { quality: Quality::Best, ..self.settings.clone() }, theme: theme(), palette: self.palette(), paper: self.paper() })
     }
 
     fn start_film(&mut self, by: &str, id: &Option<Value>, wants: FilmRequest) -> Result<Value, String> {

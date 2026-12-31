@@ -55,6 +55,7 @@ pub fn command() -> bool {
 pub fn called(name: &str) -> Option<KeyCode> {
     Some(match name.to_ascii_lowercase().as_str() {
         "space" => KeyCode::Space,
+        "tab" => KeyCode::Tab,
         "escape" => KeyCode::Escape,
         "enter" => KeyCode::Enter,
         "left" => KeyCode::Left,

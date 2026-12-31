@@ -1,5 +1,7 @@
-//! The Extensions section: what there is, a page about each one, and a page
-//! for those who want to make one.
+//! Extensions: what there is, a page about each one, and a page for those who
+//! want to make one. Beside the music they are a section of Settings, laid out
+//! here; on Home they have a page of their own, in `gallery`, made of the same
+//! parts.
 
 use macroquad::prelude::*;
 
@@ -33,7 +35,10 @@ pub fn draw(app: &mut App, page: &mut Page, view: &View) -> Option<View> {
         _ => None,
     };
     match (view, one) {
-        (View::Making, _) => making(app, page),
+        (View::Making, _) => {
+            let went_back = back(page);
+            making(app, page).or(went_back.then_some(View::All))
+        }
         (_, Some(extension)) => about(app, page, &extension),
         _ => all(app, page),
     }
@@ -109,7 +114,7 @@ fn row(app: &mut App, page: &mut Page, extension: &Extension) -> bool {
     ui.clicked(row)
 }
 
-fn flip(app: &mut App, extension: &Extension, on: bool) {
+pub(super) fn flip(app: &mut App, extension: &Extension, on: bool) {
     if on {
         app.turn_off_extension(&extension.id);
     } else {
@@ -129,6 +134,18 @@ fn pressed(action: &Action) -> Option<String> {
     action.shortcut().map(|letter| format!("{keys} {letter}"))
 }
 
+/// who made it, and which version it is
+pub(super) fn made_by(extension: &Extension) -> String {
+    let mut words: Vec<String> = Vec::new();
+    if !extension.author.is_empty() {
+        words.push(format!("By {}", extension.author));
+    }
+    if !extension.version.is_empty() {
+        words.push(format!("{} {}", if words.is_empty() { "Version" } else { "version" }, extension.version));
+    }
+    words.join(", ")
+}
+
 /// everything there is to know about one, and to set
 fn about(app: &mut App, page: &mut Page, extension: &Extension) -> Option<View> {
     let went_back = back(page);
@@ -140,14 +157,7 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) -> Option<View> 
     draw_badge(ui, app.badges.of(extension).as_ref(), &extension.name, Rect::new(x, y, 52.0, 52.0));
     let room = w - 68.0 - if extension.program.is_some() { 62.0 } else { 0.0 };
     ui.text(&ui.fonts.fit(&extension.name, 20.0, Weight::Semi, room), x + 68.0, y + 23.0, 20.0, Weight::Semi, 1.0);
-    let mut words: Vec<String> = Vec::new();
-    if !extension.author.is_empty() {
-        words.push(format!("By {}", extension.author));
-    }
-    if !extension.version.is_empty() {
-        words.push(format!("{} {}", if words.is_empty() { "Version" } else { "version" }, extension.version));
-    }
-    ui.text(&ui.fonts.fit(&words.join(", "), 13.0, Weight::Regular, room), x + 68.0, y + 44.0, 13.0, Weight::Regular, SOFT);
+    ui.text(&ui.fonts.fit(&made_by(extension), 13.0, Weight::Regular, room), x + 68.0, y + 44.0, 13.0, Weight::Regular, SOFT);
     if extension.program.is_some() && ui.switch(Rect::new(x + w - 48.0, y + 6.0, 48.0, 40.0), "", on) {
         flip(app, extension, on);
     }
@@ -158,88 +168,113 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) -> Option<View> 
     for problem in &extension.problems {
         page.y = page.ui.paragraph(&format!("Problem: {problem}."), x, page.y - 4.0, w, 14.0, 1.0) + 8.0;
     }
-
-    // ---- what you can have it do ----
     if !extension.actions.is_empty() {
         page.y += 4.0;
-        let piece = if app.screen == Screen::Player { app.song.piece_id.clone() } else { app.library.current_id.clone() };
-        for action in &extension.actions {
-            let button = if action.button.is_empty() { "Start" } else { &action.button };
-            let ui = &mut *page.ui;
-            let bw = ui.button_width(None, button).min(w * 0.45);
-            let more = pressed(action).unwrap_or_else(|| if action.is_for_a_piece() { "With the piece you are in".into() } else { String::new() });
-            let line = page.y + if more.is_empty() { 24.0 } else { 16.0 };
-            ui.text(&ui.fonts.fit(&action.label, 14.0, Weight::Medium, w - bw - 16.0), x, line, 14.0, Weight::Medium, 1.0);
-            ui.text(&more, x, line + 19.0, 13.0, Weight::Regular, SOFT);
-            if ui.button(Rect::new(x + w - bw, page.y, bw, 38.0), None, button, Face::Plain) {
-                app.act(extension, action, &piece);
-            }
-            page.y += 50.0;
+    }
+    actions(app, page, extension);
+    for part in [settings, brings, may, said, place] {
+        part(app, page, extension);
+    }
+    went_back.then_some(View::All)
+}
+
+/// what you can have it do
+pub(super) fn actions(app: &mut App, page: &mut Page, extension: &Extension) {
+    let (x, w) = (page.x, page.w);
+    let piece = if app.screen == Screen::Player { app.song.piece_id.clone() } else { app.library.current_id.clone() };
+    for action in &extension.actions {
+        let button = if action.button.is_empty() { "Start" } else { &action.button };
+        let ui = &mut *page.ui;
+        let bw = ui.button_width(None, button).min(w * 0.45);
+        let more = pressed(action).unwrap_or_else(|| if action.is_for_a_piece() { "With the piece you are in".into() } else { String::new() });
+        let line = page.y + if more.is_empty() { 24.0 } else { 16.0 };
+        ui.text(&ui.fonts.fit(&action.label, 14.0, Weight::Medium, w - bw - 16.0), x, line, 14.0, Weight::Medium, 1.0);
+        ui.text(&more, x, line + 19.0, 13.0, Weight::Regular, SOFT);
+        if ui.button(Rect::new(x + w - bw, page.y, bw, 38.0), None, button, Face::Plain) {
+            app.act(extension, action, &piece);
+        }
+        page.y += 50.0;
+    }
+}
+
+/// how it is set
+pub(super) fn settings(app: &mut App, page: &mut Page, extension: &Extension) {
+    if extension.settings.is_empty() {
+        return;
+    }
+    page.rule();
+    page.heading("Settings");
+    for field in &extension.settings {
+        let key = crate::extension::kept_as(&extension.id, "", &field.id);
+        let now = field.value(app.settings.picked.get(&key));
+        let (foot, set) = fields::draw(page.ui, field, &now, &key, (page.x, page.w), page.y);
+        page.y = foot;
+        if let Some(value) = set {
+            app.set_up_extension(extension, &field.id, value);
         }
     }
+}
 
-    // ---- how it is set ----
-    if !extension.settings.is_empty() {
-        page.rule();
-        page.heading("Settings");
-        for field in &extension.settings {
-            let key = crate::extension::kept_as(&extension.id, "", &field.id);
-            let now = field.value(app.settings.picked.get(&key));
-            let (foot, set) = fields::draw(page.ui, field, &now, &key, (x, w), page.y);
-            page.y = foot;
-            if let Some(value) = set {
-                app.set_up_extension(extension, &field.id, value);
-            }
+pub(super) fn brings(_: &mut App, page: &mut Page, extension: &Extension) {
+    if extension.brings.is_empty() {
+        return;
+    }
+    page.rule();
+    page.heading("What it brings");
+    page.note(&format!("{}.", extension.brings));
+    let has = |what: &str| extension.brings.contains(what);
+    let place = match (has("wallpaper") || has("colour"), has("sound"), has("piece")) {
+        (true, false, false) => "You find them under Look.",
+        (false, true, false) => "You find them under Sound.",
+        (false, false, true) => "They are offered on Home, under your own pieces.",
+        _ => "Wallpapers and colours are under Look, sounds under Sound, and pieces are offered on Home.",
+    };
+    page.note(place);
+}
+
+/// what it may have the player do
+pub(super) fn may(_: &mut App, page: &mut Page, extension: &Extension) {
+    let Some(program) = &extension.program else { return };
+    let online = program.online.then_some("Use the internet");
+    let may: Vec<&str> = program.capabilities.iter().map(|c| c.meaning()).chain(online).collect();
+    if may.is_empty() {
+        return;
+    }
+    page.rule();
+    page.heading("In the player it can");
+    for what in may {
+        let lines = page.ui.fonts.wrap(what, 14.0, Weight::Regular, page.w - 18.0);
+        disc(page.x + 4.0, page.y + 5.0, 2.5, page.ui.ink(1.0));
+        for line in &lines {
+            page.ui.text(line, page.x + 18.0, page.y + 10.0, 14.0, Weight::Regular, 1.0);
+            page.y += 20.0;
         }
+        page.y += 5.0;
     }
+    page.y += 4.0;
+}
 
-    // ---- what it brings, and may do ----
-    let mut may: Vec<&str> = Vec::new();
-    if let Some(program) = &extension.program {
-        may.extend(program.capabilities.iter().map(|c| c.meaning()));
-        may.extend(program.online.then_some("Use the internet"));
-    }
-    if !extension.brings.is_empty() {
-        page.rule();
-        page.heading("What it brings");
-        page.note(&format!("{}.", extension.brings));
-        let has = |what: &str| extension.brings.contains(what);
-        let place = match (has("wallpaper") || has("colour"), has("sound"), has("piece")) {
-            (true, false, false) => "You find them under Look.",
-            (false, true, false) => "You find them under Sound.",
-            (false, false, true) => "They are offered on Home, under your own pieces.",
-            _ => "Wallpapers and colours are under Look, sounds under Sound, and pieces are offered on Home.",
-        };
-        page.note(place);
-    }
-    if !may.is_empty() {
-        page.rule();
-        page.heading("In the player it can");
-        for what in may {
-            disc(x + 4.0, page.y + 5.0, 2.5, page.ui.ink(1.0));
-            page.ui.text(what, x + 18.0, page.y + 10.0, 14.0, Weight::Regular, 1.0);
-            page.y += 25.0;
-        }
-        page.y += 4.0;
-    }
-
-    // ---- what it had to say ----
+/// what it had to say
+pub(super) fn said(app: &mut App, page: &mut Page, extension: &Extension) {
     let log = app.host.log(&extension.id);
-    if !log.is_empty() {
-        page.rule();
-        page.heading("What it said");
-        for line in &log[log.len().saturating_sub(LINES)..] {
-            let line: String = line.chars().take(400).collect();
-            page.y = page.ui.paragraph(&line, x, page.y - 6.0, w, 13.0, SOFT) + 3.0;
-        }
-        page.y += 12.0;
-        if page.buttons(&[(None, "Copy all of it")]).is_some() {
-            miniquad::window::clipboard_set(&log.join("\n"));
-            app.say("Copied");
-        }
+    if log.is_empty() {
+        return;
     }
+    page.rule();
+    page.heading("What it said");
+    for line in &log[log.len().saturating_sub(LINES)..] {
+        let line: String = line.chars().take(400).collect();
+        page.y = page.ui.paragraph(&line, page.x, page.y - 6.0, page.w, 13.0, SOFT) + 3.0;
+    }
+    page.y += 12.0;
+    if page.buttons(&[(None, "Copy all of it")]).is_some() {
+        miniquad::window::clipboard_set(&log.join("\n"));
+        app.say("Copied");
+    }
+}
 
-    // ---- where it is ----
+/// where it is
+pub(super) fn place(app: &mut App, page: &mut Page, extension: &Extension) {
     page.rule();
     page.y += 4.0;
     let mut buttons = vec![(Some(Icon::Folder), "Show its folder")];
@@ -258,12 +293,10 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) -> Option<View> 
     if extension.source == Source::Folder {
         page.note("It runs from the folder you are writing it in, and starts again whenever you save. Pack it to pass it on as one .spext file.");
     }
-    went_back.then_some(View::All)
 }
 
 /// for whoever wants to write one
-fn making(app: &mut App, page: &mut Page) -> Option<View> {
-    let went_back = back(page);
+pub(super) fn making(app: &mut App, page: &mut Page) -> Option<View> {
     let (x, w) = (page.x, page.w);
     page.ui.text("Make an extension", x, page.y + 18.0, 20.0, Weight::Semi, 1.0);
     page.y += 36.0;
@@ -296,7 +329,7 @@ fn making(app: &mut App, page: &mut Page) -> Option<View> {
             next = app.extensions.iter().find(|e| e.folder == *new).map(|e| View::One(e.id.clone()));
         }
     }
-    next.or(went_back.then_some(View::All))
+    next
 }
 
 /// one file to pass on, wherever you want it

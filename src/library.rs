@@ -209,6 +209,14 @@ impl Library {
         }
     }
 
+    /// your pieces, first what you last played or have just added
+    pub fn recent(&self) -> Vec<&PieceEntry> {
+        let when = |p: &PieceEntry| p.last_played.unwrap_or(p.added_at);
+        let mut pieces: Vec<&PieceEntry> = self.pieces.iter().collect();
+        pieces.sort_by(|a, b| when(b).total_cmp(&when(a)));
+        pieces
+    }
+
     /// Take a piece out. Its file stays until `delete_file`, in case you want
     /// it back. The one that ships with the app can't be taken out.
     pub fn take_out(&mut self, id: &str) -> Result<Removed, String> {
@@ -510,6 +518,17 @@ mod tests {
             let out = std::process::Command::new("date").args(["-r", &unix.to_string(), "+%Y-%m-%d"]).output().unwrap();
             assert_eq!(day_key(unix as f64), String::from_utf8_lossy(&out.stdout).trim());
         }
+    }
+
+    #[test]
+    fn recent_is_what_you_played_or_added_last() {
+        let mut lib = Library::default();
+        lib.ensure_bundled();
+        let canon = lib.pieces.remove(0);
+        for (id, played, added) in [("old", None, 10.0), ("played", Some(300.0), 20.0), ("new", None, 200.0), ("long ago", Some(100.0), 5.0)] {
+            lib.pieces.push(PieceEntry { id: id.into(), last_played: played, added_at: added, ..canon.clone() });
+        }
+        assert_eq!(lib.recent().iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["played", "new", "long ago", "old"]);
     }
 
     #[test]

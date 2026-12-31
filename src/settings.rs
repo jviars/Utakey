@@ -3,10 +3,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::extension::config_dir;
+use crate::input::{Role, Touch};
 use crate::labels::LabelKind;
 use crate::practice::{HandChoice, PracticeMode};
 use crate::registry::{LIGHT, MATCH_WALLPAPER, OWN_SOUND, PAPER};
 use crate::render::theme::Colours;
+use crate::audio::Manner;
+use crate::lift::Lift;
+use crate::midi::{Asks, Score};
+use crate::reverb::Room;
 use crate::store;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +45,32 @@ pub enum AirEffect {
     Snow,
 }
 
+/// How much work the picture is. A weaker computer draws a plainer one in time
+/// for every frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Quality {
+    Best,
+    Fast,
+}
+
+impl Quality {
+    /// how many samples smooth an edge. The window is made with them, so
+    /// another number takes a new window
+    pub fn samples(self) -> i32 {
+        if self == Quality::Best { 4 } else { 2 }
+    }
+
+    /// is every pixel of a dense screen drawn? Also up to the window
+    pub fn dense(self) -> bool {
+        self != Quality::Fast
+    }
+
+    /// weather, sparks and shadows
+    pub fn extras(self) -> bool {
+        self != Quality::Fast
+    }
+}
+
 /// how the darkening is spread over the wallpaper
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shading {
@@ -68,6 +99,7 @@ pub struct Settings {
     pub hidden: Vec<String>,
     pub note_effect: NoteEffect,
     pub air_effect: AirEffect,
+    pub quality: Quality,
     pub left_hand: bool,
     pub right_hand: bool,
     pub sheet_music: bool,
@@ -83,9 +115,25 @@ pub struct Settings {
     pub focus: bool,
     /// the list of places at the side of Home, rather than only its icons
     pub sidebar: bool,
+    /// what can be done with a song in the Studio, beside its notes
+    pub studio_panel: bool,
     pub volume: f32,
     /// the piano sound; see `registry.rs`
     pub sound_id: String,
+    /// how bright it is, from -1 to 1; 0 is as it was recorded
+    pub tone: f32,
+    /// what it stands in, and how much of that is heard: your own choice, for
+    /// where the piece has none or you don't want its own
+    pub room: Room,
+    pub reverb: f32,
+    /// what the piece asks for comes first
+    pub piece_reverb: bool,
+    /// the pedals written in the piece hold its notes, and soften them
+    pub piece_pedal: bool,
+    /// a piece that is written too softly to hear is played louder
+    pub lift_quiet: bool,
+    /// your sustain pedal says it is up when it is down
+    pub contrary_pedal: bool,
     /// pitch that splits the hands for single-track files
     pub split: Option<u8>,
     /// how the piece is practised
@@ -105,8 +153,14 @@ pub struct Settings {
     pub note_labels: LabelKind,
     /// written on the keys themselves
     pub key_labels: LabelKind,
-    /// names of the midi devices to use, remembered across runs
+    /// how your touch is taken
+    pub touch: Touch,
+    /// the pedals, knobs and buttons that play another part than they usually
+    /// do, by their number
+    pub controls: std::collections::BTreeMap<u8, Role>,
+    /// the one keyboard to listen to, or none for all of them
     pub input_device: Option<String>,
+    /// the one to light up
     pub output_device: Option<String>,
     /// restart a loop after this many mistakes; 0 means never
     pub max_loop_errors: u32,
@@ -138,6 +192,7 @@ impl Default for Settings {
             hidden: Vec::new(),
             note_effect: NoteEffect::None,
             air_effect: AirEffect::None,
+            quality: Quality::Best,
             left_hand: true,
             right_hand: true,
             sheet_music: true,
@@ -147,8 +202,16 @@ impl Default for Settings {
             show_loudness: true,
             focus: false,
             sidebar: true,
+            studio_panel: true,
             volume: 0.8,
             sound_id: OWN_SOUND.into(),
+            tone: 0.0,
+            room: Room::Room,
+            reverb: 0.35,
+            piece_reverb: true,
+            piece_pedal: true,
+            lift_quiet: true,
+            contrary_pedal: false,
             split: None,
             practice_mode: PracticeMode::Watch,
             hand_choice: HandChoice::Both,
@@ -160,6 +223,8 @@ impl Default for Settings {
             virtual_piano: true,
             note_labels: LabelKind::None,
             key_labels: LabelKind::None,
+            touch: Touch::Normal,
+            controls: Default::default(),
             input_device: None,
             output_device: None,
             max_loop_errors: 0,
@@ -173,11 +238,57 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Where the piano stands, and how much of that is heard. A piece that asks
+    /// for something gets it, unless you chose otherwise; what it leaves open is
+    /// up to you.
+    pub fn reverb_for(&self, asks: &Asks) -> (Room, f32) {
+        if !self.piece_reverb || *asks == Asks::default() {
+            return (self.room, self.reverb);
+        }
+        // it wants some, and nothing but a room can give it
+        let yours = if self.room == Room::None { Room::Room } else { self.room };
+        (asks.room.unwrap_or(yours), asks.reverb.unwrap_or(self.reverb))
+    }
+
+    /// how the notes of a piece are to be played
+    pub fn manner(&self, score: &Score) -> Manner {
+        Manner { pedal: self.piece_pedal, lift: if self.lift_quiet { Lift::of(score) } else { Lift::NONE } }
+    }
+
+    /// you want this instead, whatever the piece says
+    pub fn choose_reverb(&mut self, asks: &Asks, room: Room, amount: f32) {
+        self.piece_reverb &= *asks == Asks::default();
+        (self.room, self.reverb) = (room, amount);
+    }
+
     pub fn load() -> Self {
         store::load(&config_dir().join("settings.json"))
     }
 
     pub fn save(&self) {
         store::save(&config_dir().join("settings.json"), self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_piece_comes_first_until_you_choose() {
+        let mut settings = Settings { room: Room::Church, reverb: 0.8, ..Default::default() };
+        let (silent, level, whole) = (Asks::default(), Asks { room: None, reverb: Some(0.24) }, Asks { room: Some(Room::Hall), reverb: Some(0.5) });
+        assert_eq!(settings.reverb_for(&silent), (Room::Church, 0.8), "it says nothing, so yours stands");
+        assert_eq!(settings.reverb_for(&level), (Room::Church, 0.24), "it leaves the room to you");
+        assert_eq!(settings.reverb_for(&whole), (Room::Hall, 0.5));
+        // for a piece that asks for nothing you can choose without giving up the rest
+        settings.choose_reverb(&silent, Room::None, 0.8);
+        assert_eq!((settings.reverb_for(&silent), settings.reverb_for(&whole)), ((Room::None, 0.8), (Room::Hall, 0.5)));
+        assert_eq!(settings.reverb_for(&level), (Room::Room, 0.24), "it wants some, so there has to be a room");
+        // over one that asks, yours wins from then on
+        settings.choose_reverb(&whole, Room::Room, 0.1);
+        assert_eq!((settings.reverb_for(&whole), settings.reverb_for(&level)), ((Room::Room, 0.1), (Room::Room, 0.1)));
+        settings.piece_reverb = true;
+        assert_eq!(settings.reverb_for(&whole), (Room::Hall, 0.5), "and back");
     }
 }

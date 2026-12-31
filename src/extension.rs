@@ -3,7 +3,8 @@
 //! An extension is a folder holding an `extension.toml`, usually passed on as
 //! one `.spext` file (see `spext.rs`). Two kinds:
 //!
-//!   * **pack**: only data. Wallpapers, colour pairs, piano sounds and pieces.
+//!   * **pack**: only data. Wallpapers, colour pairs, piano sounds, pieces and
+//!     playing patterns.
 //!     (`theme-pack` is its older name.)
 //!   * **integration**: a program of its own that follows the player and can
 //!     steer it. It runs only once you have turned it on; `host.rs` runs it.
@@ -14,13 +15,15 @@
 //! are writing one in. `examples/README.md` says how to write one.
 
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::fields::Field;
 use crate::store;
-use crate::registry::{hex_color, ColorPair, ColorPairDef, HandColours, PieceOffer, PieceSource, Registry, SoundDef, SoundSource, ThemeDef, WallpaperDef};
+use crate::studio::patterns::Pattern;
+use crate::registry::{hex_color, ColorPair, ColorPairDef, HandColours, PieceOffer, PieceSource, Registry, SoundDef, SoundSource, ThemeDef, WallpaperDef, WallpaperSource};
 use crate::render::palette::Palette;
 use crate::render::theme::Colours;
 use crate::spext::{is_spext, let_run, unpack};
@@ -38,6 +41,8 @@ struct Manifest {
     sounds: Vec<SoundEntry>,
     #[serde(default)]
     pieces: Vec<PieceFile>,
+    #[serde(default)]
+    patterns: Vec<PatternFile>,
     integration: Option<IntegrationInfo>,
     #[serde(default)]
     actions: Vec<Action>,
@@ -61,6 +66,9 @@ struct ExtensionInfo {
     /// a small square picture
     #[serde(default)]
     icon: Option<String>,
+    /// larger ones that show what it does
+    #[serde(default)]
+    pictures: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +112,21 @@ struct PieceFile {
     file: String,
 }
 
+/// a few bars for the Studio to play over other chords
+#[derive(Deserialize)]
+struct PatternFile {
+    name: String,
+    /// what it is listed under
+    #[serde(default)]
+    group: String,
+    /// a MIDI file
+    file: String,
+    /// what chord it is played over, if it is one; otherwise they are heard in
+    /// the notes
+    #[serde(default)]
+    chord: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct IntegrationInfo {
     engine: String,
@@ -138,6 +161,11 @@ pub struct Action {
     /// on the button that starts it
     #[serde(default)]
     pub button: String,
+    /// how the names of the files end that it is done with, like "mp3". One
+    /// dropped on the window comes on its card, unless the player itself has
+    /// a use for it
+    #[serde(default)]
+    pub takes: Vec<String>,
     #[serde(default)]
     pub choices: Vec<Field>,
 }
@@ -149,6 +177,11 @@ impl Action {
 
     pub fn is_for_the_player(&self) -> bool {
         self.about == "player"
+    }
+
+    /// is this a file for it?
+    pub fn takes(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|end| self.takes.iter().any(|t| end.eq_ignore_ascii_case(t)))
     }
 
     pub fn shortcut(&self) -> Option<char> {
@@ -171,12 +204,14 @@ pub enum Capability {
     Panel,
     Mark,
     Sound,
+    ReadSongs,
+    ChangeSongs,
     Everything,
 }
 
 impl Capability {
     /// as they are listed for you, the one that covers the most first
-    pub const ALL: [Capability; 13] = [
+    pub const ALL: [Capability; 15] = [
         Capability::Everything,
         Capability::Events,
         Capability::Notes,
@@ -190,6 +225,8 @@ impl Capability {
         Capability::Panel,
         Capability::Mark,
         Capability::Sound,
+        Capability::ReadSongs,
+        Capability::ChangeSongs,
     ];
 
     /// its name in the manifest
@@ -207,6 +244,8 @@ impl Capability {
             Capability::Panel => "panel.show",
             Capability::Mark => "music.mark",
             Capability::Sound => "sound.play",
+            Capability::ReadSongs => "studio.read",
+            Capability::ChangeSongs => "studio.change",
             Capability::Everything => "app.control",
         }
     }
@@ -214,7 +253,13 @@ impl Capability {
     /// Was it there before the app began to write down what you agreed to? An
     /// extension that was on by then was asked about all of those.
     fn was_there_before(self) -> bool {
-        !matches!(self, Capability::Everything)
+        !matches!(self, Capability::Everything | Capability::ReadSongs | Capability::ChangeSongs)
+    }
+
+    /// May somebody who was allowed these do it? One that may use everything
+    /// may use the Studio.
+    pub fn is_among(self, granted: &[Capability]) -> bool {
+        granted.contains(&self) || matches!(self, Capability::ReadSongs | Capability::ChangeSongs) && granted.contains(&Capability::Everything)
     }
 
     /// what it means for you
@@ -232,6 +277,8 @@ impl Capability {
             Capability::Panel => "Show a panel or a page of its own",
             Capability::Mark => "Write and draw on the music and light up keys",
             Capability::Sound => "Play notes of its own",
+            Capability::ReadSongs => "Read the songs in your Studio",
+            Capability::ChangeSongs => "Write in the songs in your Studio",
             Capability::Everything => "Use everything in the app that you can use",
         }
     }
@@ -286,6 +333,8 @@ pub struct Extension {
     pub description: String,
     pub author: String,
     pub icon: Option<PathBuf>,
+    /// what it looks like at work, for its page
+    pub pictures: Vec<PathBuf>,
     pub folder: PathBuf,
     pub source: Source,
     /// what it brings, in a few words
@@ -488,6 +537,13 @@ fn read_manifest(folder: &Path) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
+/// The program the manifest names. On Windows its name ends in .exe, which the
+/// manifest needn't say
+fn own_program(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let ending = if cfg!(windows) && !folder.join(name).is_file() { ".exe" } else { "" };
+    own_file(folder, &format!("{name}{ending}"))
+}
+
 /// A file the manifest names. It has to be inside the extension's own folder.
 fn own_file(folder: &Path, name: &str) -> Result<PathBuf, String> {
     let inside = Path::new(name).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
@@ -525,9 +581,19 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
             Err(why) => out.problems.push(why),
         }
     }
+    if info.pictures.len() > PICTURES {
+        out.problems.push(format!("only the first {PICTURES} of its pictures are shown"));
+    }
+    for picture in info.pictures.iter().take(PICTURES) {
+        match own_file(folder, picture) {
+            Ok(file) => out.pictures.push(file),
+            Err(why) => out.problems.push(why),
+        }
+    }
+    let shows_itself = !out.pictures.is_empty();
 
     // ---- what it brings ----
-    let (mut themes, mut wallpapers, mut pairs, mut sounds, mut pieces) = (0, 0, 0, 0, 0);
+    let (mut themes, mut wallpapers, mut pairs, mut sounds, mut pieces, mut patterns) = (0, 0, 0, 0, 0, 0);
     for t in manifest.themes {
         match t.colours.theme() {
             Ok(theme) => {
@@ -540,6 +606,10 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
     for w in manifest.wallpapers {
         match read_wallpaper(folder, &out.id, &w) {
             Ok(def) => {
+                // a wallpaper is a picture of what it is
+                if let (false, true, WallpaperSource::Picture(file)) = (shows_itself, out.pictures.len() < PICTURES, &def.source) {
+                    out.pictures.push(file.clone());
+                }
                 registry.add_wallpaper(def);
                 wallpapers += 1;
             }
@@ -578,8 +648,20 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
             Err(why) => out.problems.push(why),
         }
     }
+    for p in manifest.patterns {
+        let id = content_id(&out.id, &p.name);
+        let group = if p.group.trim().is_empty() { &out.name } else { &p.group };
+        let read = own_file(folder, &p.file).and_then(|file| std::fs::read(file).map_err(|_| format!("the file of “{}” couldn't be read", p.name)));
+        match read.and_then(|bytes| Pattern::of_midi(&bytes, &p.name, p.chord.as_deref())) {
+            Ok(pattern) => {
+                registry.add_pattern(Rc::new(Pattern { id, group: tidy(group.clone(), 24), origin: out.id.clone(), ..pattern }));
+                patterns += 1;
+            }
+            Err(why) => out.problems.push(why),
+        }
+    }
     let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
-    let brings: Vec<String> = [count(themes, "theme"), count(wallpapers, "wallpaper"), count(pairs, "colour pair"), count(sounds, "piano sound"), count(pieces, "piece")].into_iter().flatten().collect();
+    let brings: Vec<String> = [count(themes, "theme"), count(wallpapers, "wallpaper"), count(pairs, "colour pair"), count(sounds, "piano sound"), count(pieces, "piece"), count(patterns, "playing pattern")].into_iter().flatten().collect();
     out.brings = brings.join(", ");
 
     match info.kind.as_str() {
@@ -592,7 +674,7 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
             None => out.problems.push("extension.toml has no [integration] part".into()),
             Some(i) if i.engine != "process" => out.problems.push(format!("this version can't run “{}” extensions, only “process” ones", i.engine)),
             Some(i) => {
-                match own_file(folder, &i.entry) {
+                match own_program(folder, &i.entry) {
                     Ok(entry) if !can_run(&entry) => out.problems.push(format!("“{}” isn't marked as a program that may run", i.entry)),
                     Ok(entry) => {
                         let capabilities = Capability::ALL.into_iter().filter(|c| i.capabilities.iter().any(|k| k == c.key())).collect();
@@ -634,10 +716,15 @@ fn wrong_with(action: &Action) -> Option<&'static str> {
         Some("may have up to six choices")
     } else if action.shortcut.len() > 1 || action.shortcut.chars().any(|c| !c.is_ascii_alphanumeric()) {
         Some("needs a shortcut of a single letter or digit")
+    } else if action.takes.len() > 12 || action.takes.iter().any(|t| t.is_empty() || t.len() > 8 || t.chars().any(|c| !c.is_ascii_alphanumeric())) {
+        Some("takes up to twelve kinds of file, each a word like mp3")
     } else {
         action.choices.iter().find_map(Field::wrong)
     }
 }
+
+/// as many as fit side by side on its page
+const PICTURES: usize = 3;
 
 fn content_id(extension: &str, name: &str) -> String {
     format!("ext.{extension}.{}", name.to_lowercase().replace(' ', "-"))
@@ -691,7 +778,7 @@ fn install_into(dir: &Path, from: &Path) -> Result<String, String> {
     let done = unpack(from, &open).map_err(|why| format!("“{name}” can't be added: {why}")).and_then(|folder| {
         // not every zip program notes down which files are programs
         if let Ok(Manifest { integration: Some(i), .. }) = read_manifest(&folder) {
-            if let Ok(entry) = own_file(&folder, &i.entry) {
+            if let Ok(entry) = own_program(&folder, &i.entry) {
                 let_run(&entry);
             }
         }
@@ -803,6 +890,25 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_its_own_and_only_a_few() {
+        let folder = Folder::new("pictures");
+        for name in ["a.png", "b.png", "c.png", "d.png"] {
+            folder.write(name, "");
+        }
+        let with = |pictures: &str| {
+            folder.write("extension.toml", &format!("[extension]\nid='x'\nname='X'\nkind='pack'\npictures={pictures}"));
+            load(&folder).0
+        };
+        let names = |x: &Extension| x.pictures.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let four = with("['a.png', 'b.png', 'c.png', 'd.png']");
+        assert_eq!(names(&four), ["a.png", "b.png", "c.png"]);
+        assert_eq!(four.problems.len(), 1);
+        let strange = with("['b.png', '../a.png', 'gone.png']");
+        assert_eq!(names(&strange), ["b.png"]);
+        assert_eq!(strange.problems.len(), 2, "{:?}", strange.problems);
+    }
+
+    #[test]
     fn the_example_pack_loads() {
         let mut registry = Registry::with_builtins();
         let pack = load_one(Path::new("examples/twilight-pack"), &mut registry);
@@ -825,12 +931,35 @@ mod tests {
             for folder in std::fs::read_dir(place).unwrap().flatten().map(|e| e.path()).filter(|f| f.join("extension.toml").is_file()) {
                 let mut registry = Registry::with_builtins();
                 let extension = load_one(&folder, &mut registry);
-                assert!(extension.problems.is_empty(), "{}: {:?}", folder.display(), extension.problems);
+                // a checkout has no built programs in it, see packaging/build_programs.sh
+                let unbuilt = Path::new("programs").join(&extension.id).is_dir() && extension.problems.iter().all(|why| why.ends_with("is missing"));
+                assert!(extension.problems.is_empty() || unbuilt, "{}: {:?}", folder.display(), extension.problems);
                 assert!(!extension.description.is_empty(), "{} says what it is for", folder.display());
                 count += 1;
             }
         }
         assert!(count >= 4);
+    }
+
+    #[test]
+    fn a_pack_brings_patterns_for_the_studio() {
+        use crate::studio::song::{Song, QUARTER};
+        let folder = Folder::new("patterns");
+        let mut song = Song::new("", 100.0, (4, 2), 1);
+        for (at, pitch) in [(0, 38), (0, 65), (QUARTER * 2, 45), (QUARTER * 2, 69)] {
+            song.add(at, QUARTER * 2, pitch, 80, crate::midi::Hand::R);
+        }
+        std::fs::write(folder.0.join("slow.mid"), song.midi()).unwrap();
+        folder.write(
+            "extension.toml",
+            "[extension]\nid='x'\nname='Gospel'\nkind='pack'\n[[patterns]]\nname='Slow'\nfile='slow.mid'\nchord='Dm'\n\
+             [[patterns]]\nname='Heard'\ngroup='Other'\nfile='slow.mid'\n[[patterns]]\nname='Odd'\nfile='slow.mid'\nchord='H?'\n",
+        );
+        let (x, registry) = load(&folder);
+        assert_eq!((x.brings.as_str(), x.problems.len()), ("2 playing patterns", 1), "{:?}", x.problems);
+        let slow = registry.pattern("ext.x.slow").unwrap();
+        assert_eq!((slow.group.as_str(), slow.song.chords.len(), slow.song.notes.len()), ("Gospel", 1, 4));
+        assert_eq!(registry.pattern("ext.x.heard").unwrap().group, "Other");
     }
 
     #[test]
@@ -946,12 +1075,15 @@ mod tests {
         folder.write(
             "extension.toml",
             "[extension]\nid='x'\nname='X'\nkind='integration'\n[integration]\nengine='process'\nentry='run.sh'\n\
-             [[actions]]\nid='a'\nlabel='Do it'\nabout='piece'\n[[actions.choices]]\nid='size'\nlabel='Size'\noptions=['Small','Large']\n\
-             [[actions]]\nid='b'\nlabel='Bad'\n[[actions.choices]]\nid='size'\nlabel='Size'\noptions=['Only one']",
+             [[actions]]\nid='a'\nlabel='Do it'\nabout='piece'\ntakes=['pdf','mp3']\n[[actions.choices]]\nid='size'\nlabel='Size'\noptions=['Small','Large']\n\
+             [[actions]]\nid='b'\nlabel='Bad'\n[[actions.choices]]\nid='size'\nlabel='Size'\noptions=['Only one']\n\
+             [[actions]]\nid='c'\nlabel='Any'\ntakes=['*.*']",
         );
         let (extension, _) = load(&folder);
         assert_eq!(extension.actions.len(), 1);
         assert!(extension.actions[0].is_for_a_piece());
+        let takes = |name: &str| extension.actions[0].takes(Path::new(name));
+        assert!(takes("/a/Waltz.MP3") && takes("b.pdf") && !takes("mp3") && !takes("c.mp3.zip"));
         assert_eq!(extension.actions[0].choices[0].options, ["Small", "Large"]);
         assert!(extension.problems.iter().any(|p| p.contains("two to twelve")), "{:?}", extension.problems);
     }

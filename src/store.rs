@@ -28,6 +28,16 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
 /// write beside the old file, then swap the new one in
 pub fn save<T: Serialize>(path: &Path, value: &T) {
     let Ok(text) = serde_json::to_string_pretty(value) else { return };
+    keep(path, &text);
+}
+
+/// the same, for what is long and never read by people
+pub fn save_small<T: Serialize>(path: &Path, value: &T) {
+    let Ok(text) = serde_json::to_string(value) else { return };
+    keep(path, &text);
+}
+
+fn keep(path: &Path, text: &str) {
     let fresh = path.with_extension("tmp");
     if let Err(e) = std::fs::write(&fresh, text).and_then(|()| std::fs::rename(&fresh, path)) {
         eprintln!("could not save {}: {e}", path.display());

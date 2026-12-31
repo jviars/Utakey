@@ -57,6 +57,14 @@ pub enum AppEvent {
     Pedal { down: bool },
     /// the look of the player changed
     ThemeChanged,
+    /// a song is on the workbench of the Studio
+    StudioOpened { song: String, title: String },
+    /// somebody changed it, you or an extension: what the step is called, and
+    /// how many there have been
+    StudioChanged { song: String, step: u32, label: String },
+    /// something else is chosen in it
+    StudioPicked { picked: serde_json::Value },
+    StudioClosed,
     /// the player window is closing
     Shutdown,
 }

@@ -3,17 +3,25 @@
 use macroquad::prelude::*;
 
 use crate::app::App;
-use crate::cards::Card;
+use crate::cards::{open, Card};
 use crate::extension::{Action, Extension};
 use crate::keys;
 use crate::library::PieceEntry;
-use crate::render::gfx::fill;
+use crate::menubar::{perform, Command};
+use crate::pane::{add_picture, add_sound, Pane, Tab};
+use crate::registry::YOUR_THEME;
+use crate::render::gfx::{fill, Shape};
 use crate::render::palette::SOFT;
+use crate::render::theme::theme;
 use crate::render::words::Weight;
 use crate::ui::{draw_icon, Icon, Ui};
 
 const LAYER: u8 = 7;
 const LINE: f32 = 38.0;
+/// with a sentence beneath the name
+const TALL_LINE: f32 = 56.0;
+/// around the thin line between two groups
+const BETWEEN: f32 = 13.0;
 
 /// the order pieces are listed in
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -48,35 +56,88 @@ pub enum Deed {
     FullScreen,
     Record,
     Recordings(String),
+    /// the same as a line of the menu bar
+    Do(Command),
+    /// a song in the Studio, by its id
+    CopySong(String),
+    RemoveSong(String),
+    /// what notes snap to there
+    Snap(usize),
+    /// a piece becomes a song
+    ToStudio(String),
+    /// colours of your own
+    OwnTheme,
+    AddSound,
+    AddPicture,
 }
 
 pub struct Item {
-    pub icon: Option<Icon>,
-    pub name: String,
-    pub deed: Deed,
+    icon: Option<Icon>,
+    name: String,
+    /// a few words beneath the name
+    hint: String,
+    /// a new group begins with it
+    apart: bool,
+    deed: Deed,
+}
+
+impl Item {
+    pub fn new(icon: Option<Icon>, name: impl Into<String>, deed: Deed) -> Self {
+        Item { icon, name: name.into(), hint: String::new(), apart: false, deed }
+    }
+
+    fn tall(&self) -> f32 {
+        if self.hint.is_empty() { LINE } else { TALL_LINE }
+    }
 }
 
 pub struct Menu {
     /// the button it belongs to
     from: Rect,
     items: Vec<Item>,
+    /// its left edge is in line with the button, not its right one
+    left: bool,
 }
 
 impl Menu {
     pub fn under(from: Rect, items: Vec<Item>) -> Self {
-        Menu { from, items }
+        Menu { from, items, left: false }
+    }
+
+    /// everything there is to make or to bring in
+    pub fn of_new_things(app: &App, from: Rect) -> Self {
+        let item = |icon, name: &str, hint: &str, deed| Item { hint: hint.into(), ..Item::new(Some(icon), name, deed) };
+        // there is one theme of your own, and it may be there already
+        let theme = if app.settings.own_theme.is_some() { "Your theme" } else { "New theme" };
+        let mut items = vec![
+            item(Icon::Note, "New song", &format!("Drop in a {} file", app.kinds_of_music()), Deed::Do(Command::NewSong)),
+            item(Icon::Roll, "Studio song", "Write or record something of your own", Deed::Do(Command::StudioSong)),
+            item(Icon::Look, theme, "Your own colours for the whole app", Deed::OwnTheme),
+            item(Icon::Tiles, "New extension", "Start from a small one that works", Deed::Do(Command::MakeExtension)),
+            item(Icon::Fetch, "Add an extension", "A .spext file somebody gave you", Deed::Do(Command::AddExtension)),
+            item(Icon::Sound, "Add a piano sound", "Any SoundFont with a piano in it", Deed::AddSound),
+            item(Icon::Folder, "Add a wallpaper", "A picture to have behind the notes", Deed::AddPicture),
+        ];
+        items[4].apart = true;
+        Menu { from, items, left: true }
+    }
+
+    /// is this the button it came from?
+    pub fn is_from(&self, button: Rect) -> bool {
+        self.from == button
     }
 
     /// what can be done with a piece; the player can also open another
     pub fn about_piece(app: &App, piece: &PieceEntry, from: Rect, in_player: bool) -> Self {
         let id = &piece.id;
-        let item = |icon, name: &str, deed| Item { icon: Some(icon), name: name.to_string(), deed };
+        let item = |icon, name: &str, deed| Item::new(Some(icon), name, deed);
         let mut items = vec![item(Icon::Chart, "Progress", Deed::Show(Card::Progress(id.clone())))];
         for extension in &app.extensions {
             for action in extension.actions.iter().filter(|a| a.is_for_a_piece()) {
                 items.push(item(Icon::Outward, &action.label, Deed::Act(extension.clone(), action.clone(), id.clone())));
             }
         }
+        items.push(item(Icon::Roll, "Open in Studio", Deed::ToStudio(id.clone())));
         items.push(item(Icon::Pencil, "Rename", Deed::Show(Card::Rename { piece: id.clone(), title: piece.title.clone(), composer: piece.subtitle.clone() })));
         if in_player {
             items.insert(0, item(Icon::Record, if app.is_recording() { "Stop recording" } else { "Record yourself" }, Deed::Record));
@@ -106,28 +167,52 @@ pub fn announce(app: &App, ui: &mut Ui, sw: f32, sh: f32) {
     }
 }
 
-pub fn update_and_draw(app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
+pub fn update_and_draw(app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32, sh: f32) {
     let Some(menu) = &app.menu else { return };
     ui.on_layer(LAYER);
-    let widest = menu.items.iter().map(|i| ui.fonts.width(&i.name, 14.0, Weight::Regular)).fold(0.0, f32::max);
-    let (w, h) = ((widest + 66.0).clamp(180.0, sw - 24.0).round(), menu.items.len() as f32 * LINE + 12.0);
+    let widest = menu.items.iter().map(|i| {
+        let beneath = if i.hint.is_empty() { 0.0 } else { ui.fonts.width(&i.hint, 13.0, Weight::Regular) + 16.0 };
+        ui.fonts.width(&i.name, 14.0, Weight::Regular).max(beneath)
+    });
+    let widest = widest.fold(0.0, f32::max);
+    let tall: f32 = menu.items.iter().map(|i| i.tall() + if i.apart { BETWEEN } else { 0.0 }).sum();
+    let (w, h) = ((widest + 66.0).clamp(180.0, sw - 24.0).round(), tall + 12.0);
     let below = menu.from.y + menu.from.h + 6.0;
     // it comes out from under its button, up or down
     let y = if below + h > sh - 12.0 { (menu.from.y - h - 6.0).max(12.0) + ui.rise / 2.0 } else { below - ui.rise / 2.0 };
-    let rect = Rect::new((menu.from.x + menu.from.w - w).max(12.0).round(), y.round(), w, h);
+    let x = if menu.left { menu.from.x.min(sw - w - 12.0) } else { menu.from.x + menu.from.w - w };
+    let rect = Rect::new(x.max(12.0).round(), y.round(), w, h);
     ui.sheet(rect, 14.0);
     let mut picked = None;
+    let mut top = rect.y + 6.0;
     for (i, item) in menu.items.iter().enumerate() {
-        let line = Rect::new(rect.x + 6.0, rect.y + 6.0 + i as f32 * LINE, w - 12.0, LINE);
+        if item.apart {
+            draw_rectangle(rect.x + 14.0, top + (BETWEEN - 1.0) / 2.0, w - 28.0, 1.0, theme().line);
+            top += BETWEEN;
+        }
+        let line = Rect::new(rect.x + 6.0, top, w - 12.0, item.tall());
+        top += line.h;
         let hover = ui.hover(line);
         if hover > 0.0 {
             fill(line.x, line.y, line.w, line.h, 9.0, ui.ink(0.06 * hover));
         }
-        let cy = line.y + LINE / 2.0;
-        if let Some(icon) = item.icon {
-            draw_icon(icon, line.x + 20.0, cy, 17.0, ui.ink(SOFT));
+        let cy = line.y + line.h / 2.0;
+        if !item.hint.is_empty() {
+            // on a small tile, as extensions have theirs
+            let tile = Shape::new(Rect::new(line.x + 8.0, cy - 18.0, 36.0, 36.0), 10.0);
+            tile.fill(if hover > 0.5 { theme().page } else { theme().panel });
+            tile.outline(1.0, ui.ink(0.06));
+            if let Some(icon) = item.icon {
+                draw_icon(icon, line.x + 26.0, cy, 18.0, ui.ink(1.0));
+            }
+            ui.text(&item.name, line.x + 56.0, cy - 3.0, 14.0, Weight::Medium, 1.0);
+            ui.text(&item.hint, line.x + 56.0, cy + 15.0, 13.0, Weight::Regular, SOFT);
+        } else {
+            if let Some(icon) = item.icon {
+                draw_icon(icon, line.x + 20.0, cy, 17.0, ui.ink(SOFT));
+            }
+            ui.text(&item.name, line.x + 40.0, cy + 5.0, 14.0, Weight::Regular, 1.0);
         }
-        ui.text(&item.name, line.x + 40.0, cy + 5.0, 14.0, Weight::Regular, 1.0);
         if ui.clicked(line) {
             picked = Some(i);
         }
@@ -138,7 +223,7 @@ pub fn update_and_draw(app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
         let Some(mut menu) = app.menu.take() else { return };
         match menu.items.swap_remove(i).deed {
             Deed::Show(card) => {
-                if matches!(card, Card::Rename { .. }) {
+                if matches!(card, Card::Rename { .. } | Card::NameSong { .. }) {
                     ui.type_in("rename-title");
                 }
                 app.card = Some(card);
@@ -146,19 +231,32 @@ pub fn update_and_draw(app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
             Deed::Act(extension, action, piece) => app.act(&extension, &action, &piece),
             Deed::Sort(order) => app.order = order,
             Deed::OpenFile => {
-                if let Some(path) = choose_music() {
-                    app.import_and_open(&path);
-                }
+                let files = choose_music(app);
+                open(app, files);
             }
             Deed::FullScreen => app.toggle_full_screen(),
             Deed::Record => app.toggle_recording(),
             Deed::Recordings(piece) => app.card = Some(Card::takes(app, &piece)),
+            Deed::Do(command) => perform(command, app, pane, ui),
+            Deed::CopySong(id) => app.or_say(|app| app.copy_song(&id)),
+            Deed::RemoveSong(id) => app.remove_song(&id),
+            Deed::Snap(i) => app.studio.snap = Some(i),
+            Deed::ToStudio(piece) => app.or_say(|app| app.piece_to_song(&piece).map(|_| ())),
+            Deed::OwnTheme => {
+                app.choose_theme(YOUR_THEME);
+                pane.open(Tab::Look);
+            }
+            Deed::AddSound => add_sound(app),
+            Deed::AddPicture => add_picture(app),
         }
     } else if away || ui.scrolled() {
         app.menu = None;
     }
 }
 
-pub fn choose_music() -> Option<std::path::PathBuf> {
-    rfd::FileDialog::new().add_filter("MIDI and MusicXML", &["mid", "midi", "musicxml", "mxl", "xml"]).pick_file()
+/// music from the computer; what an extension turns into music counts too
+pub fn choose_music(app: &App) -> Vec<std::path::PathBuf> {
+    let more = app.turned_into_music();
+    let ends: Vec<&str> = ["mid", "midi", "musicxml", "mxl", "xml"].into_iter().chain(more.iter().map(String::as_str)).collect();
+    rfd::FileDialog::new().add_filter(app.kinds_of_music(), &ends).pick_files().unwrap_or_default()
 }

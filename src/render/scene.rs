@@ -13,7 +13,7 @@ use super::wallpaper::{shade, Paper};
 use super::words::Fonts;
 use super::theme::theme;
 use crate::midi::Score;
-use crate::settings::{NoteStyle, Settings};
+use crate::settings::{AirEffect, NoteEffect, NoteStyle, Settings};
 
 /// how long a note takes to fall, in seconds, unless you want it otherwise
 const FALL_SECONDS: f32 = 3.6;
@@ -96,6 +96,7 @@ impl Scene {
             wash(Rect::new(air.x, piano.top - h, air.w, h), [none, none, some, some]);
         }
 
+        let extras = look.quality.extras();
         let field = show.field(piano, ceiling);
         if look.octave_lines {
             draw_octaves(piano, &field, &palette);
@@ -104,9 +105,9 @@ impl Scene {
             draw_bar_lines(show.bars, t, piano, &field, &palette);
         }
         let hands = (look.left_hand, look.right_hand);
-        draw_air(look.air_effect, show.clock, air, palette.is_light(), &self.puff);
+        draw_air(if extras { look.air_effect } else { AirEffect::None }, show.clock, air, palette.is_light(), &self.puff);
         let words = Some((look.note_labels, fonts));
-        let notes = NoteLook { palette, style: look.note_style, shape: look.note_shape, hands, words, loudness: look.show_loudness, faint: false, wrong: &[] };
+        let notes = NoteLook { palette, style: look.note_style, shape: look.note_shape, hands, words, loudness: look.show_loudness, shadows: extras, faint: false, wrong: &[] };
         let faint = NoteLook { style: NoteStyle::Solid, words: None, loudness: false, faint: true, ..notes };
         // whatever sounds is in front, and lights the keys
         let score = match &show.yours {
@@ -122,7 +123,7 @@ impl Scene {
         };
         let wrong = show.yours.as_ref().filter(|yours| yours.in_front).map_or(&[][..], |yours| yours.wrong);
         draw_falling(score, t, &field, piano, &NoteLook { wrong, ..notes });
-        self.effects.draw(score, t, piano, &palette, look.note_effect, hands, show.dt, &self.puff);
+        self.effects.draw(score, t, piano, &palette, if extras { look.note_effect } else { NoteEffect::None }, hands, show.dt, &self.puff);
 
         let mut lights = key_lights(score, t, hands);
         for pitch in show.held {

@@ -1,8 +1,10 @@
 //! The Settings pane, the one place for everything there is to set. On Home it
 //! lies in the middle of the window; while a piece plays it stands beside the
-//! music, so what you change shows at once.
+//! music, so what you change shows at once. Extensions are a section of it only
+//! there: on Home they have a page of their own.
 
 mod extensions;
+mod gallery;
 
 use macroquad::prelude::*;
 
@@ -11,6 +13,8 @@ use crate::app::{piano_of, App, Screen};
 use crate::film::opaque;
 use crate::labels::LabelKind;
 use crate::library::fmt_duration;
+use crate::input::{Moved, Role, Touch};
+use crate::lift::Lift;
 use crate::pianos::Piano;
 use crate::portrait::busiest_moment;
 use crate::practice::{HandChoice, PracticeMode};
@@ -23,11 +27,12 @@ use crate::render::scene::{Scene, Show};
 use crate::render::sheet::SheetLayout;
 use crate::render::words::{Fonts, Weight};
 use crate::render::theme::{hex, theme, Colours, Theme};
-use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Shading};
+use crate::reverb::Room;
+use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Quality, Shading};
 use crate::ui::{draw_icon, Face, Icon, Lights, Scroll, Ui};
 
-use extensions::View;
-pub use extensions::{add as add_extension, show as show_folder};
+pub use extensions::{add as add_extension, show as show_folder, View};
+pub use gallery::{Gallery, MOST_W as GALLERY_W};
 
 const LAYER: u8 = 5;
 /// how wide it is beside the music
@@ -147,6 +152,17 @@ impl Pane {
         self.shown.take().is_some()
     }
 
+    /// On Home there is no section for extensions: what would open it, a key,
+    /// the menu bar or an agent, leads to their own page.
+    fn lead_on(&mut self, app: &mut App) {
+        if app.screen == Screen::Library && self.last == Tab::Extensions {
+            self.last = Tab::Practice;
+            if self.shown.take().is_some() {
+                app.show_extensions(std::mem::take(&mut self.view));
+            }
+        }
+    }
+
     /// Move on by `step` seconds: out from the side or back into it, while a
     /// piece plays. On Home it comes and goes like a card.
     pub fn step(&mut self, step: f32, docked: bool) {
@@ -192,6 +208,7 @@ impl Pane {
     /// is drawn: only one of the two can be drawn on at a time.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(&mut self, app: &mut App, fonts: &Fonts, clock: f32, dt: f32, step: f32, sw: f32, sh: f32) {
+        self.lead_on(app);
         if self.shown != Some(Tab::Look) || app.screen == Screen::Player {
             return;
         }
@@ -352,7 +369,7 @@ impl Pane {
         let line = |i: f32| Rect::new(rect.x + 12.0, rect.y + 62.0 + i * 38.0, side - 24.0, 36.0);
         let (marked, _) = self.marked(ui, (*tab as usize as f32, 0.0));
         Shape::new(line(marked), 9.0).fill(theme().chosen);
-        for (i, each) in Tab::ALL.into_iter().enumerate() {
+        for (i, each) in Tab::ALL.into_iter().filter(|t| *t != Tab::Extensions).enumerate() {
             let line = line(i as f32);
             let on = each == *tab;
             let hover = ui.hover(line);
@@ -704,6 +721,11 @@ fn look(app: &mut App, page: &mut Page) {
     page.rule();
     let mut changed = page.switch("Sheet music", "The page above the falling notes.", &mut app.settings.sheet_music);
     changed |= page.switch("Hide the top bar while playing", "It comes back when you move the mouse. In full screen it always hides.", &mut app.settings.focus);
+    let qualities = [(Quality::Best, "Best"), (Quality::Fast, "Fast")];
+    changed |= page.pick("Graphics", "Fast is for when the notes stutter: a plainer picture, without weather, sparks or shadows.", &qualities, &mut app.settings.quality);
+    if app.settings.quality != app.opened_with {
+        page.note("How sharp everything is changes when you next open the app.");
+    }
 
     page.rule();
     page.heading("Falling notes");
@@ -985,9 +1007,14 @@ fn wallpapers(app: &mut App, page: &mut Page) {
         choose |= page.buttons(&[(Some(Icon::Plus), "Choose another picture")]).is_some();
     }
     if choose {
-        if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file() {
-            app.or_say(|app| app.choose_picture(&path));
-        }
+        add_picture(app);
+    }
+}
+
+/// a wallpaper of your own
+pub fn add_picture(app: &mut App) {
+    if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file() {
+        app.or_say(|app| app.choose_picture(&path));
     }
 }
 
@@ -1001,9 +1028,62 @@ fn sound(app: &mut App, page: &mut Page) {
         app.audio.set_volume(app.settings.volume);
         changed = true;
     }
+    let tone = app.settings.tone;
+    let words = if tone == 0.0 { "0%".into() } else { format!("{:+.0}%", tone * 100.0).replace('-', "−") };
+    if let Some(v) = page.slider("tone", "Tone, warm to bright", (tone + 1.0) / 2.0, &words) {
+        // it is easy to find the middle again
+        let v = v * 2.0 - 1.0;
+        app.settings.tone = if v.abs() < 0.07 { 0.0 } else { (v * 100.0).round() / 100.0 };
+        changed = true;
+    }
+    // beside the music it is about the piece there, on Home about all of them
+    let here = app.screen == Screen::Player;
+    let quiet = match Lift::of(&app.song.score).lifts() {
+        _ if !here => "Some files are written very softly. This way they are played as loud as others, and the files stay as they are.".into(),
+        true => format!("“{}” is written very softly. This way it is played as loud as other pieces, and its file stays as it is.", app.song.title),
+        false => format!("“{}” is loud enough as it is written.", app.song.title),
+    };
+    if page.switch("Play quiet pieces louder", &quiet, &mut app.settings.lift_quiet) {
+        app.apply_practice_setup();
+        changed = true;
+    }
     page.rule();
     page.heading("Piano");
     sounds(app, page);
+    page.rule();
+    page.heading("Reverb");
+    let asks = if here { app.song.score.asks } else { Default::default() };
+    let wants = match (asks.room, asks.reverb) {
+        _ if !here => "Some files ask for a room and a reverb of their own.".into(),
+        (None, None) => format!("“{}” asks for nothing itself, so what you choose here is heard.", app.song.title),
+        (Some(Room::None), _) => format!("“{}” asks for none.", app.song.title),
+        (Some(room), None) => format!("“{}” asks for a {}.", app.song.title, room.name().to_lowercase()),
+        (None, Some(level)) => format!("“{}” asks for {:.0}%.", app.song.title, level * 100.0),
+        (Some(room), Some(level)) => format!("“{}” asks for a {}, {:.0}%.", app.song.title, room.name().to_lowercase(), level * 100.0),
+    };
+    changed |= page.switch("As the piece asks", &wants, &mut app.settings.piece_reverb);
+    // to touch these is to choose for yourself
+    let (mut room, amount) = app.settings.reverb_for(&asks);
+    if page.pick("The piano stands in", "", &Room::ALL.map(|room| (room, room.name())), &mut room) {
+        app.settings.choose_reverb(&asks, room, amount);
+        changed = true;
+    }
+    if room != Room::None {
+        if let Some(v) = page.slider("reverb", "How much you hear of it", amount, &format!("{:.0}%", amount * 100.0)) {
+            app.settings.choose_reverb(&asks, room, (v * 100.0).round() / 100.0);
+            changed = true;
+        }
+    }
+    page.rule();
+    page.heading("Pedals");
+    let pedalled = app.song.score.notes.iter().any(|n| n.soft || n.s > n.d + 0.01);
+    let pedals = if !here { "They hold and soften its notes, if it has any written in it.".into() } else if pedalled { "They hold and soften its notes. Without them a note stops with its key.".into() } else { format!("“{}” has none written in it.", app.song.title) };
+    if page.switch("The pedals in the piece", &pedals, &mut app.settings.piece_pedal) {
+        app.apply_practice_setup();
+        changed = true;
+    }
+    changed |= page.switch("My pedal is the wrong way round", "For one that holds the notes while your foot is off it.", &mut app.settings.contrary_pedal);
+    page.note("All three pedals of a MIDI piano work. On the typing keys, hold Tab for the sustain pedal.");
     page.rule();
     page.heading("Keeping time");
     if page.switch("Metronome", "", &mut app.settings.metronome) {
@@ -1052,13 +1132,18 @@ fn sounds(app: &mut App, page: &mut Page) {
         }
     }
     if page.buttons(&[(Some(Icon::Plus), "Add a SoundFont")]).is_some() {
-        if let Some(file) = rfd::FileDialog::new().add_filter("SoundFonts", &["sf2"]).pick_file() {
-            app.or_say(|app| app.add_sound(&file));
-        }
+        add_sound(app);
     }
     page.y -= 4.0;
     page.note("Any .sf2 file with a piano in it. The app keeps a copy.");
     more_pianos(app, page);
+}
+
+/// a piano of your own
+pub fn add_sound(app: &mut App) {
+    if let Some(file) = rfd::FileDialog::new().add_filter("SoundFonts", &["sf2"]).pick_file() {
+        app.or_say(|app| app.add_sound(&file));
+    }
 }
 
 /// pianos that others have recorded and given away, to download
@@ -1106,27 +1191,32 @@ fn more_pianos(app: &mut App, page: &mut Page) {
 fn keyboard(app: &mut App, page: &mut Page) {
     // the lower row; the upper one is where the octave counts from
     let octave = app.base_octave - 1;
-    let words = format!("Z X C V start at C{octave} and Q W E R an octave higher. Comma and full stop move them down and up.");
+    let words = format!("Z X C V start at C{octave} and Q W E R an octave higher. Comma and full stop move them down and up, and Tab is the pedal.");
     app.unsaved |= page.switch("Play with the typing keys", &words, &mut app.settings.virtual_piano);
 
     app.find_devices();
     page.rule();
     page.heading("Piano");
     if app.devices.pianos.is_empty() {
-        page.note("None found. Plug one in and it appears here.");
+        page.note("None found. Plug one in and it works at once.");
+    }
+    let one = app.settings.input_device.clone();
+    // with only one there is nothing to choose, unless another was chosen
+    if (app.devices.pianos.len() > 1 || one.is_some()) && choice_row(page, "All of them", if one.is_none() { "In use" } else { "" }, one.is_none(), 0.0) {
+        app.choose_keyboard(None);
     }
     for device in app.devices.pianos.clone() {
-        let connected = app.input.connected_name.as_deref() == Some(device.name.as_str());
-        if device_row(page, &device.name, connected) && !connected {
-            match app.input.connect(Some(device.index)) {
-                Ok(name) => {
-                    app.settings.input_device = name;
-                    app.unsaved = true;
-                }
-                Err(_) => app.say(format!("“{}” didn't answer. Another app may be using it", device.name)),
-            }
+        let connected = app.input.listening().any(|name| name == device.name);
+        let chosen = connected && (one.is_some() || app.devices.pianos.len() == 1);
+        if choice_row(page, &device.name, if connected { "Connected" } else { "" }, chosen, 0.0) && !app.choose_keyboard(Some(device.name.clone())) {
+            app.say(format!("“{}” didn't answer. Another app may be using it", device.name));
         }
     }
+    app.unsaved |= page.pick("Touch", app.settings.touch.about(), &Touch::ALL.map(|touch| (touch, touch.name())), &mut app.settings.touch);
+
+    page.rule();
+    page.heading("Pedals, knobs and buttons");
+    controls(app, page);
 
     page.rule();
     page.heading("Light up the keys on");
@@ -1143,6 +1233,45 @@ fn keyboard(app: &mut App, page: &mut Page) {
                 }
                 Err(_) => app.say(format!("“{}” didn't answer. Another app may be using it", device.name)),
             }
+        }
+    }
+}
+
+/// What each pedal, knob and button does. There are more than anybody could
+/// list, so the one you move is the one that shows.
+fn controls(app: &mut App, page: &mut Page) {
+    let moved = app.input.moved();
+    let Some(Moved { control, value }) = moved else {
+        page.note("Sustain, middle, soft and swell pedals work by themselves, half way down as well. To have something else do a job, move it now and it shows up here.");
+        changed_controls(app, page, None);
+        return;
+    };
+    let now = app.settings.controls.get(&control).copied().unwrap_or(Role::usual(control));
+    page.note(&format!("You moved control {control}, which is at {:.0}%. It does this:", value as f32 / 1.27));
+    let chosen = page.ui.choices(page.x, page.y, page.w, &Role::ALL.map(Role::name), Role::ALL.iter().position(|r| *r == now).unwrap_or(0));
+    page.y += Ui::choices_height(Role::ALL.len()) + 18.0;
+    if let Some(i) = chosen {
+        give_role(app, control, Role::ALL[i]);
+    }
+    changed_controls(app, page, Some(control));
+}
+
+fn give_role(app: &mut App, control: u8, role: Role) {
+    if role == Role::usual(control) {
+        app.settings.controls.remove(&control);
+    } else {
+        app.settings.controls.insert(control, role);
+    }
+    app.unsaved = true;
+}
+
+/// those you gave another job, but for the one that shows already
+fn changed_controls(app: &mut App, page: &mut Page, but: Option<u8>) {
+    for (control, role) in app.settings.controls.clone() {
+        if Some(control) != but && choice_row(page, &format!("Control {control}"), role.name(), false, 26.0) {
+            give_role(app, control, Role::usual(control));
+        } else if Some(control) != but {
+            draw_icon(Icon::Close, page.x + page.w - 21.0, page.y - 30.0, 14.0, page.ui.ink(SOFT));
         }
     }
 }

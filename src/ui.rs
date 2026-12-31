@@ -24,11 +24,13 @@ pub struct Pointer {
     pub down: bool,
     /// how far to scroll, in points; positive shows what is above
     pub wheel: f32,
+    /// and sideways; positive shows what is to the left
+    pub aside: f32,
 }
 
 impl Pointer {
     pub fn real() -> Self {
-        Pointer { at: mouse_position().into(), down: is_mouse_button_down(MouseButton::Left), wheel: mouse_wheel().1 }
+        Pointer { at: mouse_position().into(), down: is_mouse_button_down(MouseButton::Left), wheel: mouse_wheel().1, aside: mouse_wheel().0 }
     }
 }
 
@@ -54,6 +56,11 @@ pub struct Ui {
     /// the control that was set last: where it is, what it showed, and when
     set: Option<(Vec2, f32, f32)>,
     wheel: f32,
+    aside: f32,
+    /// when and where the mouse went down last, and whether that was the second
+    /// time in a row
+    went_down: (f32, Vec2),
+    twice: bool,
     /// went down this frame, and nothing has taken it yet
     pressed: bool,
     /// came up this frame, likewise
@@ -111,6 +118,8 @@ pub enum Face {
     Primary,
 }
 
+/// two clicks within this many seconds belong together
+const TWICE: f32 = 0.36;
 /// seconds a switch takes to go over
 const GOES_OVER: f32 = 0.16;
 
@@ -146,6 +155,27 @@ pub enum Icon {
     /// four corners, for the whole screen
     Whole,
     Record,
+    /// two eighths
+    Note,
+    /// notes as bars, lying in time
+    Roll,
+    /// less of something
+    Minus,
+    /// an arrow that turns back, and one that goes on
+    Undo,
+    Redo,
+    /// round and round
+    Loop,
+    /// back to the start
+    Start,
+    /// a panel at the side of a page
+    Panel,
+    /// one sheet over another
+    Copy,
+    /// the other way than back
+    Forth,
+    /// a few notes over their keys
+    Pattern,
 }
 
 impl Icon {
@@ -166,6 +196,7 @@ impl Icon {
             "search" => Icon::Search,
             "pencil" => Icon::Pencil,
             "chart" => Icon::Chart,
+            "note" => Icon::Note,
             "outward" => Icon::Outward,
             "fetch" => Icon::Fetch,
             _ => return None,
@@ -189,6 +220,9 @@ impl Ui {
             lit: HashMap::new(),
             set: None,
             wheel: 0.0,
+            aside: 0.0,
+            went_down: (-1.0, Vec2::ZERO),
+            twice: false,
             pressed: false,
             released: false,
             press: None,
@@ -217,9 +251,13 @@ impl Ui {
         self.cursor = CursorIcon::Default;
         self.pressed = pointer.down && !self.down;
         self.released = !pointer.down && self.down;
-        (self.mouse, self.down, self.wheel) = (pointer.at, pointer.down, pointer.wheel);
+        (self.mouse, self.down, self.wheel, self.aside) = (pointer.at, pointer.down, pointer.wheel, pointer.aside);
         if self.pressed {
             self.press = None;
+            let (when, at) = self.went_down;
+            self.twice = self.time - when < TWICE && at.distance(self.mouse) < 5.0;
+            // the third is the first of the next two
+            self.went_down = (if self.twice { -1.0 } else { self.time }, self.mouse);
             // a click anywhere else puts the keyboard back
             self.focus = None;
         }
@@ -312,6 +350,31 @@ impl Ui {
         yes
     }
 
+    /// Take hold of something in here, until the button comes up. True on the
+    /// frame that happens.
+    pub fn grab(&mut self, id: &str, rect: Rect) -> bool {
+        let yes = self.pressed(rect);
+        if yes {
+            self.active = Some(id.to_string());
+        }
+        yes
+    }
+
+    /// is that still held? On the frame it is let go too, with `down` false
+    pub fn holds(&self, id: &str) -> bool {
+        self.active.as_deref() == Some(id)
+    }
+
+    /// was the mouse pressed for the second time in a row just now?
+    pub fn twice(&self) -> bool {
+        self.twice
+    }
+
+    /// what the arrow looks like here
+    pub fn point(&mut self, cursor: CursorIcon) {
+        self.cursor = cursor;
+    }
+
     /// did the wheel turn, or a finger slide, this frame?
     pub fn scrolled(&self) -> bool {
         self.wheel != 0.0
@@ -362,6 +425,16 @@ impl Ui {
     }
 
     // ---- what moves ----
+
+    /// how far the wheel was turned this frame
+    pub fn wheel(&self) -> f32 {
+        self.wheel
+    }
+
+    /// and how far sideways
+    pub fn aside(&self) -> f32 {
+        self.aside
+    }
 
     /// seconds this frame moves things on by
     pub fn step(&self) -> f32 {
@@ -873,6 +946,51 @@ pub fn draw_icon(icon: Icon, cx: f32, cy: f32, size: f32, color: Color) {
         Icon::Record => {
             ring(cx, cy, 8.2 * k, (1.6 * k).max(1.2), color);
             disc(cx, cy, 3.6 * k, color);
+        }
+        Icon::Note => {
+            path(&[(9.0, 17.5), (9.0, 5.5), (19.0, 3.8), (19.0, 15.8)], false, 0.6, 1.7, color);
+            for (x, y) in [(6.4, 17.5), (16.4, 15.8)] {
+                let head = to((x, y));
+                ring(head.x, head.y, 2.7 * k, (1.7 * k).max(1.2), color);
+            }
+        }
+        Icon::Roll => {
+            path(&[(3.5, 4.5), (20.5, 4.5), (20.5, 19.5), (3.5, 19.5)], true, 2.2, 1.6, color);
+            for (from, to, y) in [(7.0, 12.0, 8.6), (10.5, 17.0, 12.0), (7.0, 10.0, 15.4)] {
+                path(&[(from, y), (to, y)], false, 0.0, 1.9, color);
+            }
+        }
+        Icon::Minus => path(&[(5.0, 12.0), (19.0, 12.0)], false, 0.0, 1.9, color),
+        Icon::Undo | Icon::Redo => {
+            let way = |x: f32| if icon == Icon::Undo { x } else { 24.0 - x };
+            path(&[(way(8.5), 4.8), (way(4.5), 8.8), (way(8.5), 12.8)], false, 0.0, 1.7, color);
+            path(&[(way(4.8), 8.8), (way(19.5), 8.8), (way(19.5), 18.8), (way(10.0), 18.8)], false, 4.6, 1.7, color);
+        }
+        Icon::Loop => {
+            path(&[(4.0, 11.5), (4.0, 7.0), (19.5, 7.0)], false, 2.6, 1.6, color);
+            path(&[(16.6, 3.8), (19.8, 7.0), (16.6, 10.2)], false, 0.0, 1.6, color);
+            path(&[(20.0, 12.5), (20.0, 17.0), (4.5, 17.0)], false, 2.6, 1.6, color);
+            path(&[(7.4, 13.8), (4.2, 17.0), (7.4, 20.2)], false, 0.0, 1.6, color);
+        }
+        Icon::Start => {
+            path(&[(5.5, 5.0), (5.5, 19.0)], false, 0.0, 1.9, color);
+            let corners = [(19.5, 4.8), (8.8, 12.0), (19.5, 19.2)].map(to);
+            draw_triangle(corners[0], corners[1], corners[2], color);
+        }
+        Icon::Copy => {
+            path(&[(8.5, 8.5), (20.0, 8.5), (20.0, 20.0), (8.5, 20.0)], true, 2.4, 1.6, color);
+            path(&[(15.5, 5.2), (15.5, 4.0), (4.0, 4.0), (4.0, 15.5), (5.2, 15.5)], false, 2.2, 1.6, color);
+        }
+        Icon::Forth => path(&[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)], false, 0.0, 1.9, color),
+        Icon::Pattern => {
+            for (x, y, w) in [(3.5, 16.5, 5.0), (10.0, 11.5, 4.0), (15.5, 6.5, 5.0)] {
+                let (a, b) = (to((x, y)), to((x + w, y + 3.6)));
+                Shape::new(Rect::new(a.x, a.y, b.x - a.x, b.y - a.y), 1.6 * k).fill(color);
+            }
+        }
+        Icon::Panel => {
+            path(&[(3.5, 4.5), (20.5, 4.5), (20.5, 19.5), (3.5, 19.5)], true, 2.4, 1.6, color);
+            path(&[(14.6, 4.5), (14.6, 19.5)], false, 0.0, 1.5, color);
         }
         Icon::Chart => {
             path(&[(4.0, 4.0), (4.0, 20.0), (20.5, 20.0)], false, 0.8, 1.6, color);

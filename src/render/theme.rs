@@ -15,7 +15,9 @@ use crate::render::palette::{JET, LIME};
 pub struct Theme {
     /// the paper everything is on, and words on black buttons
     pub page: Color,
-    /// the bar down the side of Home
+    /// the bar down the side of Home: the page itself, unless a theme says so
+    pub bar: Color,
+    /// the side of Settings, and what is barely set off from the page
     pub side: Color,
     /// cards that sit in the page
     pub panel: Color,
@@ -42,6 +44,7 @@ pub struct Theme {
 impl Theme {
     pub const LIGHT: Theme = Theme {
         page: WHITE,
+        bar: WHITE,
         side: rgb(0xFAFAFA),
         panel: rgb(0xF5F5F6),
         chosen: rgb(0xEFEFF0),
@@ -62,6 +65,7 @@ impl Theme {
         let grey = |k: f32| mix(page, ink, k * far);
         Theme {
             page,
+            bar: page,
             side: grey(0.021),
             panel: grey(0.042),
             chosen: grey(0.067),
@@ -90,6 +94,7 @@ impl Theme {
         let m = |f: fn(&Theme) -> Color| mix(f(a), f(b), k);
         Theme {
             page: m(|t| t.page),
+            bar: m(|t| t.bar),
             side: m(|t| t.side),
             panel: m(|t| t.panel),
             chosen: m(|t| t.chosen),
@@ -186,6 +191,9 @@ impl Colours {
                 *place = color;
             }
         }
+        if self.side.is_some() {
+            theme.bar = theme.side;
+        }
         // the quieter words are the ink at two thirds
         for (name, ground) in [("page", page), ("side", theme.side), ("panel", theme.panel), ("chosen", theme.chosen)] {
             if contrast(mix(ground, ink, 0.62), ground) < 3.0 || contrast(ink, ground) < 6.0 {
@@ -237,6 +245,15 @@ mod tests {
         assert!(read("white", None, None).unwrap_err().contains("#0f0f10"));
         let odd = Colours { page: "#ffffff".into(), panel: Some("#222222".into()), ..Default::default() };
         assert!(odd.theme().unwrap_err().contains("panel"));
+    }
+
+    #[test]
+    fn the_bar_is_the_page_until_a_theme_says_otherwise() {
+        let plain = read("#141416", None, None).unwrap();
+        assert!(plain.bar == plain.page && plain.side != plain.page);
+        assert!(Theme::LIGHT.bar == Theme::LIGHT.page);
+        let own = Colours { page: "#141416".into(), side: Some("#1a2034".into()), ..Default::default() }.theme().unwrap();
+        assert!(own.bar == own.side && own.bar != own.page);
     }
 
     #[test]

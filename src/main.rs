@@ -11,22 +11,25 @@ use subarashi_player::audio::AudioEngine;
 use subarashi_player::cards;
 use subarashi_player::chrome::{Chrome, HEADER, ROW};
 use subarashi_player::events::EventBus;
-use subarashi_player::extension::is_extension;
 use subarashi_player::harness::{self, Harness};
-use subarashi_player::input::InputNote;
+use subarashi_player::input::{Input, InputNote};
 use subarashi_player::keys;
-use subarashi_player::landing::{add_file, Landing};
+use subarashi_player::cards::Card;
+use subarashi_player::landing::Landing;
 use subarashi_player::menu;
 use subarashi_player::menubar;
-use subarashi_player::motion::{Float, Motion};
-use subarashi_player::pane::Pane;
+use subarashi_player::motion::{Beat, Float, Motion};
+use subarashi_player::pane::{Pane, View};
 use subarashi_player::panels;
 use subarashi_player::recordings;
-use subarashi_player::render::piano::PianoLayout;
+use subarashi_player::render::gfx::let_go;
+use subarashi_player::render::piano::{is_black, PianoLayout};
 use subarashi_player::render::scene::{Scene, Show, Yours};
 use subarashi_player::render::sheet::SheetLayout;
 use subarashi_player::render::theme::theme;
 use subarashi_player::render::words::Fonts;
+use subarashi_player::settings::Settings;
+use subarashi_player::studio;
 use subarashi_player::ui::Ui;
 use subarashi_player::window;
 
@@ -48,48 +51,61 @@ fn in_mac_app() -> bool {
     cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|path| path.components().any(|part| part.as_os_str() == "Contents"))
 }
 
+/// the icon of the window, dark where the windows around it are
+fn icon() -> miniquad::conf::Icon {
+    if window::dark_outside() {
+        return miniquad::conf::Icon {
+            small: *include_bytes!("../assets/branding/dark16.rgba"),
+            medium: *include_bytes!("../assets/branding/dark32.rgba"),
+            big: *include_bytes!("../assets/branding/dark64.rgba"),
+        };
+    }
+    miniquad::conf::Icon {
+        small: *include_bytes!("../assets/branding/icon16.rgba"),
+        medium: *include_bytes!("../assets/branding/icon32.rgba"),
+        big: *include_bytes!("../assets/branding/icon64.rgba"),
+    }
+}
+
 fn window_conf() -> Conf {
     let (window_width, window_height) = harness::size().unwrap_or((1440, 900));
+    let quality = Settings::load().quality;
     Conf {
         window_title: "Subarashi Player".to_owned(),
         window_width,
         window_height,
         window_resizable: true,
-        high_dpi: true,
-        sample_count: 4,
+        high_dpi: quality.dense(),
+        sample_count: quality.samples(),
         // a Mac app has a far better one of its own, which this would replace
-        icon: (!in_mac_app()).then_some(miniquad::conf::Icon {
-            small: *include_bytes!("../assets/branding/icon16.rgba"),
-            medium: *include_bytes!("../assets/branding/icon32.rgba"),
-            big: *include_bytes!("../assets/branding/icon64.rgba"),
-        }),
+        icon: (!in_mac_app()).then(icon),
         // what its .desktop file is called, so that a dock knows its icon
         platform: miniquad::conf::Platform { linux_wm_class: "subarashi-player", ..Default::default() },
         ..Default::default()
     }
 }
 
-fn load_fonts() -> Fonts {
-    let load = |bytes: &[u8]| {
-        let mut font = load_ttf_font_from_bytes(bytes).expect("a bundled font must load");
-        font.set_filter(FilterMode::Linear);
-        font
-    };
-    Fonts {
-        regular: load(include_bytes!("../assets/fonts/inter-v21-latin-regular.ttf")),
-        medium: load(include_bytes!("../assets/fonts/inter-v21-latin-500.ttf")),
-        music: load(include_bytes!("../assets/Bravura.otf")),
-    }
-}
-
-/// the letters of the typing keyboard and the piano on the screen
-fn play_keys(app: &mut App, ui: &mut Ui, piano: &PianoLayout) {
+/// The letters of the typing keyboard. Where there is no music to start and
+/// stop, the space bar is a pedal.
+fn type_keys(app: &mut App, alone: bool) {
     if app.settings.virtual_piano {
         if keys::pressed(KeyCode::Comma) && !keys::command() {
             app.base_octave = (app.base_octave - 1).clamp(1, 6);
         }
         if keys::pressed(KeyCode::Period) {
             app.base_octave = (app.base_octave + 1).clamp(1, 6);
+        }
+        if keys::pressed(KeyCode::Tab) && !keys::command() {
+            app.input.push(Input::Pedal(127));
+        }
+        if keys::released(KeyCode::Tab) {
+            app.input.push(Input::Pedal(0));
+        }
+        if alone && keys::pressed(KeyCode::Space) {
+            app.input.push(Input::Pedal(127));
+        }
+        if alone && keys::released(KeyCode::Space) {
+            app.input.push(Input::Pedal(0));
         }
         for key in TYPING_KEYS {
             if keys::pressed(key) && !keys::command() {
@@ -100,7 +116,12 @@ fn play_keys(app: &mut App, ui: &mut Ui, piano: &PianoLayout) {
             }
         }
     }
+}
 
+/// Those, and the piano on the screen. With no music to play along to, a key
+/// is louder the further down you click it.
+fn play_keys(app: &mut App, ui: &mut Ui, piano: &PianoLayout, alone: bool) {
+    type_keys(app, alone);
     // press, hold and slide along the keys; what floats over them comes first
     let under_mouse = piano.key_at(ui.mouse.x, ui.mouse.y);
     let wanted = if ui.pressed(piano.rect) {
@@ -115,7 +136,10 @@ fn play_keys(app: &mut App, ui: &mut Ui, piano: &PianoLayout) {
             app.input.push_local(InputNote { pitch, vel: 0, on: false });
         }
         if let Some(pitch) = wanted {
-            app.input.push_local(InputNote { pitch, vel: 92, on: true });
+            let black = is_black(pitch) as u8 as f32;
+            let down = (ui.mouse.y - piano.top) / (piano.rect.h * (1.0 - black * 0.39));
+            let vel = if alone { 40.0 + 78.0 * down.clamp(0.0, 1.0) } else { 92.0 };
+            app.input.push_local(InputNote { pitch, vel: vel as u8, on: true });
         }
         app.mouse_key = wanted;
     }
@@ -131,11 +155,12 @@ async fn main() {
     app.connect_devices();
     app.apply_practice_setup();
 
-    let mut ui = Ui::new(load_fonts());
+    let mut ui = Ui::new(Fonts::load());
     let mut chrome = Chrome::default();
     let mut pane = Pane::default();
     let mut landing = Landing::default();
     let mut motion = Motion::default();
+    let mut beat = Beat::default();
     let mut scene = Scene::default();
     let mut harness = Harness::new();
     if harness.pace() == 0.0 {
@@ -148,7 +173,8 @@ async fn main() {
     }
 
     loop {
-        let dt = harness.step().unwrap_or(get_frame_time().min(0.05));
+        let dt = harness.step().unwrap_or_else(|| beat.even(get_frame_time()).min(0.05));
+        app.watch_pace(get_frame_time(), window::in_front());
         harness.began();
         if ui.time == 0.0 {
             window::dress(ROW);
@@ -160,7 +186,13 @@ async fn main() {
         ui.begin(dt, motion.step(), app.hand.take(pointer, dt));
         app.wallpapers.begin_frame();
         app.portraits.busy = false;
-        app.audio.set_mute_mask(!app.settings.left_hand as u32 | (!app.settings.right_hand as u32) << 1);
+        // which hand is silent is about the piece you practise
+        let silent = !app.settings.left_hand as u32 | (!app.settings.right_hand as u32) << 1;
+        app.audio.set_mute_mask(if app.is_lent() { 0 } else { silent });
+        let (room, amount) = app.room_now();
+        app.audio.set_room(room, amount);
+        app.audio.set_tone(app.settings.tone);
+        app.follow_keyboards();
         app.go_on_filming(&ui.fonts);
         app.tidy_up();
         app.follow_window();
@@ -171,9 +203,10 @@ async fn main() {
         cards::announce(&app, &mut ui, sw, sh);
         menu::announce(&app, &mut ui, sw, sh);
         pane.announce(&app, &mut ui, sw, sh);
-        // where a message goes: clear of the keys, and of Settings beside the
-        // music. How wide that is, and where its foot stands
+        // where a message goes: clear of the keys, of Settings beside the music
+        // and of the buttons to play and record in the Studio. How wide that is, and where its foot stands
         let (room, foot) = match screen {
+            Screen::Library if app.is_lent() => (sw, sh - studio::page::FOOT - 20.0),
             Screen::Library => (sw, sh - 28.0),
             Screen::Player => (pane.music_width(sw), PianoLayout::new(pane.music_width(sw), sh).top - 24.0),
         };
@@ -198,14 +231,23 @@ async fn main() {
         let leaves = free && app.menu.is_none() && !ui.typing() && keys::pressed(KeyCode::Escape);
         pane.prepare(&mut app, &ui.fonts, ui.time, dt, motion.step(), sw, sh);
 
-        let dropped: Vec<_> = get_dropped_files().into_iter().filter_map(|f| f.path).collect();
+        let mut dropped: Vec<_> = get_dropped_files().into_iter().filter_map(|f| f.path).collect();
+        dropped.extend(harness.dropped());
         match screen {
             Screen::Library => {
                 ui.hide_mouse(false);
                 let floor = Rect::new(sw * 0.3, 24.0, sw * 0.7 - 24.0, sh - 48.0);
                 panels::announce(&app, &mut ui, floor);
+                if let Some(piano) = landing.keys().filter(|_| free && !ui.typing()).cloned() {
+                    play_keys(&mut app, &mut ui, &piano, true);
+                } else if app.is_lent() && free && !ui.typing() {
+                    type_keys(&mut app, false);
+                }
                 harness.press_keys(&mut app);
                 app.listen_at_home();
+                if app.is_lent() {
+                    app.glide(dt);
+                }
                 motion.forget_player();
                 landing.update_and_draw(&mut app, &mut pane, &mut ui, sw, sh);
                 panels::update_and_draw(&mut app, &mut ui, floor);
@@ -222,7 +264,7 @@ async fn main() {
                 panels::announce(&app, &mut ui, air);
                 recordings::announce(&app, &mut ui, air);
                 if free {
-                    play_keys(&mut app, &mut ui, &piano);
+                    play_keys(&mut app, &mut ui, &piano, false);
                 }
                 harness.press_keys(&mut app);
 
@@ -294,7 +336,7 @@ async fn main() {
             motion.float(&mut ui, Float::Pane, pane.is_open() as u8, |ui| pane.update_and_draw(&mut app, ui, sw, sh));
         }
         motion.float(&mut ui, Float::Results, app.results.is_some() as u8, |ui| chrome.results(&mut app, ui, sw, sh));
-        motion.float(&mut ui, Float::Menu, app.menu.is_some() as u8, |ui| menu::update_and_draw(&mut app, ui, sw, sh));
+        motion.float(&mut ui, Float::Menu, app.menu.is_some() as u8, |ui| menu::update_and_draw(&mut app, &mut pane, ui, sw, sh));
         if let Some(told) = app.notice() {
             ui.on_layer(MESSAGE);
             let answered = ui.toast(told.text, told.reply.name(), told.when, room / 2.0, foot, room);
@@ -312,31 +354,38 @@ async fn main() {
         // The frame is a whole picture now. What closes something, or leads to
         // another screen, comes only here, so that this can fade away.
         app.serve_extensions(&mut pane, &mut ui);
-        for path in &dropped {
-            if screen == Screen::Library || is_extension(path) {
-                add_file(&mut app, path);
-            } else {
-                app.import_and_open(path);
-            }
+        if !dropped.is_empty() && matches!(app.card, Some(Card::NewSong)) {
+            app.card = None;
         }
+        cards::take(&mut app, dropped);
         let back = chrome.leaves();
         if leaves && app.full_screen && app.results.is_none() && !pane.is_open() {
             app.toggle_full_screen();
-        } else if back || leaves && app.results.take().is_none() && !pane.close() && screen == Screen::Player {
-            pane.close();
-            app.go_home();
+        } else if back || leaves && app.results.take().is_none() && !pane.close() {
+            if screen == Screen::Player {
+                pane.close();
+                app.go_home();
+            } else if app.gallery.is_some() {
+                // from the page of one extension to all of them
+                app.show_extensions(View::All);
+            } else if app.is_lent() {
+                app.step_out();
+            } else if app.place.is_some() {
+                app.show_pieces();
+            }
         }
         let docked = app.screen == Screen::Player;
         let shown = [(!docked && pane.is_open()) as u8, app.results.is_some() as u8, app.menu.is_some() as u8, cards::which(&app)];
-        motion.end(shown, if docked { app.song.piece_id.clone() } else { String::new() });
+        motion.end(shown, if docked { app.song.piece_id.clone() } else { format!("{:?}{:?}{:?}{:?}", app.gallery, app.page, app.place, app.work().map(|w| &w.id)) });
 
-        if app.unsaved && !ui.down {
+        if app.unsaved && !ui.down && app.at_rest() {
             app.settings.save();
             app.unsaved = false;
         }
         if harness.finished(&app) || is_quit_requested() {
             break;
         }
+        let_go();
         next_frame().await
     }
     app.quit();

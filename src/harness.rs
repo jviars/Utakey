@@ -14,13 +14,19 @@
 //!   SUBARASHI_OPEN=id             open a piece from the library
 //!   SUBARASHI_IMPORT=a.mid,b.mid  add files first
 //!   SUBARASHI_EXTENSION=folder    add an extension first
+//!   SUBARASHI_DROP="2=a.mid"      a file dropped on the window, by the clock
 //!   SUBARASHI_PANE=look           with Settings open at this section
 //!   SUBARASHI_PIANOS=http://127.0.0.1:8000,28544
 //!                                 pianos come from here and are this large
+//!   SUBARASHI_SLOW=30             take this many milliseconds longer for a frame,
+//!                                 like a weaker computer
 //!   SUBARASHI_MODE=melody         melody, rhythm or recital
 //!   SUBARASHI_AUTOPILOT=1         play the notes melody mode waits for
 //!   SUBARASHI_INPUT="1=60+,2=60-" keys going down and up, by the clock; P is
 //!                                 the sustain pedal
+//!   SUBARASHI_MIDI="1=90 3c 64,1.5=b0 40 7f"
+//!                                 bytes as a MIDI keyboard sends them
+//!   SUBARASHI_PLACE=piano         Home shows this place
 //!   SUBARASHI_KEYS="1=Q+;2=Q-;3=Space;4=Escape;5='canon'"
 //!                                 the typing keyboard: + down, - up, neither
 //!                                 for both, and text in quotes
@@ -32,9 +38,11 @@
 //!                                 the mouse moving, pressing, letting go
 //!                                 and scrolling, by the clock
 
+use std::path::PathBuf;
+
 use macroquad::prelude::*;
 
-use crate::app::{App, Screen};
+use crate::app::{App, Place, Screen};
 use crate::film::{Film, Order};
 use crate::input::{Input, InputNote};
 use crate::keys;
@@ -91,11 +99,15 @@ pub struct Harness {
     /// when this frame began, and how long the others took to make
     began: Option<std::time::Instant>,
     took: Vec<f32>,
+    /// and from the beginning of each to that of the next
+    apart: Vec<f32>,
     frame: u32,
     clock: f32,
     keys: Vec<(f32, Input)>,
+    bytes: Vec<(f32, Vec<u8>)>,
     mouse: Vec<(f32, Vec2, Mouse)>,
     pointer: Pointer,
+    drops: Vec<(f32, PathBuf)>,
     typing: Vec<(f32, Typing)>,
     keys_down: Vec<KeyCode>,
     autopilot: bool,
@@ -114,7 +126,9 @@ impl Harness {
             strip: var("STRIP").and_then(|s| s.split_once(',').and_then(|(from, to)| Some((from.trim().parse().ok()?, to.trim().parse().ok()?)))),
             pace: var("PACE").and_then(|n| n.parse().ok()).unwrap_or(1.0),
             keys: var("INPUT").map(|s| read_keys(&s)).unwrap_or_default(),
+            bytes: var("MIDI").map(|s| read_bytes(&s)).unwrap_or_default(),
             mouse: var("MOUSE").map(|s| read_mouse(&s)).unwrap_or_default(),
+            drops: var("DROP").iter().flat_map(|s| s.split(';')).filter_map(|one| one.split_once('=').and_then(|(at, path)| Some((at.parse().ok()?, path.into())))).collect(),
             typing: var("KEYS").map(|s| read_typing(&s)).unwrap_or_default(),
             pointer: Pointer { at: vec2(-10.0, -10.0), ..Default::default() },
             autopilot: var("AUTOPILOT").is_some(),
@@ -150,6 +164,21 @@ impl Harness {
         } else if var("PLAYER").is_some() {
             app.screen = Screen::Player;
             app.play();
+        }
+        match var("PLACE").as_deref() {
+            Some("piano") => app.show_place(Place::Piano),
+            Some("studio") => app.show_place(Place::Studio),
+            _ => {}
+        }
+        // a piece by its id becomes a song; "new" is an empty one
+        match var("SONG").as_deref() {
+            None => {}
+            Some("new") => _ = app.new_song(),
+            Some(piece) => {
+                if let Err(why) = app.piece_to_song(piece) {
+                    eprintln!("{why}");
+                }
+            }
         }
         if let Some(at) = var("SEEK").and_then(|s| s.parse().ok()) {
             app.seek(at);
@@ -194,7 +223,12 @@ impl Harness {
     }
 
     pub fn began(&mut self) {
-        self.began = self.shot.is_some().then(std::time::Instant::now);
+        if let Some(ms) = var("SLOW").filter(|_| self.shot.is_some()).and_then(|ms| ms.parse().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let now = self.shot.is_some().then(std::time::Instant::now);
+        self.apart.extend(self.began.zip(now).map(|(before, now)| (now - before).as_secs_f32() * 1000.0));
+        self.began = now;
     }
 
     /// the real mouse, or the scripted one (and scripted keys) for a picture
@@ -232,6 +266,9 @@ impl Harness {
         while self.keys.first().is_some_and(|k| k.0 <= self.clock) {
             app.input.push(self.keys.remove(0).1);
         }
+        while self.bytes.first().is_some_and(|b| b.0 <= self.clock) {
+            app.input.hear(&self.bytes.remove(0).1);
+        }
         if !self.autopilot {
             return;
         }
@@ -256,12 +293,19 @@ impl Harness {
         }
     }
 
+    /// what was let go over the window by now
+    pub fn dropped(&mut self) -> Vec<PathBuf> {
+        let clock = self.clock;
+        self.drops.extract_if(.., |(at, _)| *at <= clock).map(|(_, path)| path).collect()
+    }
+
     /// take the picture when its time has come; true when that was all
     pub fn finished(&mut self, app: &App) -> bool {
         self.frame += 1;
         let Some(path) = &self.shot else { return false };
         if let Some(began) = self.began {
             // with everything handed over to the graphics chip
+            crate::render::gfx::let_go();
             // SAFETY: called from the drawing thread, between frames' begin and end
             unsafe { get_internal_gl() }.flush();
             self.took.push(began.elapsed().as_secs_f32() * 1000.0);
@@ -279,10 +323,13 @@ impl Harness {
         }
         photograph(path);
         // the first second is spent on getting ready
-        let mut took = self.took.split_off(self.took.len().min(60));
-        took.sort_by(f32::total_cmp);
-        if let Some(last) = took.last() {
-            eprintln!("frames: {} made in {:.1} ms each, {:.1} for one in twenty, {last:.1} at worst", took.len(), took[took.len() / 2], took[took.len() * 19 / 20]);
+        for (what, times) in [("made in", &mut self.took), ("shown every", &mut self.apart)] {
+            let mut times = times.split_off(times.len().min(60));
+            times.sort_by(f32::total_cmp);
+            if let Some(last) = times.last() {
+                let late = times.iter().filter(|ms| **ms > 25.0).count();
+                eprintln!("frames: {} {what} {:.1} ms, {:.1} for one in twenty, {last:.1} at worst, {late} over 25", times.len(), times[times.len() / 2], times[times.len() * 19 / 20]);
+            }
         }
         let pass = &app.practice.pass;
         eprintln!(
@@ -331,6 +378,15 @@ fn read_keys(text: &str) -> Vec<(f32, Input)> {
     out
 }
 
+/// "1=90 3c 64,1.5=b0 40 7f"
+fn read_bytes(text: &str) -> Vec<(f32, Vec<u8>)> {
+    let read = |part: &str| {
+        let (time, bytes) = part.split_once('=')?;
+        Some((time.trim().parse().ok()?, bytes.split_whitespace().map(|b| u8::from_str_radix(b, 16).ok()).collect::<Option<_>>()?))
+    };
+    text.split(',').filter_map(read).collect()
+}
+
 /// "1=Q+;2=Q-;3=Space;4='canon'"
 fn read_typing(text: &str) -> Vec<(f32, Typing)> {
     let mut out = Vec::new();
@@ -343,6 +399,7 @@ fn read_typing(text: &str) -> Vec<(f32, Typing)> {
         let key = match what.trim_end_matches(['+', '-']) {
             "Cmd" => KeyCode::LeftSuper,
             "Shift" => KeyCode::LeftShift,
+            "Alt" => KeyCode::LeftAlt,
             name => match keys::called(name) {
                 Some(key) => key,
                 None => continue,
@@ -388,6 +445,7 @@ mod tests {
         let typing = read_typing("1=Q+;2=Space;3='ab'");
         let space = [Typing::Down(KeyCode::Space), Typing::Up(KeyCode::Space)];
         assert_eq!(typing, [(1.0, Typing::Down(KeyCode::Q)), (2.0, space[0].clone()), (2.0, space[1].clone()), (3.0, Typing::Text("ab".into()))]);
+        assert_eq!(read_bytes("1=90 3c 64, 2.5=b0 40 7F,x"), [(1.0, vec![0x90, 0x3c, 0x64]), (2.5, vec![0xb0, 0x40, 0x7f])]);
         let mouse = read_mouse("1=7,4;1.5=7,4+;2=7,4-;3=7,4~-30");
         let at = vec2(7.0, 4.0);
         assert_eq!(mouse, [(1.0, at, Mouse::Move), (1.5, at, Mouse::Down), (2.0, at, Mouse::Up), (3.0, at, Mouse::Wheel(-30.0))]);

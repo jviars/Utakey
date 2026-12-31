@@ -6,7 +6,7 @@ use crate::labels::{label_for, LabelKind};
 use crate::midi::Hand;
 use crate::render::gfx::{alpha, fade, rgb, wash, Shape};
 use crate::render::palette::{rich, Palette, JET, SOFT};
-use crate::render::words::{Fonts, Weight};
+use crate::render::words::{letters_last, Fonts, Weight};
 use crate::render::theme::{theme, written_on};
 
 pub const LOWEST: u8 = 21; // A0
@@ -96,6 +96,10 @@ pub struct KeyWords<'a> {
 /// Draw the keyboard: white and black, with thin lines between the keys.
 /// Those that sound are filled with the colour of their hand.
 pub fn draw_keyboard(layout: &PianoLayout, lights: &KeyLights, palette: &Palette, words: Option<&KeyWords>) {
+    letters_last(|| draw_keys(layout, lights, palette, words));
+}
+
+fn draw_keys(layout: &PianoLayout, lights: &KeyLights, palette: &Palette, words: Option<&KeyWords>) {
     let Rect { x: left, y: top, w: wide, h: kh } = layout.rect;
     let s = kh / 184.0;
     let between = rgb(0xD6D6DA);
