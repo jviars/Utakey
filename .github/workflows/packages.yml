@@ -13,9 +13,12 @@ on:
         type: choice
         options: [both, windows, debian]
         default: both
+      run:
+        description: Build nothing, and look at what this run has built
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: packages-${{ github.ref }}-${{ inputs.system }}
@@ -23,7 +26,7 @@ concurrency:
 
 jobs:
   windows:
-    if: inputs.system != 'debian'
+    if: inputs.system != 'debian' && !inputs.run
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -41,21 +44,36 @@ jobs:
           name: windows
           path: packaging/dist/*.zip
           if-no-files-found: error
+
+  opened:
+    needs: windows
+    if: ${{ !cancelled() && inputs.system != 'debian' && needs.windows.result != 'failure' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: built
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       # there is no graphics card here, so a program draws in its place
       - name: Open it and look
-        continue-on-error: true
         run: |
           /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-mesa
-          mkdir look && (cd look && /c/Windows/System32/tar.exe -x -f ../packaging/dist/*.zip)
+          mkdir look && (cd look && /c/Windows/System32/tar.exe -x -f ../built/*.zip)
           cp /c/msys64/ucrt64/bin/opengl32.dll "look/Utakey/"
           export PATH="$PATH:/c/msys64/ucrt64/bin" GALLIUM_DRIVER=llvmpipe
           bash packaging/look.sh "look/Utakey/Utakey.exe" pictures
       - name: Is its window as it should be
-        continue-on-error: true
         shell: pwsh
         run: |
           $env:GALLIUM_DRIVER = "llvmpipe"
-          $env:PATH += ";C:\msys64\ucrt64\bin"
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
           powershell -ExecutionPolicy Bypass -File packaging/look_at_window.ps1 (Resolve-Path look/Utakey/Utakey.exe) "$PWD/pictures/window.png"
       - uses: actions/upload-artifact@v7
         if: always()
@@ -64,7 +82,7 @@ jobs:
           path: pictures
 
   debian:
-    if: inputs.system != 'windows'
+    if: inputs.system != 'windows' && !inputs.run
     runs-on: ubuntu-latest
     container: debian:12
     timeout-minutes: 40
@@ -86,6 +104,7 @@ jobs:
   # installed as anyone would install it, on a Debian with nothing else on it
   installed:
     needs: debian
+    if: ${{ !cancelled() && inputs.system != 'windows' && needs.debian.result != 'failure' }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,6 +116,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: debian
+          run-id: ${{ inputs.run || github.run_id }}
+          github-token: ${{ github.token }}
       - run: apt-get update && apt-get install -y ./*.deb
       - run: apt-get install -y --no-install-recommends xvfb xauth desktop-file-utils git ca-certificates
       - run: desktop-file-validate /usr/share/applications/utakey.desktop

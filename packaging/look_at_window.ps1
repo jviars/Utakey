@@ -19,6 +19,22 @@ public static class Desk {
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr window, uint what, IntPtr w, IntPtr l);
+    delegate bool Visit(IntPtr window, IntPtr what);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr what);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    // the first window of a program that can be seen
+    public static IntPtr Find(uint process) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((window, what) => {
+            uint whose;
+            GetWindowThreadProcessId(window, out whose);
+            if (whose != process || !IsWindowVisible(window)) return true;
+            found = window;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 "@
 [void][Desk]::SetProcessDPIAware()
@@ -28,10 +44,13 @@ function Same($what, $is, $wanted) {
     if ($is -ne $wanted) { $script:wrong += "$what should be $wanted and is $is" }
 }
 
-$app = Start-Process $program -PassThru
+$said = Join-Path ([IO.Path]::GetTempPath()) "utakey-said.txt"
+$app = Start-Process $program -PassThru -RedirectStandardError $said
+$null = $app.Handle # or it forgets how the program ended
 try {
-    foreach ($i in 1..40) { Start-Sleep -Milliseconds 500; $app.Refresh(); if ($app.MainWindowHandle -ne 0) { break } }
-    $window = $app.MainWindowHandle
+    $window = [IntPtr]::Zero
+    foreach ($i in 1..80) { Start-Sleep -Milliseconds 500; $window = [Desk]::Find($app.Id); if ($window -ne [IntPtr]::Zero -or $app.HasExited) { break } }
+    if ($window -eq [IntPtr]::Zero) { throw "there is no window. Has it ended? $($app.HasExited), with $($app.ExitCode)" }
     $box = New-Object Box; $page = New-Object Box; $corner = New-Object Dot
     function Measure-Window {
         [void][Desk]::GetWindowRect($window, [ref]$script:box)
@@ -80,5 +99,7 @@ try {
     Same "is closed" ($app.WaitForExit(10000)) $true
 } finally {
     if (-not $app.HasExited) { $app.Kill() }
+    Start-Sleep 1
+    Get-Content $said
 }
 if ($wrong) { $wrong | ForEach-Object { Write-Host "::warning::$_" }; exit 1 }
