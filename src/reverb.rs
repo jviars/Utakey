@@ -44,6 +44,25 @@ impl Room {
     }
 }
 
+/// How the room answers, whatever its size
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Answer {
+    /// how long it takes before anything comes back, in seconds
+    pub pause: f32,
+    /// what is played on the left comes back from the left: 0 not at all, 1 as
+    /// it is played
+    pub width: f32,
+    /// how much of what is low comes back, 0 to 1. It is what makes an echo muddy
+    pub bass: f32,
+}
+
+impl Answer {
+    /// at once, from the middle, with all its bass
+    pub const PLAIN: Answer = Answer { pause: 0.0, width: 0.0, bass: 1.0 };
+    /// the longest pause there is room for
+    pub const LONGEST: f32 = 0.12;
+}
+
 /// How bright the piano is: what is low is told from what is high, and one
 /// gets a little louder as the other gets softer.
 pub struct Tone {
@@ -97,7 +116,7 @@ const SMEARS: [usize; 4] = [556, 441, 341, 225];
 /// how much later everything is on the right, which makes it wide
 const APART: usize = 23;
 /// numbers smaller than this take a processor far longer, and can't be heard
-const NOTHING: f32 = 1e-12;
+pub const NOTHING: f32 = 1e-12;
 
 struct Echo {
     line: Vec<f32>,
@@ -137,11 +156,20 @@ impl Echo {
 struct Side {
     echoes: [Echo; 8],
     smears: [Echo; 4],
+    /// what is on its way to the walls
+    way: Vec<f32>,
+    low: f32,
 }
 
 pub struct Reverb {
     sides: [Side; 2],
     room: Room,
+    answer: Answer,
+    rate: f32,
+    /// where the next sample is put on its way
+    at: usize,
+    /// how much of what is new gets through to the low part
+    slow: f32,
     /// how much is heard now, and how much soon: it slides, which can't be heard
     amount: f32,
     wanted: f32,
@@ -150,10 +178,27 @@ pub struct Reverb {
 }
 
 impl Reverb {
+    /// where low ends, in cycles a second
+    const LOW: f32 = 260.0;
+
     pub fn new(rate: u32) -> Self {
         let line = |length: usize| Echo::new((length as f64 * rate as f64 / 44_100.0).round() as usize);
-        let side = |later: usize| Side { echoes: ECHOES.map(|l| line(l + later)), smears: SMEARS.map(|l| line(l + later)) };
-        Reverb { sides: [side(0), side(APART)], room: Room::None, amount: 0.0, wanted: 0.0, ringing: false }
+        let side = |later: usize| Side { echoes: ECHOES.map(|l| line(l + later)), smears: SMEARS.map(|l| line(l + later)), way: vec![0.0; (Answer::LONGEST * rate as f32) as usize + 1], low: 0.0 };
+        Reverb {
+            sides: [side(0), side(APART)],
+            room: Room::None,
+            answer: Answer::PLAIN,
+            rate: rate as f32,
+            at: 0,
+            slow: 1.0 - (-std::f32::consts::TAU * Self::LOW / rate as f32).exp(),
+            amount: 0.0,
+            wanted: 0.0,
+            ringing: false,
+        }
+    }
+
+    pub fn answers(&mut self, answer: Answer) {
+        self.answer = answer;
     }
 
     pub fn set(&mut self, room: Room, amount: f32) {
@@ -170,6 +215,10 @@ impl Reverb {
                 echo.line.fill(0.0);
                 echo.dull = 0.0;
             }
+            for side in &mut self.sides {
+                side.way.fill(0.0);
+                side.low = 0.0;
+            }
         }
         self.ringing = false;
     }
@@ -183,13 +232,30 @@ impl Reverb {
         }
         self.ringing = true;
         let ((back, loss), level) = (self.room.walls(), self.room.level());
+        let Answer { pause, width, bass } = self.answer;
+        let long = self.sides[0].way.len();
+        let later = ((pause * self.rate) as usize).min(long - 1);
         for (l, r) in left.iter_mut().zip(right) {
             self.amount += (self.wanted - self.amount) * 0.002;
-            let input = (*l + *r) * level;
-            for (side, out) in self.sides.iter_mut().zip([l, r]) {
+            // both of them, and more of its own the wider it is
+            let (both, apart) = (*l + *r, (*l - *r) * width);
+            for (side, (out, apart)) in self.sides.iter_mut().zip([(l, apart), (r, -apart)]) {
+                let mut input = (both + apart) * level;
+                if later > 0 {
+                    side.way[self.at] = input;
+                    input = side.way[(self.at + long - later) % long];
+                }
+                if bass < 1.0 {
+                    side.low += (input - side.low) * self.slow;
+                    if side.low.abs() < NOTHING {
+                        side.low = 0.0;
+                    }
+                    input -= side.low * (1.0 - bass);
+                }
                 let echoes: f32 = side.echoes.iter_mut().map(|echo| echo.echo(input, back, loss)).sum();
                 *out += side.smears.iter_mut().fold(echoes, |sound, smear| smear.smear(sound)) * self.amount;
             }
+            self.at = if self.at + 1 == long { 0 } else { self.at + 1 };
         }
     }
 }
@@ -239,5 +305,46 @@ mod tests {
         let (mut l, mut r) = ([0.0; 4000], [0.0; 4000]);
         reverb.add(&mut l, &mut r);
         assert!(l.iter().chain(&r).all(|s| *s == 0.0));
+    }
+    /// what comes back of a sound, left and right
+    fn back(answer: Answer, sound: impl Fn(usize) -> (f32, f32)) -> (Vec<f32>, Vec<f32>) {
+        let mut reverb = Reverb::new(48_000);
+        reverb.answers(answer);
+        reverb.set(Room::Hall, 1.0);
+        reverb.add(&mut [0.0; 9600], &mut [0.0; 9600]);
+        let played: Vec<(f32, f32)> = (0..48_000).map(sound).collect();
+        let (mut l, mut r): (Vec<f32>, Vec<f32>) = played.iter().copied().unzip();
+        reverb.add(&mut l, &mut r);
+        (l.iter().zip(&played).map(|(l, p)| l - p.0).collect(), r.iter().zip(&played).map(|(r, p)| r - p.1).collect())
+    }
+
+    fn loud(of: &[f32]) -> f32 {
+        of.iter().map(|s| s * s).sum::<f32>().sqrt()
+    }
+
+    #[test]
+    fn a_larger_pause_puts_the_echo_later_and_changes_nothing_else() {
+        let click = |i| if i == 0 { (1.0, 1.0) } else { (0.0, 0.0) };
+        let (at_once, later) = (back(Answer::PLAIN, click).0, back(Answer { pause: 0.03, ..Answer::PLAIN }, click).0);
+        assert!(loud(&later[1..1400]) == 0.0);
+        assert_eq!(at_once[1..40_000], later[1441..41_440]);
+    }
+
+    #[test]
+    fn a_wide_room_answers_from_the_side_it_was_played_on() {
+        let left_only = |i| if i == 0 { (1.0, 0.0) } else { (0.0, 0.0) };
+        let (narrow, wide) = (back(Answer::PLAIN, left_only), back(Answer { width: 1.0, ..Answer::PLAIN }, left_only));
+        assert!((loud(&narrow.0) / loud(&narrow.1) - 1.0).abs() < 0.1);
+        assert!(loud(&wide.0) > loud(&wide.1) * 5.0);
+        // what comes from the middle is as loud either way
+        let middle = |i| if i == 0 { (1.0, 1.0) } else { (0.0, 0.0) };
+        assert_eq!(back(Answer::PLAIN, middle), back(Answer { width: 1.0, ..Answer::PLAIN }, middle));
+    }
+
+    #[test]
+    fn less_bass_comes_back_and_the_rest_does_as_before() {
+        let tone = |pitch: f32| move |i: usize| ((std::f32::consts::TAU * pitch * i as f32 / 48_000.0).sin(), 0.0);
+        let part = |pitch| loud(&back(Answer { bass: 0.0, ..Answer::PLAIN }, tone(pitch)).1) / loud(&back(Answer::PLAIN, tone(pitch)).1);
+        assert!(part(80.0) < 0.45 && part(2000.0) > 0.9, "{} and {}", part(80.0), part(2000.0));
     }
 }

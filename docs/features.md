@@ -9,9 +9,10 @@ bar reaches its key the key lights and the note sounds. Above, the sheet music
 follows along in a small engraved score, with a band of lime over the moment
 that sounds, turning the page a bar early — click it anywhere to jump there.
 
-Everything there is to set is in one place, Settings: on Home from the side, and
-beside the music while it plays, so what you change shows at once. Its search finds
-a setting by its name, or by another word for it.
+Everything there is to set is in one window, Settings, the same on Home and in the
+player. There the music goes on behind it, so what you change is heard at once, and
+a small picture of the player shows what it looks like. Its search finds a setting
+by its name, or by another word for it.
 
 Two more places are on Home. **Piano** is an instrument to sit down at: choose a
 piano, its room and its tone, and play it with a MIDI keyboard, the mouse or the
@@ -109,6 +110,16 @@ chords and have the piano play them, and save the song as MIDI or as sound.
   app. Others can be downloaded under Sound, free ones from
   [FreePats](https://freepats.zenvoid.org), up to a concert grand; or load a
   SoundFont of your own
+- Cover mode plays a piece the way a person would, under Settings → Sound: the tune
+  stands out from what is under it, phrases rise and fall, the time gives a little
+  where one ends, and a piece without a pedal gets one that changes with its harmony.
+  Each has a slider. A piece that somebody played already keeps its loudness and its
+  time, and one with a pedal keeps that. While you practise or record yourself, and
+  with the metronome on, every note comes exactly when it is written
+- What a piano does besides its notes, under Settings → Sound → Advanced: a pedal
+  that is halfway down lets notes fade sooner, the other strings hum along while it
+  is down, and the soft pedal makes a note rounder, not only quieter. The pause
+  before the reverb, its width and its bass can be set there too
 - Reverb: the piano stands in a room, a hall, a church or nothing at all, and you
   choose how much of it you hear. It works with every piano sound. A MIDI file that
   asks for reverb of its own gets it, until you choose something else
@@ -134,8 +145,9 @@ chords and have the piano play them, and save the song as MIDI or as sound.
 - Note effects: ripples, petals, dust — and weather: mist, rain, snow
 - Light, dark, whichever the computer is, or in colours of your own, and most of
   what is on Home and in the player's top row can be put away
-- Full screen, where the top bar steps aside while you play; on a Mac a menu bar
-  with everything in it, and a window whose controls sit beside its buttons
+- Full screen, where the top bar steps aside while you play. On a Mac and on Windows
+  there is no title bar: the page reaches the top edge, with the buttons of the window
+  in line with its own. A Mac also has a menu bar with everything in it
 - Made for a steady 60 frames a second. On a slower computer, choose Fast under
   Settings → General → Graphics; the player offers it when it falls behind
 

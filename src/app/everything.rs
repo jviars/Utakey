@@ -66,7 +66,7 @@ const fn set(name: &'static str, field: &'static str, about: &'static str, choic
 const LABELS: &[&str] = &["None", "English", "FixedDo", "MovableDo", "ScaleDegree", "FingerHints"];
 
 /// everything in Settings, page by page
-const SETTINGS: [Setting; 61] = [
+const SETTINGS: [Setting; 72] = [
     set("mode", "practice_mode", "How the piece is practised", Choice::Words(&["Watch", "Melody", "Rhythm", "Recital"])),
     set("hands", "hand_choice", "Which hand you play", Choice::Words(&["Both", "Left", "Right"])),
     set("speed", "tempo", "In percent of what is written", Choice::Number(25.0, 150.0, 100.0)),
@@ -117,6 +117,17 @@ const SETTINGS: [Setting; 61] = [
     set("reverb", "reverb", "How much of the room is heard, in percent", Choice::Number(0.0, 100.0, 100.0)),
     set("piece_pedal", "piece_pedal", "The pedals written in the piece hold and soften its notes", Choice::Switch),
     set("lift_quiet_pieces", "lift_quiet", "A piece that is written too softly to hear is played louder, with its louds and softs kept", Choice::Switch),
+    set("cover_mode", "cover", "A written piece is played as a person would play it. One that a person played already gets nothing added", Choice::Switch),
+    set("cover_melody", "cover_melody", "In cover mode, how much the tune stands out from the rest, in percent", Choice::Number(0.0, 100.0, 100.0)),
+    set("cover_phrasing", "cover_phrasing", "In cover mode, how much a phrase swells and fades, in percent", Choice::Number(0.0, 100.0, 100.0)),
+    set("cover_timing", "cover_timing", "In cover mode, how freely time is taken, in percent. There is none of it while you practise or record, or with the metronome", Choice::Number(0.0, 100.0, 100.0)),
+    set("cover_pedal", "cover_pedal", "In cover mode, how far down the pedal goes in a piece that has none, in percent", Choice::Number(0.0, 100.0, 100.0)),
+    set("half_pedal", "half_pedal", "A pedal that a piece has halfway down holds its notes for a while, instead of fully or not at all", Choice::Switch),
+    set("ringing_strings", "strings", "How much the other strings hum along while the pedal is down, in percent", Choice::Number(0.0, 100.0, 100.0)),
+    set("soft_pedal_felt", "soft_felt", "How much rounder the soft pedal makes a note, besides quieter, in percent", Choice::Number(0.0, 100.0, 100.0)),
+    set("echo_pause", "echo_pause", "How long the room takes to answer, in thousandths of a second", Choice::Number(0.0, 100.0, 1000.0)),
+    set("echo_width", "echo_width", "How much of the echo stays on the side it was played on, in percent", Choice::Number(0.0, 100.0, 100.0)),
+    set("echo_bass", "echo_bass", "How much of the bass comes back from the room, in percent", Choice::Number(0.0, 100.0, 100.0)),
     set("tone", "tone", "How bright the piano is, from -100 for dark to 100; 0 is as it was recorded", Choice::Number(-100.0, 100.0, 100.0)),
     set("touch", "touch", "How your keyboard's touch is taken: Light is loud with little force, Even is the same for every key", Choice::Words(&["Light", "Normal", "Heavy", "Even"])),
     set("controls", "controls", "The pedals, knobs and buttons of your keyboard that do something else than MIDI says, as {\"their number\": \"what they do\"}. Those left out do what they usually do", Choice::Controls),
@@ -518,8 +529,11 @@ impl App {
             self.settings.tempo = 1.0;
         }
         let practice = |s: &Settings| (s.practice_mode, s.hand_choice, s.max_loop_errors, s.metronome, s.count_in, s.piece_pedal, s.lift_quiet);
+        let manner = |s: &Settings| (s.cover, s.cover_melody, s.cover_phrasing, s.cover_timing, s.cover_pedal, s.half_pedal);
         if practice(&new) != practice(old) {
             self.apply_practice_setup();
+        } else if manner(&new) != manner(old) {
+            self.manner_changed();
         }
         if (new.trainer, new.trainer_from) != (old.trainer, old.trainer_from) {
             self.set_up_trainer(true);

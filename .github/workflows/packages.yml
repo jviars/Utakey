@@ -43,6 +43,13 @@ jobs:
           cp /c/msys64/ucrt64/bin/opengl32.dll "look/Utakey/"
           export PATH="$PATH:/c/msys64/ucrt64/bin" GALLIUM_DRIVER=llvmpipe
           bash packaging/look.sh "look/Utakey/Utakey.exe" pictures
+      - name: Is its window as it should be
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:GALLIUM_DRIVER = "llvmpipe"
+          $env:PATH += ";C:\msys64\ucrt64\bin"
+          powershell -ExecutionPolicy Bypass -File packaging/look_at_window.ps1 (Resolve-Path look/Utakey/Utakey.exe) "$PWD/pictures/window.png"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

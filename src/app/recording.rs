@@ -99,12 +99,12 @@ impl Take {
             .zip(fits)
             .map(|(n, fit)| {
                 let hand = fit.unwrap_or(if n.p < 60 { Hand::L } else { Hand::R });
-                Note { t: n.t, d: n.d, s: n.s, p: n.p, v: n.v, hand, track: (hand == Hand::L) as usize, tick_on: like.tick_at(n.t), tick_off: like.tick_at(n.t + n.d), finger: None, alter: None, soft: false }
+                Note { t: n.t, d: n.d, s: n.s, p: n.p, v: n.v, hand, track: (hand == Hand::L) as usize, tick_on: like.tick_at(n.t), tick_off: like.tick_at(n.t + n.d), finger: None, alter: None, soft: false, half: None }
             })
             .collect();
         // it keeps the order of those struck together
         notes.sort_by(|a, b| a.t.total_cmp(&b.t));
-        Score { notes, track_names: Vec::new(), duration, ..like.clone() }
+        Score { notes, track_names: Vec::new(), duration, pedal: Vec::new(), ..like.clone() }
     }
 }
 
@@ -260,6 +260,7 @@ impl App {
             self.play();
             self.recorder = Some(Recorder::new(self.position(), self.transposed()));
         }
+        self.sound_out();
     }
 
     /// The music stops or jumps: that is the end of what was being recorded.
@@ -269,6 +270,7 @@ impl App {
 
     pub(super) fn finish_recording_at(&mut self, end: f32) {
         let Some(recorder) = self.recorder.take() else { return };
+        self.sound_out();
         let Some(mut take) = recorder.finish(end, miniquad::date::now()) else {
             self.say("You played nothing, so there is no recording");
             return;
@@ -331,7 +333,11 @@ impl App {
 
     /// what the sequencer strikes
     pub(super) fn sound_out(&mut self) {
-        let manner = self.settings.manner(&self.song.score);
+        // Whoever plays along, listens to a recording or has the metronome on
+        // counts on every note where it is written
+        let watching = self.settings.practice_mode == PracticeMode::Watch;
+        let exact = !watching || self.comparing.is_some() || self.recorder.is_some() || self.settings.metronome;
+        let manner = self.settings.manner(&self.song.score, exact);
         let Some(comparing) = &self.comparing else {
             let auto = if self.settings.practice_mode == PracticeMode::Watch { (true, true) } else { self.settings.hand_choice.auto_hands() };
             self.audio.set_auto_hands(&self.song.score, auto, &manner, None);
@@ -421,7 +427,7 @@ mod tests {
 
     #[test]
     fn a_take_is_measured_against_the_piece() {
-        let note = |t: f32, p: u8| Note { t, d: 0.5, s: 0.5, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None, soft: false };
+        let note = |t: f32, p: u8| Note { t, d: 0.5, s: 0.5, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None, soft: false, half: None };
         let score = Score {
             notes: vec![note(0.0, 60), note(1.0, 62), note(2.0, 64), note(9.0, 65)],
             division: 480,
@@ -433,6 +439,7 @@ mod tests {
             track_names: vec![],
             duration: 10.0,
             asks: Default::default(),
+            pedal: Vec::new(),
         };
         let struck = |t: f32, p: u8| Struck { t, d: 0.4, s: 0.4, p, v: 0.5 };
         // the second one is late, the third wrong, and the piece goes on after

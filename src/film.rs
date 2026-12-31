@@ -129,8 +129,10 @@ pub struct Film {
     /// pixels to a point
     scale: f32,
     fps: u32,
-    /// where the music is on the first frame
+    /// where the music is on the first frame, on every one, and where it ends
     start: f32,
+    moments: Vec<f32>,
+    to: f32,
     done: u32,
     pub frames: u32,
 }
@@ -154,6 +156,9 @@ impl Film {
         large.texture.set_filter(FilterMode::Linear);
         let target = render_target(order.width, order.height);
         let eng = engrave(&subject.score);
+        // it takes longer where the player takes their time
+        let easing = subject.look.manner(&subject.score, false).cover.play(&subject.score).easing;
+        let frames = ((from - start + easing.lasts(from, to) + TAIL) * order.fps as f32).round() as u32;
         Ok(Film {
             title: order.title,
             bars: eng.bar_times().to_vec(),
@@ -166,16 +171,25 @@ impl Film {
             scale: order.width.min(order.height) as f32 / SHORT_SIDE,
             fps: order.fps,
             start,
+            moments: easing.moments(start, to, 1.0 / order.fps as f32, frames as usize),
+            to,
             done: 0,
-            frames: ((to + TAIL - start) * order.fps as f32).round() as u32,
+            frames,
         })
     }
 
     /// what to play while it is shown
     fn sound(&self) -> Take {
-        let (from, frames) = (self.start.max(0.0), self.frames as f32 / self.fps as f32);
-        let look = &self.subject.look;
-        Take { from, to: self.start + frames - TAIL, before: (-self.start).max(0.0), after: TAIL, hands: (look.left_hand, look.right_hand), manner: look.manner(&self.subject.score), room: look.reverb_for(&self.subject.score.asks), tone: look.tone }
+        let (look, score) = (&self.subject.look, &self.subject.score);
+        Take {
+            from: self.start.max(0.0),
+            to: self.to,
+            before: (-self.start).max(0.0),
+            after: TAIL,
+            hands: (look.left_hand, look.right_hand),
+            manner: look.manner(score, false),
+            voicing: look.voicing(look.reverb_for(&score.asks)),
+        }
     }
 
     /// draw the next frame, in what the app wore when it was asked for
@@ -188,7 +202,7 @@ impl Film {
 
     fn draw_frame(&mut self, fonts: &Fonts) {
         let clock = self.done as f32 / self.fps as f32;
-        let t = self.start + clock;
+        let t = self.moments.get(self.done as usize).copied().unwrap_or(self.start + clock);
         let size = vec2(self.target.texture.width(), self.target.texture.height()) / self.scale;
         let subject = &self.subject;
         // a title over the falling notes slides away after a while; on a page

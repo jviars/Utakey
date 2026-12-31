@@ -281,8 +281,8 @@ mod tests {
     use crate::midi::Note;
 
     fn played(loud: &[f32]) -> Score {
-        let note = |v: &f32| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: *v, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None, soft: false };
-        Score { notes: loud.iter().map(note).collect(), division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default() }
+        let note = |v: &f32| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: *v, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: None, alter: None, soft: false, half: None };
+        Score { notes: loud.iter().map(note).collect(), division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default(), pedal: Vec::new() }
     }
 
     #[test]

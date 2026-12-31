@@ -1,7 +1,8 @@
-//! The Settings pane, the one place for everything there is to set. On Home it
-//! lies in the middle of the window; while a piece plays it stands beside the
-//! music, so what you change shows at once. Extensions are a section of it only
-//! there: on Home they have a page of their own.
+//! The Settings window, the one place for everything there is to set. It lies in
+//! the middle and is the same wherever you open it. In the player the music goes
+//! on behind it, so what you change is heard at once, and the picture in the
+//! Look section follows it. Extensions are a section of it only there: Home has a
+//! page for them.
 
 mod extensions;
 mod gallery;
@@ -12,6 +13,7 @@ use macroquad::prelude::*;
 
 use crate::app::looks::PARTS;
 use crate::app::{piano_of, App, Screen};
+use crate::cover::Leaves;
 use crate::film::opaque;
 use crate::labels::LabelKind;
 use crate::library::fmt_duration;
@@ -21,16 +23,16 @@ use crate::pianos::Piano;
 use crate::portrait::busiest_moment;
 use crate::practice::{HandChoice, PracticeMode};
 use crate::registry::{hex_color, WallpaperDef, PAPER, YOUR_PICTURE, YOUR_THEME};
-use crate::motion::{settle, towards, Backdrop, SLIDES};
+use crate::motion::{settle, towards, Backdrop};
 use crate::render::gfx::{alpha, disc, draw_into, fade, fill, mix, ring, round_off, Shape};
 use crate::render::palette::{LIME, SOFT};
 use crate::render::piano::PianoLayout;
 use crate::render::scene::{Scene, Show};
-use crate::render::sheet::SheetLayout;
+use crate::render::sheet::{Open, SheetLayout};
 use crate::render::words::{Fonts, Weight};
 use crate::render::theme::{hex, theme, Colours, Theme};
-use crate::reverb::Room;
-use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Shading};
+use crate::reverb::{Answer, Room};
+use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Settings, Shading};
 use crate::ui::{draw_icon, Face, Icon, Lights, Scroll, Ui};
 use seek::Seek;
 
@@ -38,15 +40,13 @@ pub use extensions::{add as add_extension, show as show_folder, View};
 pub use gallery::{Gallery, MOST_W as GALLERY_W};
 
 const LAYER: u8 = 5;
-/// how wide it is beside the music
-const DOCKED: f32 = 400.0;
 /// the list of sections, when there is room for one
 const LIST: f32 = 216.0;
 /// the field to look for a setting with, and what it is known by
 const FIELD: f32 = 36.0;
 const SEEK: &str = "find-setting";
-/// how much of the pane beside the music the field and the sections take
-const TOP: f32 = 100.0;
+/// room at either side of the settings
+const PAD: f32 = 28.0;
 /// how tall the picture of the player is above the Look settings
 const PREVIEW: f32 = 250.0;
 /// points across the picture for every point it is shown at
@@ -106,10 +106,9 @@ impl Tab {
         Tab::ALL.into_iter().find(|tab| tab.id().eq_ignore_ascii_case(name))
     }
 
-    /// Those that Settings has on Home: extensions have a page of their own
-    /// there.
-    fn on_home() -> impl Iterator<Item = Tab> {
-        Tab::ALL.into_iter().filter(|tab| *tab != Tab::Extensions)
+    /// Those that Settings has here: on Home extensions have a page of their own
+    fn on(screen: Screen) -> impl Iterator<Item = Tab> {
+        Tab::ALL.into_iter().filter(move |tab| screen == Screen::Player || *tab != Tab::Extensions)
     }
 }
 
@@ -121,6 +120,8 @@ struct Preview {
     /// the piece it plays, and from where
     from: Option<(String, f32)>,
     backdrop: Backdrop,
+    /// where its sheet music is open
+    page: Open,
 }
 
 pub struct Pane {
@@ -135,14 +136,10 @@ pub struct Pane {
     /// the page of the Extensions section that shows
     view: View,
     preview: Option<Preview>,
-    /// how much of it is out beside the music, 0..1
-    out: f32,
     /// how far a section just chosen has come in, 0..1
     turned: f32,
     /// where the mark of the chosen section is, on its way to the next
     mark: Option<f32>,
-    /// how far each section beside the music has opened up to show its name
-    grown: [f32; 9],
 }
 
 impl Default for Pane {
@@ -156,10 +153,8 @@ impl Default for Pane {
             found: Scroll::default(),
             view: View::All,
             preview: None,
-            out: 0.0,
             turned: 1.0,
             mark: None,
-            grown: [0.0; 9],
         }
     }
 }
@@ -238,56 +233,35 @@ impl Pane {
         }
     }
 
-    /// Move on by `step` seconds: out from the side or back into it, while a
-    /// piece plays. On Home it comes and goes like a card.
-    pub fn step(&mut self, step: f32, docked: bool) {
-        let to = self.is_open() as u8 as f32;
-        self.out = if docked { towards(self.out, to, step, SLIDES) } else { to };
+    /// move on by `step` seconds
+    pub fn step(&mut self, step: f32) {
         self.turned = (self.turned + step / 0.16).min(1.0);
-        if self.out == 0.0 {
-            (self.mark, self.turned, self.grown) = (None, 1.0, [0.0; 9]);
+        if !self.is_open() {
+            (self.mark, self.turned) = (None, 1.0);
         }
     }
 
-    /// how much of the window is left for the music beside it
-    pub fn music_width(&self, sw: f32) -> f32 {
-        // in a narrow window it lies over the music instead
-        if sw >= 1000.0 { (sw - DOCKED * self.out).round() } else { sw }
-    }
-
-    /// The width of the music without it and with it, and how far it is from
-    /// the one to the other, while it slides
-    pub fn sliding(&self, sw: f32) -> Option<(f32, f32, f32)> {
-        (sw >= 1000.0 && self.out > 0.0 && self.out < 1.0).then_some((sw, sw - DOCKED, self.out))
-    }
-
-    fn rect(&self, app: &App, sw: f32, sh: f32) -> Rect {
-        if app.screen == Screen::Player {
-            let (w, top) = (DOCKED.min(sw), crate::chrome::HEADER);
-            return Rect::new((sw - w * self.out).round(), top, w, sh - top);
-        }
+    fn rect(&self, sw: f32, sh: f32) -> Rect {
         let (w, h) = (900f32.min(sw - 48.0).round(), 760f32.min(sh - 48.0).round());
         Rect::new(((sw - w) / 2.0).round(), ((sh - h) / 2.0).round(), w, h)
     }
 
     /// before anything answers the mouse
-    pub fn announce(&self, app: &App, ui: &mut Ui, sw: f32, sh: f32) {
-        if self.shown.is_none() {
-            return;
+    pub fn announce(&self, ui: &mut Ui, sw: f32, sh: f32) {
+        if self.is_open() {
+            ui.cover(LAYER, Rect::new(0.0, 0.0, sw, sh));
         }
-        let whole = Rect::new(0.0, 0.0, sw, sh);
-        ui.cover(LAYER, if app.screen == Screen::Player { self.rect(app, sw, sh) } else { whole });
     }
 
-    /// The picture for the Look section on Home. It is made before the window
-    /// is drawn: only one of the two can be drawn on at a time.
+    /// The picture for the Look section. It is made before the window is drawn:
+    /// only one of the two can be drawn on at a time.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(&mut self, app: &mut App, fonts: &Fonts, clock: f32, dt: f32, step: f32, sw: f32, sh: f32) {
         self.lead_on(app);
-        if self.shown != Some(Tab::Look) || self.is_seeking() || app.screen == Screen::Player {
+        if self.shown != Some(Tab::Look) || self.is_seeking() {
             return;
         }
-        let w = self.preview_width(self.rect(app, sw, sh));
+        let w = self.preview_width(self.rect(sw, sh));
         let size = vec2(w, PREVIEW) * SHRUNK;
         let scale = screen_dpi_scale();
         let pixels = size * scale;
@@ -295,7 +269,7 @@ impl Pane {
             // twice as many pixels as it is shown with, which smooths its edges
             let target = render_target(pixels.x.round() as u32, pixels.y.round() as u32);
             target.texture.set_filter(FilterMode::Linear);
-            self.preview = opaque().ok().map(|copying| Preview { target, scene: Scene::default(), copying, from: None, backdrop: Backdrop::default() });
+            self.preview = opaque().ok().map(|copying| Preview { target, scene: Scene::default(), copying, from: None, backdrop: Backdrop::default(), page: Open::default() });
         }
         let paper = app.paper();
         let palette = app.palette();
@@ -305,7 +279,11 @@ impl Pane {
         if preview.from.as_ref().is_none_or(|(piece, _)| piece != id) {
             preview.from = Some((id.clone(), busiest_moment(&app.song.score, LONG)));
         }
-        let start = preview.from.as_ref().map_or(0.0, |f| f.1);
+        // what plays right now, or else a stretch with much to see
+        let t = match app.screen {
+            Screen::Player if app.is_playing() => app.seen(),
+            _ => preview.from.as_ref().map_or(0.0, |f| f.1) + clock % LONG,
+        };
         let blend = preview.backdrop.blend(step, &app.settings.wallpaper_id, paper.as_ref(), palette, app.settings.darken);
         let bars = app.sheet.eng.bar_times().to_vec();
         let show = Show {
@@ -319,7 +297,7 @@ impl Pane {
             fingers: app.song.fingers(&app.settings),
             bars: &bars,
             fonts,
-            t: start + clock % LONG,
+            t,
             clock,
             dt,
             held: &[],
@@ -327,12 +305,15 @@ impl Pane {
             top: 0.0,
             yours: None,
         };
+        // the player has the same sheet music open, at another place
+        let open = app.sheet.turn_to(preview.page);
         let (scene, sheet) = (&mut preview.scene, &mut app.sheet);
         draw_into(&preview.target, scale, || {
             let piano = PianoLayout::new(size.x, size.y, show.look.keys_for(show.score));
             let layout = show.look.sheet_music.then(|| SheetLayout::new(8.0, size.x, size.y, &sheet.eng));
             scene.draw(&show, &piano, layout.as_ref().map(|layout| (sheet, layout)));
         });
+        preview.page = app.sheet.turn_to(open);
     }
 
     fn preview_width(&self, rect: Rect) -> f32 {
@@ -340,56 +321,36 @@ impl Pane {
     }
 
     pub fn update_and_draw(&mut self, app: &mut App, ui: &mut Ui, sw: f32, sh: f32) {
-        let docked = app.screen == Screen::Player;
-        // on its way back into the side it is still to be seen, but not used
-        ui.asleep = self.shown.is_none();
-        let Some(mut tab) = self.shown.or((docked && self.out > 0.0).then_some(self.last)) else {
-            ui.asleep = false;
-            return;
-        };
+        let Some(mut tab) = self.shown else { return };
         ui.on_layer(LAYER);
-        let mut rect = self.rect(app, sw, sh);
+        let mut rect = self.rect(sw, sh);
         rect.y += ui.rise;
+        ui.dim(sw, sh);
+        if !rect.contains(ui.mouse) && ui.pressed(Rect::new(0.0, 0.0, sw, sh)) {
+            self.close();
+        }
+        ui.sheet(rect, 20.0);
         let before = tab;
-        let mut tip = None;
-        let view = if docked {
-            draw_rectangle(rect.x, rect.y, rect.w, rect.h, theme().page);
-            draw_rectangle(rect.x, rect.y, 1.0, rect.h, theme().line);
-            tip = self.strip(ui, rect, &mut tab);
-            Rect::new(rect.x + 1.0, rect.y + TOP, rect.w - 1.0, rect.h - TOP)
-        } else {
-            ui.dim(sw, sh);
-            if !rect.contains(ui.mouse) && ui.pressed(Rect::new(0.0, 0.0, sw, sh)) {
-                self.close();
-            }
-            ui.sheet(rect, 20.0);
-            self.list(ui, rect, &mut tab)
-        };
-        if self.shown.is_some() && tab != before {
+        let view = self.list(app, ui, rect, &mut tab);
+        if self.is_open() && tab != before {
             self.open(tab);
             // a frame with nothing in it would be a flicker
             self.turned = 0.25;
         }
-
-        let pad = if docked { 22.0 } else { 28.0 };
         if self.is_seeking() {
-            self.results(app, ui, view, pad);
+            self.results(app, ui, view);
         } else {
-            self.section(app, ui, view, pad, tab, if docked { view.y } else { rect.y + 56.0 });
-        }
-        if let Some((name, x)) = tip {
-            ui.tip(name, x, rect.y + TOP - 6.0, sw);
+            self.section(app, ui, view, tab, rect.y + 56.0);
         }
         ui.on_layer(0);
-        ui.asleep = false;
     }
 
     /// one section, coming in from just below, out of the white
-    fn section(&mut self, app: &mut App, ui: &mut Ui, view: Rect, pad: f32, tab: Tab, top_of_all: f32) {
+    fn section(&mut self, app: &mut App, ui: &mut Ui, view: Rect, tab: Tab, top_of_all: f32) {
         let missing = 1.0 - settle(self.turned);
         let mut scroll = std::mem::take(&mut self.scrolls[tab as usize]);
         let top = scroll.begin(ui, view);
-        let mut page = Page::new(ui, view.x + pad, top + 14.0 + (missing * 10.0).round(), view.w - pad * 2.0);
+        let mut page = Page::new(ui, view.x + PAD, top + 14.0 + (missing * 10.0).round(), view.w - PAD * 2.0);
         let next = draw_section(tab, app, &mut page, &self.view);
         let foot = page.y - (missing * 10.0).round();
         scroll.end(ui, view, foot + 16.0);
@@ -404,14 +365,14 @@ impl Pane {
     }
 
     /// what fits the words being looked for, out of all the sections
-    fn results(&mut self, app: &mut App, ui: &mut Ui, view: Rect, pad: f32) {
+    fn results(&mut self, app: &mut App, ui: &mut Ui, view: Rect) {
         if self.sought != self.wanted {
             self.sought = self.wanted.clone();
             self.found = Scroll::default();
         }
         let mut scroll = std::mem::take(&mut self.found);
         let top = scroll.begin(ui, view);
-        let mut page = Page::new(ui, view.x + pad, top + 8.0, view.w - pad * 2.0);
+        let mut page = Page::new(ui, view.x + PAD, top + 8.0, view.w - PAD * 2.0);
         page.seek = Seek::of(&self.wanted);
         let mut extension = None;
         for tab in Tab::ALL {
@@ -452,57 +413,9 @@ impl Pane {
         }
     }
 
-    /// The field, and the sections side by side, above the narrow pane. The
-    /// one you are in opens up to show its name; the others say theirs when the
-    /// mouse is on them, which is given back with where to write it.
-    fn strip(&mut self, ui: &mut Ui, rect: Rect, tab: &mut Tab) -> Option<(&'static str, f32)> {
-        const EDGE: f32 = 12.0;
-        self.field(ui, Rect::new(rect.x + 16.0, rect.y + 12.0, rect.w - 32.0, FIELD));
-        let seeking = self.is_seeking();
-        for each in Tab::ALL {
-            let to = (each == *tab && !seeking) as u8 as f32;
-            // the first time it is simply so
-            let from = if self.mark.is_none() { to } else { self.grown[each as usize] };
-            self.grown[each as usize] = towards(from, to, ui.step(), 20.0);
-        }
-        self.mark = Some(0.0);
-        let wide = Tab::ALL.map(|each| ui.fonts.width(each.name(), 14.0, Weight::Semi) + 50.0);
-        let open: f32 = self.grown.iter().sum();
-        let taken: f32 = self.grown.iter().zip(wide).map(|(grown, wide)| grown * wide).sum();
-        let narrow = (rect.w - EDGE * 2.0 - taken) / (Tab::ALL.len() as f32 - open).max(1.0);
-        let (mut left, mut tip) = (rect.x + EDGE, None);
-        for (each, wide) in Tab::ALL.into_iter().zip(wide) {
-            let grown = self.grown[each as usize];
-            let cell = Rect::new(left, rect.y + 56.0, wide * grown + narrow * (1.0 - grown), 36.0);
-            left += cell.w;
-            let hover = ui.hover(cell);
-            let shape = Shape::new(Rect::new(cell.x.round() + 1.0, cell.y, cell.w.round() - 2.0, cell.h), 9.0);
-            if grown > 0.0 {
-                shape.fill(fade(theme().chosen, grown));
-            } else if hover > 0.0 {
-                shape.fill(ui.ink(0.05 * hover));
-            }
-            let strength = SOFT + (1.0 - SOFT) * grown.max(hover);
-            // in the middle of its cell, and at the start of it once there is a name
-            let middle = cell.x + cell.w / 2.0;
-            draw_icon(each.icon(), middle + (cell.x + 19.0 - middle) * grown, cell.y + 18.0, 18.0, ui.ink(strength));
-            if grown > 0.5 {
-                ui.text(each.name(), cell.x + 35.0, cell.y + 23.0, 14.0, Weight::Semi, (grown - 0.5) * 2.0);
-            } else if ui.hovering(cell) {
-                tip = Some((each.name(), middle));
-            }
-            if ui.clicked(cell) {
-                *tab = each;
-                self.wanted.clear();
-            }
-        }
-        draw_rectangle(rect.x, rect.y + TOP - 1.0, rect.w, 1.0, theme().line);
-        tip
-    }
-
     /// The sections down the side and the name of the one you are in. Gives
     /// what is left for the settings.
-    fn list(&mut self, ui: &mut Ui, rect: Rect, tab: &mut Tab) -> Rect {
+    fn list(&mut self, app: &mut App, ui: &mut Ui, rect: Rect, tab: &mut Tab) -> Rect {
         const ROWS: f32 = 114.0;
         let side = side(rect.w);
         let words = side >= LIST;
@@ -515,13 +428,13 @@ impl Pane {
         }
         let seeking = self.is_seeking();
         let line = |i: f32| Rect::new(rect.x + 12.0, rect.y + if words { ROWS } else { 62.0 } + i * 38.0, side - 25.0, 36.0);
-        let at = Tab::on_home().position(|each| each == *tab).unwrap_or(0) as f32;
+        let at = Tab::on(app.screen).position(|each| each == *tab).unwrap_or(0) as f32;
         let mark = towards(self.mark.unwrap_or(at), at, ui.step(), 22.0);
         self.mark = Some(mark);
         if !seeking {
             Shape::new(line(mark), 9.0).fill(theme().chosen);
         }
-        for (i, each) in Tab::on_home().enumerate() {
+        for (i, each) in Tab::on(app.screen).enumerate() {
             let line = line(i as f32);
             let on = each == *tab && !seeking;
             let hover = ui.hover(line);
@@ -542,6 +455,10 @@ impl Pane {
         ui.text(if seeking { "Found" } else { tab.name() }, right.x + 28.0, rect.y + 41.0, 20.0, Weight::Semi, 1.0);
         if ui.icon(rect.x + rect.w - 32.0, rect.y + 34.0, Icon::Close) {
             self.close();
+        }
+        if app.screen == Screen::Player && ui.icon(rect.x + rect.w - 70.0, rect.y + 34.0, if app.is_playing() { Icon::Pause } else { Icon::Play }) {
+            // to hear what you change
+            app.toggle_play();
         }
         let mut top = 62.0;
         if !words {
@@ -1348,6 +1265,8 @@ fn sound(app: &mut App, page: &mut Page) {
         changed = true;
     }
     page.rule();
+    changed |= cover(app, page);
+    page.rule();
     outside(app, page);
     page.rule();
     page.heading("Piano");
@@ -1389,8 +1308,7 @@ fn sound(app: &mut App, page: &mut Page) {
     page.rule();
     page.heading("Keeping time");
     if page.switch("Metronome", "", &mut app.settings.metronome) {
-        app.audio.set_metronome(app.settings.metronome);
-        changed = true;
+        app.set_metronome(app.settings.metronome);
     }
     if page.switch("Count a bar in before the music", "", &mut app.settings.count_in) {
         app.apply_loop();
@@ -1401,7 +1319,72 @@ fn sound(app: &mut App, page: &mut Page) {
     changed |= page.switch("Left hand", "", &mut app.settings.left_hand);
     changed |= page.switch("Right hand", "", &mut app.settings.right_hand);
     page.note("A hand that is off is silent, and its notes turn faint.");
+    page.rule();
+    changed |= finer(app, page);
     app.unsaved |= changed;
+}
+
+/// a share, and how it is written
+fn share(page: &mut Page, id: &'static str, label: &str, value: &mut f32) -> bool {
+    let to = page.slider(id, label, *value, &format!("{:.0}%", *value * 100.0)).map(|v| (v * 100.0).round() / 100.0);
+    let moved = to.is_some_and(|to| to != *value);
+    *value = to.unwrap_or(*value);
+    moved
+}
+
+/// How a person would play what is written. True if any of it was changed.
+fn cover(app: &mut App, page: &mut Page) -> bool {
+    page.heading("Cover mode");
+    let mut changed = page.switch("Play it like a person would", "The tune stands out, phrases rise and fall, and the pedal joins in. The files stay as they are.", &mut app.settings.cover);
+    if app.settings.cover {
+        let set = &mut app.settings;
+        changed |= share(page, "cover-melody", "Bring out the tune", &mut set.cover_melody);
+        changed |= share(page, "cover-phrasing", "Rise and fall", &mut set.cover_phrasing);
+        changed |= share(page, "cover-timing", "Give and take in time", &mut set.cover_timing);
+        changed |= share(page, "cover-pedal", "Pedal where none is written", &mut set.cover_pedal);
+        let title = &app.song.title;
+        let leaves = Leaves::of(&app.song.score);
+        let here = match (leaves.nothing(), leaves.touch == 0.0 && leaves.timing == 0.0, leaves.pedal) {
+            _ if app.screen != Screen::Player => "What somebody played already stays the way they played it.".into(),
+            (true, ..) => format!("Somebody played “{title}” already, pedal and all, so it stays as it is."),
+            (_, true, _) => format!("Somebody played “{title}” already, so only the pedal is new."),
+            (.., false) => format!("“{title}” has a pedal of its own and keeps it."),
+            _ => String::new(),
+        };
+        let exact = "While you practise or record, and with the metronome on, every note comes exactly on time.";
+        page.note(format!("{here} {exact}").trim_start());
+    }
+    if changed {
+        app.manner_changed();
+    }
+    changed
+}
+
+/// What few people look for. True if any of it was changed.
+fn finer(app: &mut App, page: &mut Page) -> bool {
+    page.heading("Advanced");
+    let half = page.switch("Follow a half-pressed pedal", "Where a piece says how deep the pedal is, its notes fade sooner the higher it comes.", &mut app.settings.half_pedal);
+    let set = &mut app.settings;
+    let mut changed = half | share(page, "strings", "Strings that ring along", &mut set.strings);
+    page.note("With the pedal down, the other strings of a piano hum quietly with the ones you play.");
+    changed |= share(page, "felt", "Soft pedal makes notes rounder", &mut set.soft_felt);
+    page.note("At 0% it only makes them quieter.");
+    let pause = set.echo_pause;
+    if let Some(v) = page.slider("echo-pause", "Pause before the reverb", pause / Answer::LONGEST, &format!("{:.0} ms", pause * 1000.0)) {
+        set.echo_pause = (v * Answer::LONGEST * 1000.0).round() / 1000.0;
+        changed = true;
+    }
+    changed |= share(page, "echo-width", "Width of the reverb", &mut set.echo_width);
+    changed |= share(page, "echo-bass", "Bass taken out of the reverb", &mut set.echo_bass);
+    let mut reset = false;
+    if set.finer() != Settings::default().finer() && page.buttons(&[(Some(Icon::Undo), "Set these back")]).is_some() {
+        set.set_finer(Settings::default().finer());
+        reset = true;
+    }
+    if half || reset {
+        app.manner_changed();
+    }
+    changed || reset
 }
 
 /// the piano sounds there are, and a way to add your own
@@ -1699,15 +1682,9 @@ mod tests {
     }
 
     #[test]
-    fn the_music_keeps_the_window_until_the_pane_opens() {
-        let mut pane = Pane::default();
-        assert_eq!(pane.music_width(1440.0), 1440.0);
-        pane.toggle();
-        pane.step(0.03, true);
-        assert!(pane.sliding(1440.0).is_some() && (1041.0..1439.0).contains(&pane.music_width(1440.0)));
-        pane.step(f32::MAX, true);
-        assert_eq!((pane.music_width(1440.0), pane.music_width(800.0)), (1040.0, 800.0));
-        assert!(pane.close() && !pane.close());
+    fn extensions_are_a_section_only_where_they_have_no_page() {
+        assert!(Tab::on(Screen::Player).eq(Tab::ALL));
+        assert!(!Tab::on(Screen::Library).any(|tab| tab == Tab::Extensions) && Tab::on(Screen::Library).count() == 8);
     }
 
     #[test]

@@ -665,6 +665,7 @@ mod tests {
                     finger: None,
                     alter: None,
                     soft: false,
+                    half: None,
                 })
                 .collect(),
             division: 480,
@@ -676,6 +677,7 @@ mod tests {
             track_names: vec![],
             duration: 10.0,
             asks: Default::default(),
+            pedal: Vec::new(),
         }
     }
 

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::HashMap;
 
+use crate::pedal::{rings_until, Foot};
 use crate::reverb::Room;
 use crate::studio::song::{Song, QUARTER};
 
@@ -54,6 +55,10 @@ pub struct Note {
     /// struck with the soft pedal down. `v` is how hard the finger was
     #[serde(default)]
     pub soft: bool,
+    /// how long it sounds where a pedal that is only partly down counts as
+    /// that. Nothing where it makes no difference to `s`
+    #[serde(default)]
+    pub half: Option<f32>,
 }
 
 /// What a file says about the room it wants to be heard in, if anything
@@ -88,6 +93,9 @@ pub struct Score {
     pub duration: f32,
     #[serde(default)]
     pub asks: Asks,
+    /// where the sustain pedal goes, as deep as it is written, on any channel
+    #[serde(default)]
+    pub pedal: Foot,
 }
 
 /// a bar as it lies in the music
@@ -281,7 +289,7 @@ impl<'a> Reader<'a> {
 enum Ev {
     Note { tick: u64, ch: u8, on: bool, pitch: u8, vel: u8 },
     /// any of the three, by its number
-    Pedal { tick: u64, ch: u8, which: u8, down: bool },
+    Pedal { tick: u64, ch: u8, which: u8, down: u8 },
     Reverb { tick: u64, ch: u8, amount: u8 },
     Room(Room),
     Tempo { tick: u64, micros: u32 },
@@ -361,7 +369,7 @@ fn next_event(
                 0x9 if second > 0 => out.push(Ev::Note { tick, ch, on: true, pitch: first, vel: second }),
                 0x8 | 0x9 => out.push(Ev::Note { tick, ch, on: false, pitch: first, vel: 0 }),
                 0xB if matches!(first, SUSTAIN_PEDAL | SOSTENUTO_PEDAL | SOFT_PEDAL) => {
-                    out.push(Ev::Pedal { tick, ch, which: first, down: second >= 64 });
+                    out.push(Ev::Pedal { tick, ch, which: first, down: second });
                 }
                 0xB if first == REVERB => out.push(Ev::Reverb { tick, ch, amount: second }),
                 _ => {}
@@ -400,7 +408,7 @@ fn room_named(message: &[u8]) -> Option<Room> {
 fn pedalled<'a>(events: impl Iterator<Item = &'a Ev>, pedal: u8, end: u64) -> HashMap<u8, Vec<(u64, u64)>> {
     let mut moves: Vec<(u64, u8, bool)> = events
         .filter_map(|e| match *e {
-            Ev::Pedal { tick, ch, which, down } if which == pedal => Some((tick, ch, down)),
+            Ev::Pedal { tick, ch, which, down } if which == pedal => Some((tick, ch, down >= 64)),
             _ => None,
         })
         .collect();
@@ -418,6 +426,28 @@ fn pedalled<'a>(events: impl Iterator<Item = &'a Ev>, pedal: u8, end: u64) -> Ha
         spans.entry(ch).or_default().push((start, end));
     }
     spans
+}
+
+/// How deep the sustain pedal is on each channel that plays, in seconds, and on the one
+/// where it is deepest: the strings of a piano are all under the same dampers.
+fn feet<'a>(events: impl Iterator<Item = &'a Ev>, plays: impl Fn(u8) -> bool, seconds: impl Fn(u64) -> f32) -> (HashMap<u8, Foot>, Foot) {
+    let mut moves: Vec<(u64, u8, u8)> = events
+        .filter_map(|e| match *e {
+            Ev::Pedal { tick, ch, which: SUSTAIN_PEDAL, down } if plays(ch) => Some((tick, ch, down)),
+            _ => None,
+        })
+        .collect();
+    moves.sort_by_key(|m| m.0);
+    let (mut each, mut all): (HashMap<u8, Foot>, Foot) = Default::default();
+    for (tick, ch, down) in moves {
+        let at = seconds(tick);
+        each.entry(ch).or_default().push((at, down));
+        let deepest = each.values().filter_map(|foot| foot.last()).map(|m| m.1).max().unwrap_or(0);
+        if all.last().map_or(0, |last| last.1) != deepest {
+            all.push((at, deepest));
+        }
+    }
+    (each, all)
 }
 
 #[derive(Default)]
@@ -609,16 +639,23 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
 
     // ticks to seconds
     let to_seconds = |tick: u64| tick_seconds(&tempos, division, tick);
+    let playing: std::collections::HashSet<u8> = raw.iter().map(|n| n.ch).collect();
+    let (feet, pedal) = feet(everything(), |ch| playing.contains(&ch), to_seconds);
+    let over = to_seconds(end);
 
     let out: Vec<Note> = raw
         .iter()
         .map(|n| {
             let start = to_seconds(n.on);
             let end = to_seconds(n.off);
+            // what the pedal in the middle holds, it holds
+            let kept = sostenuto.get(&n.ch).into_iter().flatten().filter(|(down, up)| n.on <= *down && *down <= n.off && n.off < *up).map(|span| to_seconds(span.1)).fold(end, f32::max);
+            let half = feet.get(&n.ch).map(|foot| rings_until(foot, end, over).max(kept) - start);
+            let s = ((to_seconds(n.ring) - start) * 10000.0).round() / 10000.0;
             Note {
                 t: (start * 10000.0).round() / 10000.0,
                 d: ((end - start) * 10000.0).round() / 10000.0,
-                s: ((to_seconds(n.ring) - start) * 10000.0).round() / 10000.0,
+                s,
                 p: n.pitch,
                 v: (n.vel * 1000.0).round() / 1000.0,
                 hand: hand_of(n),
@@ -632,6 +669,7 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
                     .map(|(_, _, f)| *f),
                 alter: None,
                 soft: soft.get(&n.ch).is_some_and(|spans| spans.iter().any(|(down, up)| *down <= n.on && n.on < *up)),
+                half: half.map(|half| (half * 10000.0).round() / 10000.0).filter(|half| (half - s).abs() > 0.001),
             }
         })
         .collect();
@@ -664,6 +702,7 @@ pub fn read_midi(data: &[u8], options: &MidiOptions) -> Result<Score, String> {
         track_names,
         duration,
         asks: Asks { room, reverb },
+        pedal,
     })
 }
 
@@ -698,6 +737,7 @@ pub fn one_key_at_a_time(mut out: Vec<Note>) -> Vec<Note> {
         if let Some(before) = latest.get(&n.p).map(|&i| &mut kept[i]) {
             if before.t == n.t {
                 before.d = before.d.max(n.d);
+                before.half = (before.half.is_some() || n.half.is_some()).then(|| before.half.unwrap_or(before.s).max(n.half.unwrap_or(n.s)));
                 before.s = before.s.max(n.s);
                 before.v = before.v.max(n.v);
                 before.tick_off = before.tick_off.max(n.tick_off);
@@ -707,6 +747,7 @@ pub fn one_key_at_a_time(mut out: Vec<Note>) -> Vec<Note> {
             let gap = ((n.t - before.t) * 10000.0).round() / 10000.0;
             before.d = before.d.min(gap);
             before.s = before.s.min(gap);
+            before.half = before.half.map(|half| half.min(gap));
             before.tick_off = before.tick_off.min(n.tick_on);
         }
         latest.insert(n.p, kept.len());
@@ -714,6 +755,36 @@ pub fn one_key_at_a_time(mut out: Vec<Note>) -> Vec<Note> {
     }
 
     kept
+}
+
+/// scores for tests
+#[cfg(test)]
+pub mod made_up {
+    use super::*;
+
+    /// these notes at 120 beats a minute, all as loud as each other: when they
+    /// begin and how long they are, 480 to a beat
+    pub fn score_of(notes: &[(u64, u64, u8, Hand)]) -> Score {
+        let seconds = |tick: u64| tick as f32 / 960.0;
+        let note = |(on, long, p, hand): &(u64, u64, u8, Hand)| Note {
+            t: seconds(*on),
+            d: seconds(*long),
+            s: seconds(*long),
+            p: *p,
+            v: 0.6,
+            hand: *hand,
+            track: 0,
+            tick_on: *on,
+            tick_off: on + long,
+            finger: None,
+            alter: None,
+            soft: false,
+            half: None,
+        };
+        let notes = one_key_at_a_time(notes.iter().map(note).collect());
+        let duration = notes.iter().map(|n| n.t + n.s).fold(0f32, f32::max);
+        Score { notes, division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration, asks: Default::default(), pedal: Vec::new() }
+    }
 }
 
 /// a number as long as it needs to be
@@ -952,6 +1023,25 @@ mod tests {
         // another channel has pedals of its own
         let score = asking(vec![(100, vec![0xB1, 64, 127]), (1920, vec![0xB1, 64, 0])]);
         assert!(score.notes.iter().all(|n| n.s == n.d));
+        assert!(score.pedal.is_empty(), "and nobody plays there");
+    }
+
+    #[test]
+    fn a_pedal_is_kept_as_deep_as_it_is_written() {
+        let score = asking(vec![(100, vec![0xB0, 64, 90]), (960, vec![0xB0, 64, 40]), (1920, vec![0xB0, 64, 0])]);
+        assert_eq!(score.pedal.iter().map(|(at, down)| ((at * 960.0).round() as u64, *down)).collect::<Vec<_>>(), [(100, 90), (960, 40), (1920, 0)]);
+        // up or down, it lets go when it is less than half down. As it is, it
+        // still touches the strings only a little then
+        let [low, high] = [&score.notes[0], &score.notes[1]];
+        assert_eq!((low.s, high.s), (1.0, 0.5));
+        let more = crate::pedal::rings_for(40).unwrap();
+        assert!((low.half.unwrap() - 1.0 - more).abs() < 0.002 && (high.half.unwrap() - 0.5 - more).abs() < 0.002);
+        // where it is only up or down there is nothing to say
+        let score = asking(vec![(100, vec![0xB0, 64, 127]), (1920, vec![0xB0, 64, 0])]);
+        assert!(score.notes.iter().all(|n| n.half.is_none()));
+        // and what the pedal in the middle holds stays held
+        let score = asking(vec![(240, vec![0xB0, 66, 127]), (1920, vec![0xB0, 66, 0]), (0, vec![0xB0, 64, 40])]);
+        assert_eq!(score.notes[0].half.unwrap_or(score.notes[0].s), 2.0);
     }
 
     #[test]
@@ -1131,10 +1221,10 @@ mod tests {
 
     #[test]
     fn transposing_moves_everything_and_finds_the_easiest_key() {
-        let note = |p: u8| Note { t: 0.0, d: 1.0, s: 1.0, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: Some(1), alter: None, soft: false };
+        let note = |p: u8| Note { t: 0.0, d: 1.0, s: 1.0, p, v: 0.6, hand: Hand::R, track: 0, tick_on: 0, tick_off: 1, finger: Some(1), alter: None, soft: false, half: None };
         // D flat major: every note of the scale but two is black
         let notes: Vec<Note> = [61, 63, 65, 66, 68, 70, 72, 73].into_iter().map(note).collect();
-        let score = Score { notes, division: 480, tempo_map: vec![(0, 500_000)], key_sig: -5, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default() };
+        let score = Score { notes, division: 480, tempo_map: vec![(0, 500_000)], key_sig: -5, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default(), pedal: Vec::new() };
         assert_eq!(score.easiest_shift(0), -1);
         let easy = score.clone().transposed(-1).unwrap();
         assert_eq!((easy.key_sig, easy.notes[0].p, easy.notes[0].finger), (0, 60, None));
@@ -1146,7 +1236,7 @@ mod tests {
 
     #[test]
     fn a_written_file_reads_back_the_same() {
-        let note = |t: f32, p: u8, hand| Note { t, d: 0.5, s: 0.5, p, v: 0.5, hand, track: 0, tick_on: 0, tick_off: 0, finger: None, alter: None, soft: false };
+        let note = |t: f32, p: u8, hand| Note { t, d: 0.5, s: 0.5, p, v: 0.5, hand, track: 0, tick_on: 0, tick_off: 0, finger: None, alter: None, soft: false, half: None };
         let mut score = Score {
             notes: vec![note(0.0, 48, Hand::L), note(0.0, 64, Hand::R), note(1.0, 64, Hand::R), note(2.5, 67, Hand::R)],
             division: 480,
@@ -1159,6 +1249,7 @@ mod tests {
             track_names: vec![],
             duration: 3.0,
             asks: Default::default(),
+            pedal: Vec::new(),
         };
         for i in 0..score.notes.len() {
             let (on, off) = (score.tick_at(score.notes[i].t), score.tick_at(score.notes[i].t + 0.5));
@@ -1174,8 +1265,8 @@ mod tests {
 
     #[test]
     fn bars_follow_the_time_signature() {
-        let note = |on: u64, off: u64| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: 0.6, hand: Hand::R, track: 0, tick_on: on, tick_off: off, finger: None, alter: None, soft: false };
-        let mut score = Score { notes: vec![note(0, 40), note(100, 1000)], division: 100, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default() };
+        let note = |on: u64, off: u64| Note { t: 0.0, d: 1.0, s: 1.0, p: 60, v: 0.6, hand: Hand::R, track: 0, tick_on: on, tick_off: off, finger: None, alter: None, soft: false, half: None };
+        let mut score = Score { notes: vec![note(0, 40), note(100, 1000)], division: 100, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: vec![], bass: vec![], track_names: vec![], duration: 1.0, asks: Default::default(), pedal: Vec::new() };
         let ticks = |score: &Score| score.all_bars().iter().map(|b| b.tick).collect::<Vec<_>>();
         // three to hold the notes, and two to spare
         assert_eq!(ticks(&score), [0, 400, 800, 1200, 1600]);

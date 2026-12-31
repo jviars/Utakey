@@ -13,14 +13,14 @@ use crate::pane::Pane;
 use crate::portrait::draw_orb;
 use crate::progress::{bars_in_words, in_words, passages};
 use crate::render::falling::FallField;
-use crate::render::gfx::{alpha, disc, fill, mix, rgb};
+use crate::render::gfx::{alpha, disc, fade, fill, mix, rgb, stroke, Shape};
 use crate::render::palette::SOFT;
 use crate::render::piano::PianoLayout;
 use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
 use crate::render::theme::theme;
 use crate::ui::{draw_icon, Face, Icon, Lights, Ui, BUTTON};
-use crate::window;
+use crate::window::{self, Button, Buttons};
 
 /// where the sheet music, or the open air, begins
 pub const HEADER: f32 = 64.0;
@@ -68,8 +68,38 @@ pub struct Chrome {
 
 /// seconds before the row at the top gives way to the music
 const PATIENCE: f32 = 2.2;
-/// passages that went wrong the last time
+/// passages that went wrong the last time, and what closes the window
 const TROUBLE: Color = rgb(0xE5674B);
+
+/// What a title bar would have, at the right end of the row at the top, as much
+/// of it as is `shown`. Over everything else, since it is about all of it.
+pub fn window_buttons(ui: &mut Ui, sw: f32, shown: f32) {
+    let Some(Buttons { over, held, large }) = window::buttons().filter(|_| shown > 0.0) else { return };
+    for button in Button::ALL {
+        // on whole pixels, so that thin lines are sharp
+        let (x, y) = (button.middle(sw).round() + 0.5, ROW + 0.5);
+        let on = over == Some(button);
+        let red = on && button == Button::Close;
+        if on {
+            let ground = if red { TROUBLE } else { ui.ink(if held { 0.12 } else { 0.07 }) };
+            Shape::new(Rect::new(x - 17.5, y - 17.5, 34.0, 34.0), 9.0).fill(fade(ground, shown * if red && held { 0.8 } else { 1.0 }));
+        }
+        let color = fade(if red { WHITE } else { ui.ink(if on { 1.0 } else { SOFT }) }, shown);
+        let line = |from: (f32, f32), to: (f32, f32)| stroke(&[vec2(x + from.0, y + from.1), vec2(x + to.0, y + to.1)], false, 1.2, color);
+        match button {
+            Button::Minimise => line((-5.0, 0.0), (5.0, 0.0)),
+            Button::Maximise if large => {
+                Shape::new(Rect::new(x - 5.0, y - 2.6, 7.6, 7.6), 1.6).outline(1.2, color);
+                stroke(&[vec2(x - 2.4, y - 5.0), vec2(x + 3.6, y - 5.0), vec2(x + 5.0, y - 3.6), vec2(x + 5.0, y + 2.4)], false, 1.2, color);
+            }
+            Button::Maximise => Shape::new(Rect::new(x - 5.0, y - 5.0, 10.0, 10.0), 1.8).outline(1.2, color),
+            Button::Close => {
+                line((-4.8, -4.8), (4.8, 4.8));
+                line((-4.8, 4.8), (4.8, -4.8));
+            }
+        }
+    }
+}
 
 impl Chrome {
     /// Move the row at the top out of the way of the music, or back. In full
@@ -214,15 +244,14 @@ impl Chrome {
         self.scrub
     }
 
-    /// `music` is how much of the window's width the music has to itself
     #[allow(clippy::too_many_arguments)]
-    pub fn update_and_draw(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, piano: &PianoLayout, field: &FallField, sheet: Option<&SheetLayout>, sw: f32, music: f32) {
+    pub fn update_and_draw(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, piano: &PianoLayout, field: &FallField, sheet: Option<&SheetLayout>, sw: f32) {
         if let Some(sheet) = sheet {
             self.on_sheet(app, ui, sheet);
         }
-        self.on_notes(app, ui, Rect::new(0.0, field.ceiling, music, piano.top - field.ceiling), field.speed);
+        self.on_notes(app, ui, Rect::new(0.0, field.ceiling, sw, piano.top - field.ceiling), field.speed);
         standing(app, ui, 16.0, field.ceiling + 14.0);
-        count_in(app, ui, sheet, piano, music, HEADER - self.lift);
+        count_in(app, ui, sheet, piano, sw, HEADER - self.lift);
         self.said = None;
         self.header(app, pane, ui, sw);
         self.let_go(app, ui);
@@ -247,7 +276,8 @@ impl Chrome {
 
         // from the right edge inwards
         let id = app.song.piece_id.clone();
-        let dots = Rect::new(sw - 18.0 - BUTTON, row - BUTTON / 2.0, BUTTON, BUTTON);
+        let taken = window::taken();
+        let dots = Rect::new(sw - if taken > 0.0 { taken + 8.0 } else { 18.0 } - BUTTON, row - BUTTON / 2.0, BUTTON, BUTTON);
         if ui.button(dots, Some(Icon::More), "", Face::Plain) {
             app.menu = app.library.piece(&id).cloned().map(|piece| Menu::about_piece(app, &piece, dots, true));
         }

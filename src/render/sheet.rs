@@ -143,15 +143,6 @@ impl SheetLayout {
         }
     }
 
-    /// While the page grows narrower or wider, its bars go from one width to
-    /// another too, and those at its end are cut off. A whole number of them
-    /// would jump.
-    pub fn between(mut self, from: &SheetLayout, to: &SheetLayout, along: f32) -> SheetLayout {
-        self.bar_w = from.bar_w + (to.bar_w - from.bar_w) * along;
-        self.bars_shown = (self.lane.w / self.bar_w).ceil().max(1.0) as usize;
-        self
-    }
-
     /// the same page, `by` higher up
     pub fn raised(mut self, by: f32) -> SheetLayout {
         self.area.y -= by;
@@ -231,6 +222,12 @@ pub struct SheetRenderer {
     clefs: Vec<Clef>,
     /// indices into `eng.notes` where each bar begins
     bar_starts: Vec<usize>,
+    open: Open,
+}
+
+/// where the page is open
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Open {
     /// the first bar on the page
     first: usize,
     /// where the page has slid to on its way there
@@ -241,7 +238,7 @@ impl SheetRenderer {
     pub fn new(eng: Engraving) -> Self {
         let clefs = eng.bass.iter().map(|bass| if *bass { Clef::Bass } else { Clef::Treble }).collect();
         let bar_starts = (0..=eng.bars).map(|bar| eng.notes.partition_point(|n| n.measure < bar)).collect();
-        SheetRenderer { eng, clefs, bar_starts, first: 0, view: 0.0 }
+        SheetRenderer { eng, clefs, bar_starts, open: Open::default() }
     }
 
     fn bar_notes(&self, bar: usize) -> &[EngNote] {
@@ -251,7 +248,7 @@ impl SheetRenderer {
     /// is its time signature written in front of a bar? That of the first bar
     /// in view stands at the front of the page
     fn says_metre(&self, bar: usize) -> bool {
-        self.eng.new_metre(bar) && bar != self.view.round() as usize
+        self.eng.new_metre(bar) && bar != self.open.view.round() as usize
     }
 
     fn spacing(&self, bar: usize, layout: &SheetLayout) -> Spacing {
@@ -267,25 +264,31 @@ impl SheetRenderer {
 
     /// turn to the page `t` is on, a bar before the last one runs out
     pub fn follow(&mut self, t: f32, layout: &SheetLayout, dt: f32) {
-        self.first = first_bar(self.first, self.eng.measure_at(t), layout.bars_shown, self.eng.bars);
-        let target = self.first as f32;
-        let away = target - self.view;
+        self.open.first = first_bar(self.open.first, self.eng.measure_at(t), layout.bars_shown, self.eng.bars);
+        let target = self.open.first as f32;
+        let away = target - self.open.view;
         if away.abs() > layout.bars_shown as f32 || away.abs() < 0.002 {
-            self.view = target;
+            self.open.view = target;
         } else {
-            self.view += away * (1.0 - (-8.0 * dt).exp());
+            self.open.view += away * (1.0 - (-8.0 * dt).exp());
         }
+    }
+
+    /// Open it at another place, for somebody else to look at. Gives where it
+    /// was, to be put back.
+    pub fn turn_to(&mut self, open: Open) -> Open {
+        std::mem::replace(&mut self.open, open)
     }
 
     /// open at a bar and stay there
     pub fn open_at(&mut self, bar: usize) {
-        self.first = bar.min(self.eng.bars.saturating_sub(1));
-        self.view = self.first as f32;
+        self.open.first = bar.min(self.eng.bars.saturating_sub(1));
+        self.open.view = self.open.first as f32;
     }
 
     /// where bar `bar` is on the page
     pub fn bar_place(&self, layout: &SheetLayout, bar: usize) -> Rect {
-        Rect::new(layout.lane.x + (bar as f32 - self.view) * layout.bar_w, layout.area.y, layout.bar_w, layout.area.h)
+        Rect::new(layout.lane.x + (bar as f32 - self.open.view) * layout.bar_w, layout.area.y, layout.bar_w, layout.area.h)
     }
 
     /// the moment under a click on the page
@@ -293,7 +296,7 @@ impl SheetRenderer {
         if !(layout.lane.x..layout.lane.x + layout.lane.w).contains(&x) {
             return None;
         }
-        let across = (x - layout.lane.x) / layout.bar_w + self.view;
+        let across = (x - layout.lane.x) / layout.bar_w + self.open.view;
         let bar = (across as usize).min(self.eng.bars - 1);
         let pos = self.spacing(bar, layout).pos((across - bar as f32) * layout.bar_w);
         Some(self.eng.time_in_measure(bar, pos))
@@ -301,7 +304,7 @@ impl SheetRenderer {
 
     /// the bar under a point on the page, or the nearest
     pub fn bar_at(&self, layout: &SheetLayout, x: f32) -> usize {
-        let across = (x - layout.lane.x) / layout.bar_w + self.view;
+        let across = (x - layout.lane.x) / layout.bar_w + self.open.view;
         (across.max(0.0) as usize).min(self.eng.bars - 1)
     }
 
@@ -317,7 +320,7 @@ impl SheetRenderer {
                 p if p > 0.99 => layout.bar_w,
                 p => self.spacing(bar, layout).x(p),
             };
-            layout.lane.x + (bar as f32 - self.view) * layout.bar_w + across
+            layout.lane.x + (bar as f32 - self.open.view) * layout.bar_w + across
         };
         let (left, right) = (layout.lane.x, layout.lane.x + layout.lane.w);
         let (a, b) = (edge(from), edge(to));
@@ -354,7 +357,7 @@ impl SheetRenderer {
                 glyph(music, accidental(self.eng.key_sig.signum() as i32), x, layout.y(staff, height), em, theme().ink);
                 x += sp * 1.05;
             }
-            let time_sig = self.eng.metres[(self.view.round() as usize).min(self.eng.bars - 1)].0;
+            let time_sig = self.eng.metres[(self.open.view.round() as usize).min(self.eng.bars - 1)].0;
             time_signature(music, time_sig, x + sp * if self.eng.time_sig.0 > 9 { 2.1 } else { 1.4 }, layout, staff);
         }
         draw_rectangle(left, top - 0.5, 1.5, foot - top + 1.0, theme().ink);
@@ -374,13 +377,13 @@ impl SheetRenderer {
         if let Some(t) = t {
             let bar = self.eng.measure_at(t);
             let place = self.spacing(bar, layout).x(self.eng.place_in_measure(bar, t));
-            let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w + place;
+            let x = layout.lane.x + (bar as f32 - self.open.view) * layout.bar_w + place;
             let wide = sp * 3.4;
             fill(x - wide / 2.0, top - sp * 2.2, wide, foot - top + sp * 5.2, sp * 0.9, theme().marker());
         }
-        let last = ((self.view + layout.bars_shown as f32).ceil() as usize).min(self.eng.bars);
-        for bar in self.view as usize..last {
-            let x = layout.lane.x + (bar as f32 - self.view) * layout.bar_w;
+        let last = ((self.open.view + layout.bars_shown as f32).ceil() as usize).min(self.eng.bars);
+        for bar in self.open.view as usize..last {
+            let x = layout.lane.x + (bar as f32 - self.open.view) * layout.bar_w;
             let spacing = self.spacing(bar, layout);
             if t.is_some() {
                 fonts.draw(&(bar + 1).to_string(), x + 3.0, layout.area.y + 14.0, 12.0, Weight::Regular, alpha(theme().ink, SOFT));

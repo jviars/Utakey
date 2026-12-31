@@ -27,7 +27,7 @@ const TURNS: f32 = 0.26;
 /// how far below its place something starts
 const RISE: f32 = 12.0;
 /// how fast what slides gets to its place; see `towards`
-pub const SLIDES: f32 = 18.0;
+const SLIDES: f32 = 18.0;
 /// A frame that took long, because a piece was read in it, mustn't swallow
 /// the movement it began.
 const LONGEST_STEP: f32 = 0.025;

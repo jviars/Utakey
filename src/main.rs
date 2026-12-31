@@ -9,7 +9,7 @@ use utakey::app::recording::Heard;
 use utakey::app::{App, Screen};
 use utakey::audio::AudioEngine;
 use utakey::cards;
-use utakey::chrome::{Chrome, HEADER, ROW};
+use utakey::chrome::{window_buttons, Chrome, HEADER, ROW};
 use utakey::events::EventBus;
 use utakey::harness::{self, Harness};
 use utakey::input::{Input, InputNote};
@@ -199,29 +199,28 @@ async fn main() {
         // which hand is silent is about the piece you practise
         let silent = !app.settings.left_hand as u32 | (!app.settings.right_hand as u32) << 1;
         app.audio.set_mute_mask(if app.is_lent() { 0 } else { silent });
-        let (room, amount) = app.room_now();
-        app.audio.set_room(room, amount);
-        app.audio.set_tone(app.settings.tone);
+        app.audio.set_voicing(app.settings.voicing(app.room_now()));
         app.follow_keyboards();
         app.go_on_filming(&ui.fonts);
         app.tidy_up();
         app.follow_window();
         // what this frame is a picture of, whatever is clicked in it
         let screen = app.screen;
-        pane.step(motion.step(), screen == Screen::Player);
+        pane.step(motion.step());
         let (sw, sh) = (screen_width(), screen_height());
         cards::announce(&app, &mut ui, sw, sh);
         menu::announce(&app, &mut ui, sw, sh);
-        pane.announce(&app, &mut ui, sw, sh);
-        // where a message goes: clear of the keys, of Settings beside the music
-        // and of the buttons to play and record in the Studio. How wide that is, and where its foot stands
-        let (room, foot) = match screen {
-            Screen::Library if app.is_lent() => (sw, sh - studio::page::FOOT - 20.0),
-            Screen::Library => (sw, sh - 28.0),
-            Screen::Player => (pane.music_width(sw), app.piano(pane.music_width(sw), sh).top - 24.0),
+        pane.announce(&mut ui, sw, sh);
+        // where the foot of a message stands: clear of the keys, and of the
+        // buttons to play and record in the Studio
+        let foot = match screen {
+            _ if pane.is_open() => sh - 28.0,
+            Screen::Library if app.is_lent() => sh - studio::page::FOOT - 20.0,
+            Screen::Library => sh - 28.0,
+            Screen::Player => app.piano(sw, sh).top - 24.0,
         };
         if let Some(told) = app.notice() {
-            ui.announce_toast(MESSAGE, told.text, told.reply.name(), room / 2.0, foot, room);
+            ui.announce_toast(MESSAGE, told.text, told.reply.name(), sw / 2.0, foot, sw);
         }
         // a card in front of everything has the keyboard to itself
         let free = !cards::showing(&app);
@@ -263,14 +262,13 @@ async fn main() {
                 panels::update_and_draw(&mut app, &mut ui, floor);
             }
             Screen::Player => {
-                let music = pane.music_width(sw);
-                let piano = app.piano(music, sh);
+                let piano = app.piano(sw, sh);
                 // the row at the top may be out of the way
                 let header = chrome.step(&app, &pane, &ui, dt, piano.top);
                 ui.hide_mouse(chrome.hides_mouse());
                 chrome.announce(&app, &mut ui, sw, sh);
                 // beside the notes, wherever those begin right now
-                let air = Rect::new(16.0, chrome.ceiling + 16.0, music - 32.0, piano.top - chrome.ceiling - 32.0);
+                let air = Rect::new(16.0, chrome.ceiling + 16.0, sw - 32.0, piano.top - chrome.ceiling - 32.0);
                 panels::announce(&app, &mut ui, air);
                 recordings::announce(&app, &mut ui, air);
                 if free {
@@ -311,11 +309,7 @@ async fn main() {
                 // the page slides out from behind the row at the top, and back
                 let page = motion.page(app.settings.sheet_music);
                 let sheet = (page > 0.0).then(|| {
-                    let of = |width| SheetLayout::new(HEADER + 8.0, width, sh, &app.sheet.eng);
-                    let whole = match pane.sliding(sw) {
-                        Some((without, with, along)) => of(music).between(&of(without), &of(with), along),
-                        None => of(music),
-                    };
+                    let whole = SheetLayout::new(HEADER + 8.0, sw, sh, &app.sheet.eng);
                     let hidden = ((whole.area.h + 8.0) * (1.0 - page)).round();
                     whole.raised(hidden + HEADER - header)
                 });
@@ -327,7 +321,7 @@ async fn main() {
                 let blend = motion.backdrop.blend(motion.step(), &app.settings.wallpaper_id, paper.as_ref(), palette, app.settings.darken);
                 let wrong: Vec<bool> = app.comparing.iter().flat_map(|c| c.likeness.fits.iter().map(Option::is_none)).collect();
                 let show = Show {
-                    size: vec2(music, sh),
+                    size: vec2(sw, sh),
                     palette: blend.palette,
                     paper,
                     before: blend.before,
@@ -347,33 +341,29 @@ async fn main() {
                 };
                 let field = show.field(&piano, chrome.ceiling);
                 scene.draw(&show, &piano, sheet.as_ref().map(|layout| (&mut app.sheet, layout)));
-                panels::on_the_music(&app, &ui, &piano, &field, t, music);
-                chrome.update_and_draw(&mut app, &mut pane, &mut ui, &piano, &field, sheet.as_ref(), sw, music);
+                panels::on_the_music(&app, &ui, &piano, &field, t, sw);
+                chrome.update_and_draw(&mut app, &mut pane, &mut ui, &piano, &field, sheet.as_ref(), sw);
                 panels::update_and_draw(&mut app, &mut ui, air);
                 recordings::beside_the_notes(&mut app, &mut ui, air);
             }
         }
-        if screen == Screen::Player {
-            // beside the music it slides out, and isn't a card
-            motion.float(&mut ui, Float::Pane, 0, |_| {});
-            pane.update_and_draw(&mut app, &mut ui, sw, sh);
-        } else {
-            motion.float(&mut ui, Float::Pane, pane.is_open() as u8, |ui| pane.update_and_draw(&mut app, ui, sw, sh));
-        }
+        motion.float(&mut ui, Float::Pane, pane.is_open() as u8, |ui| pane.update_and_draw(&mut app, ui, sw, sh));
         motion.float(&mut ui, Float::Results, app.results.is_some() as u8, |ui| chrome.results(&mut app, ui, sw, sh));
         motion.float(&mut ui, Float::Menu, app.menu.is_some() as u8, |ui| menu::update_and_draw(&mut app, &mut pane, ui, sw, sh));
         if let Some(told) = app.notice() {
             ui.on_layer(MESSAGE);
-            let answered = ui.toast(told.text, told.reply.name(), told.when, room / 2.0, foot, room);
+            let answered = ui.toast(told.text, told.reply.name(), told.when, sw / 2.0, foot, sw);
             ui.on_layer(0);
             if answered {
                 app.answer_notice();
             }
         }
         motion.float(&mut ui, Float::Card, cards::which(&app), |ui| cards::update_and_draw(&mut app, ui, sw, sh));
+        let shown = if screen == Screen::Player { chrome.shown() } else { 1.0 };
+        window_buttons(&mut ui, sw, shown);
         // the free part of the top row moves the window
-        let closes = app.menu.is_some() || screen == Screen::Library && pane.is_open();
-        window::keep(HEADER, ui.on_something() || closes, if screen == Screen::Player { chrome.shown() } else { 1.0 });
+        let closes = app.menu.is_some() || pane.is_open();
+        window::keep(HEADER, ui.on_something() || closes, shown);
         ui.end();
 
         // The frame is a whole picture now. What closes something, or leads to
@@ -399,9 +389,9 @@ async fn main() {
                 app.show_pieces();
             }
         }
-        let docked = app.screen == Screen::Player;
-        let shown = [(!docked && pane.is_open()) as u8, app.results.is_some() as u8, app.menu.is_some() as u8, cards::which(&app)];
-        motion.end(shown, if docked { app.song.piece_id.clone() } else { format!("{:?}{:?}{:?}{:?}", app.gallery, app.page, app.place, app.work().map(|w| &w.id)) });
+        let playing = app.screen == Screen::Player;
+        let shown = [pane.is_open() as u8, app.results.is_some() as u8, app.menu.is_some() as u8, cards::which(&app)];
+        motion.end(shown, if playing { app.song.piece_id.clone() } else { format!("{:?}{:?}{:?}{:?}", app.gallery, app.page, app.place, app.work().map(|w| &w.id)) });
 
         if app.unsaved && !ui.down && app.at_rest() {
             app.settings.save();

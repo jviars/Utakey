@@ -485,10 +485,7 @@ impl App {
 
     pub fn toggle_full_screen(&mut self) {
         self.full_screen ^= true;
-        // a picture is taken in a window of a certain size
-        if !crate::harness::is_running() {
-            miniquad::window::set_fullscreen(self.full_screen);
-        }
+        crate::window::fill_screen(self.full_screen);
     }
 
     /// Once a frame: on a Mac there are other ways in and out of full screen.
@@ -607,6 +604,20 @@ impl App {
         self.audio.set_hold_frame(u64::MAX);
         self.apply_loop();
         self.practice.mark_played_until(self.position());
+    }
+
+    /// the same notes, played another way from now on
+    pub fn manner_changed(&mut self) {
+        if !self.is_lent() {
+            self.sound_out();
+        }
+    }
+
+    pub fn set_metronome(&mut self, on: bool) {
+        self.settings.metronome = on;
+        self.audio.set_metronome(on);
+        self.unsaved = true;
+        self.manner_changed();
     }
 
     /// the keys to play the piece on, across the bottom of a window like this
@@ -1379,8 +1390,13 @@ impl App {
         if still || drift.abs() > 0.08 {
             self.view = sounding;
         } else {
-            self.view += dt * self.audio.clock.tempo() + drift * 0.1;
+            self.view += dt * self.audio.clock.flow() + drift * 0.1;
         }
+        self.view
+    }
+
+    /// where the picture is, as `glide` left it
+    pub fn seen(&self) -> f32 {
         self.view
     }
 

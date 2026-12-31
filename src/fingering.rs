@@ -202,9 +202,9 @@ mod tests {
 
     /// keys one after another, or together where they are in one list
     fn fingers(hand: Hand, keys: &[&[u8]]) -> Vec<Vec<u8>> {
-        let note = |i: usize, p: u8| Note { t: i as f32 * 0.25, d: 0.25, s: 0.25, p, v: 0.7, hand, track: 0, tick_on: i as u64 * 240, tick_off: i as u64 * 240 + 240, finger: None, alter: None, soft: false };
+        let note = |i: usize, p: u8| Note { t: i as f32 * 0.25, d: 0.25, s: 0.25, p, v: 0.7, hand, track: 0, tick_on: i as u64 * 240, tick_off: i as u64 * 240 + 240, finger: None, alter: None, soft: false, half: None };
         let notes: Vec<Note> = keys.iter().enumerate().flat_map(|(i, together)| together.iter().map(move |p| note(i, *p))).collect();
-        let score = Score { notes, division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: Vec::new(), bass: Vec::new(), track_names: Vec::new(), duration: 60.0, asks: Default::default() };
+        let score = Score { notes, division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: Vec::new(), bass: Vec::new(), track_names: Vec::new(), duration: 60.0, asks: Default::default(), pedal: Vec::new() };
         let mut all = suggest(&score).into_iter();
         keys.iter().map(|together| all.by_ref().take(together.len()).collect()).collect()
     }

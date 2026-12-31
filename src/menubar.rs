@@ -56,6 +56,7 @@ pub enum Command {
     Record,
     Recordings,
     Metronome,
+    CoverMode,
     CountIn,
     /// what an extension can be asked to do: its id, and the action's
     Act(String, String),
@@ -125,6 +126,7 @@ impl Command {
             Command::Record => "record".into(),
             Command::Recordings => "recordings".into(),
             Command::Metronome => "metronome".into(),
+            Command::CoverMode => "cover_mode".into(),
             Command::CountIn => "count_in".into(),
             Command::Act(extension, action) => format!("action:{extension}/{action}"),
             Command::Switch(extension) => format!("switch:{extension}"),
@@ -403,6 +405,7 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
         Entry::Line,
         item("Metronome", Metronome).ticked(set.metronome),
         item("Count a Bar In", CountIn).ticked(set.count_in),
+        item("Cover Mode", CoverMode).ticked(set.cover),
     ]);
 
     let mut extensions = Vec::new();
@@ -701,6 +704,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
         | Command::HideBar
         | Command::Sidebar
         | Command::Metronome
+        | Command::CoverMode
         | Command::CountIn => {
             let set = &mut app.settings;
             match command {
@@ -714,10 +718,11 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
                 Command::Sidebar => set.sidebar ^= true,
                 Command::Metronome => set.metronome ^= true,
                 Command::CountIn => set.count_in ^= true,
+                Command::CoverMode => set.cover ^= true,
                 Command::Wallpaper(id) => app.choose_wallpaper(&id),
                 _ => {}
             }
-            app.audio.set_metronome(app.settings.metronome);
+            app.set_metronome(app.settings.metronome);
             app.look_changed();
             app.unsaved = true;
         }

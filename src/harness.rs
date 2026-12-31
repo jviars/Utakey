@@ -31,6 +31,8 @@
 //!   UTAKEY_KEYS="1=Q+;2=Q-;3=Space;4=Escape;5='canon'"
 //!                                 the typing keyboard: + down, - up, neither
 //!                                 for both, and text in quotes
+//!   UTAKEY_BUTTONS=close       the buttons that a window has on Windows, with
+//!                                 the mouse on this one; 1 for none of them
 //!   UTAKEY_STILL="1920x1080,12.5"
 //!                                 the picture is this moment of a film, with
 //!                                 the name of the piece if UTAKEY_TITLE=1;

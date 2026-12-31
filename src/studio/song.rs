@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::chords::{follow, Chord, Key};
 use crate::lift::Lift;
 use crate::midi::{self, Asks, Hand, Score, SOFTLY};
+use crate::pedal::steps;
 use crate::render::piano::{HIGHEST, LOWEST};
 
 /// where something is, or how long
@@ -732,6 +733,7 @@ impl Song {
                     finger: None,
                     alter: None,
                     soft: false,
+                    half: None,
                 }
             })
             .collect();
@@ -747,6 +749,7 @@ impl Song {
             track_names: vec!["Right hand".into(), "Left hand".into()],
             duration: times.seconds(self.end),
             asks: Asks::default(),
+            pedal: steps(self.pedal.iter().map(|(down, up)| (times.seconds(*down), times.seconds(*up))).collect(), 127),
         }
     }
 

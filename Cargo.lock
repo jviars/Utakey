@@ -2199,7 +2199,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "utakey"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "block2",
  "cpal",
@@ -2219,6 +2219,7 @@ dependencies = [
  "serde_json",
  "toml 0.8.23",
  "ttf-parser",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

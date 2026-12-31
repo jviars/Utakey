@@ -128,16 +128,19 @@ impl Landing {
         let lent = place == Some(Place::Studio) && app.is_lent();
         self.side(app, pane, ui, side, open, roomy, lights, sh, &pages);
         let left = (lights + 14.0).max(x);
+        // the buttons of the window stand at the right end of it, if it has any
+        let last = sw - window::taken() - 14.0;
+        let right = (x + w).min(last);
         match pages.iter().find(|p| app.page.as_ref().is_some_and(|(by, id)| (by, id) == (&p.by, &p.id))) {
-            Some(Page { title, .. }) => _ = ui.text(&ui.fonts.fit(title, 24.0, Weight::Semi, x + w - left), left, TOP_ROW + 8.5, 24.0, Weight::Semi, 1.0),
-            None if place == Some(Place::Piano) => self.room.head(app, pane, ui, left, x + w),
+            Some(Page { title, .. }) => _ = ui.text(&ui.fonts.fit(title, 24.0, Weight::Semi, right - left), left, TOP_ROW + 8.5, 24.0, Weight::Semi, 1.0),
+            None if place == Some(Place::Piano) => self.room.head(app, pane, ui, left, right),
             None if lent => {
                 let (x, w) = StudioPage::edges(below);
-                self.studio.head(app, ui, (lights + 14.0).max(x), x + w);
+                self.studio.head(app, ui, (lights + 14.0).max(x), (x + w).min(last));
             }
-            None if place == Some(Place::Studio) => self.studio.head(app, ui, left, x + w),
-            None if extensions => self.gallery.head(app, ui, left, x + w),
-            None => self.head(app, ui, current.as_ref(), portrait.as_deref(), left, x + w),
+            None if place == Some(Place::Studio) => self.studio.head(app, ui, left, right),
+            None if extensions => self.gallery.head(app, ui, left, right),
+            None => self.head(app, ui, current.as_ref(), portrait.as_deref(), left, right),
         }
     }
 

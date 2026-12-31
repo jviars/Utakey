@@ -111,7 +111,7 @@ fn put_on(window: &NSWindow) {
     window.setTitlebarAppearsTransparent(true);
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     tint(window);
-    if let Some([first, second, _]) = buttons(window) {
+    if let Some([first, second, _]) = coloured(window) {
         APART.set(second.frame().origin.x - first.frame().origin.x);
     }
     window.setStyleMask(window.styleMask() | NSWindowStyleMask::FullSizeContentView);
@@ -131,12 +131,8 @@ fn put_on(window: &NSWindow) {
 
 /// a window of this size and in this place, or as near to that as there is room
 fn within(frame: NSRect, room: NSRect) -> NSRect {
-    let along = |at: f64, long: f64, from: f64, whole: f64| {
-        let long = long.min(whole);
-        (at.clamp(from, from + whole - long), long)
-    };
-    let (x, w) = along(frame.origin.x, frame.size.width, room.origin.x, room.size.width);
-    let (y, h) = along(frame.origin.y, frame.size.height, room.origin.y, room.size.height);
+    let (x, w) = super::along(frame.origin.x, frame.size.width, room.origin.x, room.size.width);
+    let (y, h) = super::along(frame.origin.y, frame.size.height, room.origin.y, room.size.height);
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
@@ -182,7 +178,7 @@ pub fn shade(dark: bool) {
     }
 }
 
-fn buttons(window: &NSWindow) -> Option<[Retained<objc2_app_kit::NSButton>; 3]> {
+fn coloured(window: &NSWindow) -> Option<[Retained<objc2_app_kit::NSButton>; 3]> {
     let button = |which| window.standardWindowButton(which);
     Some([button(NSWindowButton::CloseButton)?, button(NSWindowButton::MiniaturizeButton)?, button(NSWindowButton::ZoomButton)?])
 }
@@ -194,7 +190,7 @@ fn place(window: &NSWindow) {
     if !DRESSED.get() || window.styleMask().contains(NSWindowStyleMask::FullScreen) {
         return;
     }
-    let Some(all) = buttons(window) else { return };
+    let Some(all) = coloured(window) else { return };
     // the strip they are in, and what holds that at the top of the window
     let Some(strip) = (unsafe { all[0].superview() }) else { return };
     let Some(holder) = (unsafe { strip.superview() }) else { return };
@@ -247,6 +243,14 @@ fn move_by_the_top() {
     let watching = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::LeftMouseDown, &block) };
     // for as long as the app runs
     std::mem::forget(watching);
+}
+
+pub fn buttons() -> Option<super::Buttons> {
+    None
+}
+
+pub fn fill_screen(on: bool) {
+    macroquad::miniquad::window::set_fullscreen(on);
 }
 
 pub fn lights() -> f32 {

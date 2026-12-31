@@ -9,11 +9,12 @@ use crate::practice::{HandChoice, PracticeMode};
 use crate::registry::{LIGHT, MATCH_WALLPAPER, OWN_SOUND, PAPER};
 use crate::render::piano::{keys_for, WHOLE};
 use crate::render::theme::Colours;
-use crate::audio::Manner;
+use crate::audio::{Manner, Voicing};
+use crate::cover::Cover;
 use crate::lift::Lift;
 use crate::menu::Order;
 use crate::midi::{Asks, Score};
-use crate::reverb::Room;
+use crate::reverb::{Answer, Room};
 use crate::store;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +145,25 @@ pub struct Settings {
     pub piece_pedal: bool,
     /// a piece that is written too softly to hear is played louder
     pub lift_quiet: bool,
+    /// A written piece is played as a person would play it, with this much of
+    /// each: the tune over the rest, the swell of a phrase, give and take in
+    /// time, and a pedal where the piece has none
+    pub cover: bool,
+    pub cover_melody: f32,
+    pub cover_phrasing: f32,
+    pub cover_timing: f32,
+    pub cover_pedal: f32,
+    /// a pedal that a piece has halfway down holds its notes for a while
+    pub half_pedal: bool,
+    /// how much the other strings hum along while the pedal is down
+    pub strings: f32,
+    /// how much rounder the soft pedal makes a note, besides quieter
+    pub soft_felt: f32,
+    /// how the room answers: how long it takes, in seconds, how much of it stays
+    /// on the side it was played on, and how much of the bass comes back
+    pub echo_pause: f32,
+    pub echo_width: f32,
+    pub echo_bass: f32,
     /// your sustain pedal says it is up when it is down
     pub contrary_pedal: bool,
     /// pitch that splits the hands for single-track files
@@ -235,6 +255,17 @@ impl Default for Settings {
             piece_reverb: true,
             piece_pedal: true,
             lift_quiet: true,
+            cover: true,
+            cover_melody: 0.5,
+            cover_phrasing: 0.5,
+            cover_timing: 0.5,
+            cover_pedal: 0.8,
+            half_pedal: true,
+            strings: 0.4,
+            soft_felt: 0.5,
+            echo_pause: 0.02,
+            echo_width: 1.0,
+            echo_bass: 0.4,
             contrary_pedal: false,
             split: None,
             practice_mode: PracticeMode::Watch,
@@ -282,9 +313,32 @@ impl Settings {
         (asks.room.unwrap_or(yours), asks.reverb.unwrap_or(self.reverb))
     }
 
-    /// how the notes of a piece are to be played
-    pub fn manner(&self, score: &Score) -> Manner {
-        Manner { pedal: self.piece_pedal, lift: if self.lift_quiet { Lift::of(score) } else { Lift::NONE } }
+    /// How the notes of a piece are to be played. `exact` is for when somebody
+    /// plays along or listens closely: then every one comes when it is written.
+    pub fn manner(&self, score: &Score, exact: bool) -> Manner {
+        let timing = if exact { 0.0 } else { self.cover_timing };
+        let cover = Cover { melody: self.cover_melody, phrasing: self.cover_phrasing, timing, pedal: self.cover_pedal };
+        Manner {
+            pedal: self.piece_pedal,
+            half: self.half_pedal,
+            lift: if self.lift_quiet { Lift::of(score) } else { Lift::NONE },
+            cover: if self.cover { cover } else { Cover::NONE },
+        }
+    }
+
+    /// how the piano sounds, in the room there is for this
+    pub fn voicing(&self, (room, reverb): (Room, f32)) -> Voicing {
+        let answer = Answer { pause: self.echo_pause, width: self.echo_width, bass: self.echo_bass };
+        Voicing { tone: self.tone, room, reverb, answer, strings: self.strings, felt: self.soft_felt }
+    }
+
+    /// everything under Advanced: what most people leave as it came
+    pub fn finer(&self) -> (bool, [f32; 5]) {
+        (self.half_pedal, [self.strings, self.soft_felt, self.echo_pause, self.echo_width, self.echo_bass])
+    }
+
+    pub fn set_finer(&mut self, finer: (bool, [f32; 5])) {
+        (self.half_pedal, [self.strings, self.soft_felt, self.echo_pause, self.echo_width, self.echo_bass]) = finer;
     }
 
     /// you want this instead, whatever the piece says

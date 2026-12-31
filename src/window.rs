@@ -1,20 +1,29 @@
-//! The window itself, beyond what macroquad gives. On a Mac the app draws
-//! right up to the top edge, with the three coloured buttons in line with its
-//! own, and has a menu bar; elsewhere the system's frame is left as it is.
+//! The window itself, beyond what macroquad gives. The app draws right up to
+//! the top edge, and there is no title bar. On a Mac the three coloured buttons
+//! are in line with its own, and there is a menu bar; on Windows it draws three
+//! quiet buttons itself. On Linux the system's frame is left as it is.
+
+mod buttons;
 
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
 use mac as system;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as system;
+
+#[cfg(not(any(target_os = "macos", windows)))]
 mod other;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 use other as system;
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::menubar::{Command, Menu};
+pub use buttons::{Button, Buttons, TAKE};
 
 /// Do this once, when the first picture is on the way. `row` is how far down
 /// the middle of the coloured buttons goes.
@@ -52,6 +61,23 @@ pub fn lights() -> f32 {
     system::lights()
 }
 
+/// The buttons to draw at the right end of the top row, where the system has
+/// none of its own
+pub fn buttons() -> Option<Buttons> {
+    if crate::harness::is_running() {
+        // which of them the mouse is on, or none of them
+        let over = std::env::var("UTAKEY_BUTTONS").ok()?;
+        let over = Button::ALL.into_iter().find(|button| format!("{button:?}").eq_ignore_ascii_case(&over));
+        return Some(Buttons { over, held: false, large: false });
+    }
+    system::buttons()
+}
+
+/// how much of the right end of the top row they take, or 0
+pub fn taken() -> f32 {
+    if buttons().is_some() { TAKE } else { 0.0 }
+}
+
 /// Once a frame. `held` says that pressing where the mouse is now is for the
 /// app; on the rest of the top row it moves the window. `shown` is how much
 /// of the coloured buttons there is to see, 0..1.
@@ -79,6 +105,24 @@ pub fn fills_screen() -> Option<bool> {
     if crate::harness::is_running() { None } else { system::fills_screen() }
 }
 
+/// the whole screen for the window, or the window as it was
+pub fn fill_screen(on: bool) {
+    // a picture is taken in a window of a certain size
+    if !crate::harness::is_running() {
+        system::fill_screen(on);
+    }
+}
+
+/// Where a window begins and how long it is, one way or the other, in a screen
+/// that begins and is as long as this: as asked, or as near to that as there is
+/// room.
+#[cfg(any(target_os = "macos", windows, test))]
+fn along<T: Copy + PartialOrd + std::ops::Add<Output = T> + std::ops::Sub<Output = T>>(at: T, long: T, from: T, whole: T) -> (T, T) {
+    let long = if long > whole { whole } else { long };
+    let last = from + whole - long;
+    (if at < from { from } else if at > last { last } else { at }, long)
+}
+
 /// the screen doesn't go dark by itself while this is on
 pub fn stay_awake(on: bool) {
     static IS_ON: AtomicBool = AtomicBool::new(false);
@@ -95,5 +139,15 @@ pub fn picked() -> Vec<Command> {
 pub fn show_menus(menus: &[Menu]) {
     if !crate::harness::is_running() {
         system::show_menus(menus);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_window_stays_on_the_screen() {
+        assert_eq!(super::along(100, 800, 0, 1920), (100, 800));
+        assert_eq!(super::along(1500, 800, 0, 1920), (1120, 800));
+        assert_eq!(super::along(-50, 3000, 20, 1000), (20, 1000));
     }
 }

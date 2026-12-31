@@ -11,6 +11,7 @@ use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 
 use crate::midi::{one_key_at_a_time, tick_seconds, Hand, Note, Score};
+use crate::pedal::steps;
 use crate::utaext;
 
 /// Positions are counted in parts of a quarter note this small, so that every
@@ -359,10 +360,12 @@ fn score_of(root: &El) -> Result<Score, String> {
     let bass = parts.iter().enumerate().flat_map(|(p, (_, staves))| staves.bass.iter().map(move |(staff, low)| (track_of(p, *staff), *low))).collect();
     let mut notes: Vec<Note> = Vec::new();
     let mut track_names = Vec::new();
+    let mut feet: Vec<(f32, f32)> = Vec::new();
     for (p, (bars, staves)) in parts.iter().enumerate() {
         let events = played(bars, &order, &starts);
         let loudness = Loudness::of(&events, end);
         let pedal = pedalled(&events, end);
+        feet.extend(pedal.iter().map(|(down, up)| (seconds(tick(*down)), seconds(tick(*up)))));
         let mut mine: Vec<(i64, i64, &Written)> = Vec::new();
         // notes that are carried on, by their key and staff
         let mut carried: Vec<usize> = Vec::new();
@@ -416,6 +419,7 @@ fn score_of(root: &El) -> Result<Score, String> {
                 // an instrument that sounds elsewhere is spelled by the key
                 alter: Some(note.alter).filter(|_| !staves.elsewhere),
                 soft: false,
+                half: None,
             });
         }
     }
@@ -425,7 +429,7 @@ fn score_of(root: &El) -> Result<Score, String> {
     hands_by_height(&mut notes, &parts.iter().map(|(_, staves)| staves.count).collect::<Vec<_>>());
     let notes = one_key_at_a_time(notes);
     let duration = notes.iter().map(|n| n.t + n.s).fold(0f32, f32::max);
-    Ok(Score { notes, division: DIVISION as u16, tempo_map: tempos, key_sig: key.unwrap_or(0), time_sig, bars, bass, track_names, duration, asks: Default::default() })
+    Ok(Score { notes, division: DIVISION as u16, tempo_map: tempos, key_sig: key.unwrap_or(0), time_sig, bars, bass, track_names, duration, asks: Default::default(), pedal: steps(feet, 127) })
 }
 
 /// how many staves a part has, and how they are written

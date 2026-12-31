@@ -182,7 +182,7 @@ impl App {
     /// a copy of one of your pieces, to work on
     pub fn piece_to_song(&mut self, piece: &str) -> Result<String, String> {
         let (entry, score) = self.read_piece(piece)?;
-        let mut song = Song::of_score(&score, &entry.title, &self.settings.manner(&score).lift);
+        let mut song = Song::of_score(&score, &entry.title, &self.settings.manner(&score, true).lift);
         song.from = Some(piece.into());
         Ok(self.add_song(song))
     }
@@ -530,12 +530,12 @@ impl App {
             return Err("Another sound file is still being made".into());
         }
         let score: Score = work.seen().score.clone();
-        let (font, room, tone) = (self.sounds.now.clone(), (self.settings.room, self.settings.reverb), self.settings.tone);
+        let (font, voicing) = (self.sounds.now.clone(), self.settings.voicing((self.settings.room, self.settings.reverb)));
         let (tx, done) = channel();
         let path = to.to_path_buf();
         std::thread::spawn(move || {
             const RATE: u32 = 44_100;
-            let take = Take { from: 0.0, to: score.duration, before: 0.0, after: 3.0, hands: (true, true), manner: Manner::WRITTEN, room, tone };
+            let take = Take { from: 0.0, to: score.duration, before: 0.0, after: 3.0, hands: (true, true), manner: Manner::WRITTEN, voicing };
             let made = record(&score, &font, RATE, &take).and_then(|sound| std::fs::write(&path, wav(&sound, RATE)).map_err(|e| e.to_string()));
             let _ = tx.send(made);
         });

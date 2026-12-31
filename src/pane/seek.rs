@@ -49,6 +49,14 @@ const ALSO: &[(&str, &str)] = &[
     ("Play through", "midi out output digital piano usb bluetooth external device speaker sound"),
     ("More pianos", "download sound instrument soundfont grand upright"),
     ("Reverb", "echo room hall church space ambience"),
+    ("Cover mode", "human humanise natural expression expressive feeling rubato swing realistic beautiful performance"),
+    ("Follow a half-pressed pedal", "sustain damper half pedalling"),
+    ("Strings that ring along", "resonance sympathetic hum"),
+    ("Soft pedal makes notes rounder", "una corda felt mellow warm"),
+    ("Pause before the reverb", "delay predelay echo"),
+    ("Width of the reverb", "stereo wide mono echo"),
+    ("Bass taken out of the reverb", "muddy mud low echo"),
+    ("Advanced", "expert details fine more"),
     ("Pedals", "sustain damper"),
     ("My pedal is the wrong way round", "invert reverse polarity"),
     ("Metronome", "click beat tick time"),
@@ -67,8 +75,8 @@ const ALSO: &[(&str, &str)] = &[
 ];
 
 /// two ways to spell the same
-const SPELT: [(&str, &str); 7] =
-    [("colour", "color"), ("grey", "gray"), ("centre", "center"), ("practise", "practice"), ("licence", "license"), ("equaliser", "equalizer"), ("normalise", "normalize")];
+const SPELT: [(&str, &str); 8] =
+    [("colour", "color"), ("grey", "gray"), ("centre", "center"), ("practise", "practice"), ("licence", "license"), ("equaliser", "equalizer"), ("normalise", "normalize"), ("humanise", "humanize")];
 
 /// The words of a text in small letters and without accents, each in every
 /// way it is spelled.

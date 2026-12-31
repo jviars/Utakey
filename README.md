@@ -66,6 +66,15 @@ each, how hard they are and how much you practised this week.
 <img src="docs/pictures/home.webp" alt="Home: the Canon in D at bar 23, five pieces with their progress, and a week of practice">
 </picture>
 
+## It plays like a person
+
+Many files are written out by a computer: every note as loud as the last, and no
+pedal anywhere. **Cover mode** plays them as a pianist would. The tune
+stands out, phrases rise and fall and take their time to end, and the pedal
+changes with the harmony. What somebody has played already stays as it is, and
+while you practise every note comes exactly on time. How much of each you hear is
+up to you, or turn it off.
+
 ## A piano, and a studio
 
 <table>
@@ -86,7 +95,7 @@ hand to suit it. Ripples, petals, rain or snow, if you like.
 
 <img src="docs/pictures/wallpapers.webp" alt="Six wallpapers: dunes, misty hills, moss, pines in the snow, marbled ink and an afternoon with petals">
 
-<img src="docs/pictures/look.webp" alt="Settings open beside the music while it plays">
+<img src="docs/pictures/look.webp" alt="Settings over the player: a small picture of it follows the music above the themes and the looks of the notes">
 
 ## Made to be added to
 

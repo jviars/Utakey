@@ -79,12 +79,12 @@ mod tests {
     use crate::midi::Note;
 
     fn note(t: f32, p: u8, hand: Hand) -> Note {
-        Note { t, d: 0.2, s: 0.2, p, v: 0.7, hand, track: 0, tick_on: 0, tick_off: 0, finger: None, alter: None, soft: false }
+        Note { t, d: 0.2, s: 0.2, p, v: 0.7, hand, track: 0, tick_on: 0, tick_off: 0, finger: None, alter: None, soft: false, half: None }
     }
 
     fn score(notes: Vec<Note>) -> Score {
         let duration = notes.iter().map(|n| n.t + n.d).fold(0.0, f32::max);
-        Score { notes, duration, division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: Vec::new(), bass: Vec::new(), track_names: Vec::new(), asks: Default::default() }
+        Score { notes, duration, division: 480, tempo_map: vec![(0, 500_000)], key_sig: 0, time_sig: (4, 2), bars: Vec::new(), bass: Vec::new(), track_names: Vec::new(), asks: Default::default(), pedal: Vec::new() }
     }
 
     #[test]
