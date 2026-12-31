@@ -142,10 +142,23 @@ jobs:
       # file managers of both kinds
       - run: apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 && sh source/packaging/make_gifts.sh "$PWD/gifts"
         if: always()
-      - if: always()
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/drop_on_window.sh utakey "$PWD/gifts" pictures 4 mutter --x11
-      - if: always()
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/drop_on_window.sh utakey "$PWD/gifts" pictures 3 xfwm4 --compositor=off
+      - name: Does what is dropped on it arrive
+        if: always()
+        run: |
+          drop() { xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/drop_on_window.sh utakey "$PWD/gifts" pictures "$@" > "drop-$1-$2.txt" 2>&1; }
+          failed=0
+          drop 3 xfwm4 --compositor=off & one=$!
+          sleep 3
+          drop 4 mutter --x11 & two=$!
+          wait $one || failed=1
+          wait $two || failed=1
+          drop 4 xfwm4 --compositor=off & one=$!
+          sleep 3
+          drop 3 mutter --x11 & two=$!
+          wait $one || failed=1
+          wait $two || failed=1
+          tail -n +1 drop-*.txt
+          exit $failed
       # as somebody new sees it, on a small screen and a usual one
       - if: always()
         env:

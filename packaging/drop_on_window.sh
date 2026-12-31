@@ -13,6 +13,7 @@ gifts="$2"
 pictures="$3"
 version="$4"
 shift 4
+desk="$1"
 home="$(mktemp -d)"
 export HOME="$home" XDG_CONFIG_HOME="$home" XDG_RUNTIME_DIR="$home" XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 GSK_RENDERER=cairo LC_ALL=C.UTF-8
 chmod 700 "$home"
@@ -67,6 +68,8 @@ give() {
 	done
 	xdotool mousemove_relative 3 3
 	sleep 0.5
+	# what cannot be seen afterwards
+	import -window root "$pictures/drag-gtk$version-$desk-${1##*.}.png"
 	xdotool mouseup 1
 	for _ in $(seq 24); do
 		sleep 0.25
@@ -76,9 +79,10 @@ give() {
 	# somebody who hears nothing back waits, and shows it
 	kill -0 $from 2> /dev/null && echo "it still waits for an answer" && kill $from
 	echo "$1 arrives: $there ($(grep '^let go' "$home/from.txt"))"
+	grep -q '^begins' "$home/from.txt" || echo "::error::the drag of $1 never began, from $FROM_WIDTH by $FROM_HEIGHT at $FROM_X, $FROM_Y"
 	[ $there = yes ] || { echo "::error::$1 was dropped and did not arrive"; cat "$home/from.txt"; wrong=1; }
 	kill -0 $app 2> /dev/null || { echo "::error::the app is gone after $1"; cat "$home/app.txt"; exit 1; }
-	import -window "$window" "$pictures/drop-gtk$version-${1##*.}.png"
+	import -window "$window" "$pictures/drop-gtk$version-$desk-${1##*.}.png"
 }
 while IFS='|' read -r name file word; do
 	[ -z "$name" ] || give "$name" "$file" "$word" < /dev/null

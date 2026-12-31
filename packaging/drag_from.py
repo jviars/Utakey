@@ -24,6 +24,7 @@ def older():
     kinds = [Gtk.TargetEntry.new("text/uri-list", 0, 0)]
     ground.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, kinds, Gdk.DragAction.COPY)
     ground.connect("drag-data-get", lambda _, __, data, *___: data.set_uris([Gio.File.new_for_path(path).get_uri()]))
+    ground.connect("drag-begin", lambda *_: print("begins", flush=True))
     ground.connect("drag-end", lambda *_: (print("let go", flush=True), GLib.timeout_add(300, Gtk.main_quit)))
     window.show_all()
     Gtk.main()
@@ -36,6 +37,7 @@ def newer():
     source = Gtk.DragSource(actions=Gdk.DragAction.COPY)
     files = Gdk.FileList.new_from_list([Gio.File.new_for_path(path)])
     source.set_content(Gdk.ContentProvider.new_for_value(files))
+    source.connect("drag-begin", lambda *_: print("begins", flush=True))
     source.connect("drag-end", lambda _, __, used: (print("let go, used:", used, flush=True), GLib.timeout_add(300, loop.quit)))
     ground = Gtk.Box(hexpand=True, vexpand=True)
     ground.add_controller(source)
