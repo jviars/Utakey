@@ -5,6 +5,7 @@ version = "1.0.0"
 kind = "integration"
 description = "Names each chord, in the music and under your hands."
 icon = "icon.png"
+colour = "#2f7bff"
 pictures = ["picture.jpg"]
 author = "Utakey"
 

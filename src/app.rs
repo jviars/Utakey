@@ -1,6 +1,8 @@
 //! The application state: song, playback, look, and how input moves it.
 
+pub mod backup;
 mod everything;
+pub mod incoming;
 pub mod looks;
 pub mod playing;
 pub mod recording;
@@ -21,7 +23,7 @@ use rustysynth::SoundFont;
 use crate::audio::{AudioEngine, Lead};
 use crate::events::{AppEvent, EventBus};
 use crate::cards::Card;
-use crate::menu::{self, Menu};
+use crate::menu::Menu;
 use crate::portrait::{colours_of, Portrait, Portraits};
 use crate::extension::{config_dir, load_extensions, Extension};
 use crate::film::Shoot;
@@ -29,8 +31,13 @@ use crate::hand::Hand;
 use crate::host::Host;
 use crate::input::{Input, InputHub, MidiDeviceInfo};
 use self::playing::{Hands, Memory};
+use crate::mark::Mark;
 use crate::library::{day_key, Attempt, Library, PieceEntry, Removed};
+use crate::level::level;
+use crate::exercises::Exercise;
+use crate::fingering::suggest;
 use crate::lights::KeyLights;
+use crate::wire::Outlets;
 use crate::midi::{read_midi, MidiOptions, Score};
 use crate::musicxml::{self, is_musicxml, read_musicxml};
 use crate::pane::View;
@@ -38,6 +45,7 @@ use crate::panels::{Badges, Panels};
 use crate::practice::{timing_window, HandChoice, PassScore, Practice, PracticeMode, StampedNote};
 use crate::progress::{bars_in_words, Bars, Trainer};
 use crate::registry::{PieceOffer, Registry, WallpaperDef, MATCH_WALLPAPER, OWN_SOUND, PAPER, YOUR_PICTURE};
+use crate::render::piano::PianoLayout;
 use crate::render::sheet::SheetRenderer;
 use crate::render::sheet_model::engrave;
 use crate::render::wallpaper::{open_picture, Paper, Wallpapers};
@@ -58,8 +66,17 @@ pub struct Song {
     pub title: String,
     pub subtitle: String,
     pub score: Score,
+    /// a finger for each of its notes; see `fingering.rs`
+    pub fingers: Vec<u8>,
     /// which library entry this song is — progress records against it
     pub piece_id: String,
+}
+
+impl Song {
+    /// the fingers to suggest for it, if that is wanted
+    pub fn fingers(&self, settings: &Settings) -> &[u8] {
+        if settings.suggest_fingers { &self.fingers } else { &[] }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,6 +118,8 @@ pub enum Reply {
     Undo,
     /// have back the song that was removed from the Studio
     UndoSong,
+    /// have the settings back as they were
+    UndoReset,
     /// play what was just recorded
     Listen,
     /// draw something plainer, in time
@@ -111,9 +130,18 @@ impl Reply {
     pub fn name(self) -> &'static str {
         match self {
             Reply::None => "",
-            Reply::Undo | Reply::UndoSong => "Undo",
+            Reply::Undo | Reply::UndoSong | Reply::UndoReset => "Undo",
             Reply::Listen => "Listen",
             Reply::Faster => "Use faster graphics",
+        }
+    }
+
+    /// what the menus call it, if it undoes something
+    pub fn undoes(self) -> Option<&'static str> {
+        match self {
+            Reply::Undo | Reply::UndoSong => Some("Undo Remove"),
+            Reply::UndoReset => Some("Undo Reset"),
+            _ => None,
         }
     }
 }
@@ -158,6 +186,10 @@ pub struct App {
     pub settings: Settings,
     /// settings differ from what is on disk
     pub unsaved: bool,
+    /// what they were before they were all reset
+    before_reset: Option<Settings>,
+    /// when the music or you last made a sound
+    sounded: f64,
     pub registry: Registry,
     pub wallpapers: Wallpapers,
     pub bus: EventBus,
@@ -204,8 +236,12 @@ pub struct App {
     /// the window fills the screen
     pub full_screen: bool,
     /// the order pieces are listed in on Home
-    pub order: menu::Order,
+    /// files on their way into the library
+    incoming: Option<incoming::Incoming>,
+    /// how large the window is, and since when
+    window: ((i32, i32), f64),
     pub portraits: Portraits,
+    pub mark: Mark,
     /// the film being made
     pub shoot: Option<Shoot>,
     pub audio: AudioEngine,
@@ -240,8 +276,17 @@ pub struct App {
     bars: Bars,
     /// makes the loop faster as it goes well, while there is one
     pub trainer: Option<Trainer>,
+    /// the scale or arpeggio you chose last
+    pub exercise: Exercise,
+    /// how late your keys came in the last pass, in seconds, if that could be told
+    pub leaning: Option<f32>,
     /// lighted-keyboard output
     pub lights: KeyLights,
+    /// the piano the music plays on, if it isn't this computer
+    pub outside: Option<String>,
+    outlets: Outlets,
+    /// it was there and didn't answer, so it is only asked again once it was gone
+    outside_mute: bool,
     pub devices: Devices,
     /// which octave the typing rows start in
     pub base_octave: i32,
@@ -304,6 +349,8 @@ impl App {
         let mut app = App {
             sheet,
             unsaved: false,
+            before_reset: None,
+            sounded: f64::MIN,
             registry,
             wallpapers: Wallpapers::default(),
             host: Host::new(&bus),
@@ -330,11 +377,13 @@ impl App {
             recorder: None,
             comparing: None,
             full_screen: false,
-            order: menu::Order::default(),
+            incoming: None,
+            window: ((0, 0), 0.0),
             portraits: Portraits::default(),
+            mark: Mark::default(),
             shoot: None,
             sounds: Sounds::new(sound_font),
-            song: Song { title: "Canon in D".into(), subtitle: "Johann Pachelbel".into(), score, piece_id: "bundled.canon".into() },
+            song: Song { title: "Canon in D".into(), subtitle: "Johann Pachelbel".into(), fingers: suggest(&score), score, piece_id: "bundled.canon".into() },
             screen: Screen::Library,
             library,
             running: false,
@@ -351,7 +400,12 @@ impl App {
             practice: Practice::new(),
             bars: Bars::default(),
             trainer: None,
+            exercise: Exercise::default(),
+            leaning: None,
             lights: KeyLights::new(),
+            outside: None,
+            outlets: Outlets::default(),
+            outside_mute: false,
             devices: Devices::default(),
             base_octave: 4,
             mouse_key: None,
@@ -392,6 +446,7 @@ impl App {
         match self.notice.take().map(|n| n.reply) {
             Some(Reply::Undo) => self.undo_remove(),
             Some(Reply::UndoSong) => self.bring_song_back(),
+            Some(Reply::UndoReset) => self.undo_reset(),
             Some(Reply::Listen) if self.screen == Screen::Player => self.listen_to_last(),
             Some(Reply::Faster) => {
                 self.settings.quality = Quality::Fast;
@@ -438,8 +493,17 @@ impl App {
 
     /// Once a frame: on a Mac there are other ways in and out of full screen.
     pub fn follow_window(&mut self) {
+        /// it is still being pulled about until then, in seconds
+        const SETTLED: f64 = 0.8;
         if let Some(fills) = crate::window::fills_screen() {
             self.full_screen = fills;
+        }
+        let (size, now) = (crate::window::size(), miniquad::date::now());
+        if self.window.0 != size {
+            self.window = (size, now);
+        } else if now - self.window.1 > SETTLED && !self.full_screen && crate::window::fits(size) && self.settings.window != Some(size) {
+            self.settings.window = Some(size);
+            self.unsaved = true;
         }
     }
 
@@ -545,6 +609,11 @@ impl App {
         self.practice.mark_played_until(self.position());
     }
 
+    /// the keys to play the piece on, across the bottom of a window like this
+    pub fn piano(&self, w: f32, h: f32) -> PianoLayout {
+        PianoLayout::new(w, h, self.settings.keys_for(&self.song.score))
+    }
+
     /// how fast the music goes right now: as fast as you chose, or as fast as
     /// the trainer lets it
     pub fn speed(&self) -> f32 {
@@ -629,10 +698,13 @@ impl App {
         let turns_at = self.position() - lead;
         // with a bar counted first, nothing before the turn is meant for after it
         let turning = self.loop_region().filter(|(from, to)| self.is_playing() && lead == 0.0 && turns_at <= *to && self.loop_lead(*from).is_none());
+        let late = self.keys_late();
         for arrived in events {
             let event = arrived.input;
             // it may have waited here for a while, and the sound moves in steps
-            let at = self.audio.clock.seconds_at(arrived.at) - lead;
+            let heard = self.audio.clock.seconds_at(arrived.at) - lead;
+            // where it was meant, which where the music waits makes no difference
+            let at = heard - late;
             self.sound_and_tell(arrived);
             // what is played while a bar is counted isn't part of it yet
             let early = lead > timing_window(self.mode());
@@ -645,12 +717,31 @@ impl App {
             if note.on && early {
                 continue;
             }
-            let event = StampedNote { note, at };
+            let event = StampedNote { note, at: if self.mode() == PracticeMode::Melody { heard } else { at } };
             match turning {
                 Some(region) => self.practice.handle_near_turn(event, region),
                 None => self.practice.handle_input(&[event]),
             }
         }
+    }
+
+    /// how late your keys come, in seconds of the song at the speed it goes
+    fn keys_late(&self) -> f32 {
+        self.settings.key_delay * self.speed()
+    }
+
+    /// what a pass tells about that, in seconds of your own
+    fn notice_leaning(&mut self, pass: &PassScore) {
+        if let Some(lean) = pass.leaning() {
+            self.leaning = Some(self.settings.key_delay + lean / self.speed().max(0.1));
+        }
+    }
+
+    /// Allow for keys that come this much too late.
+    pub fn allow_for(&mut self, late: f32) {
+        self.settings.key_delay = (late * 200.0).round() / 200.0;
+        self.leaning = None;
+        self.unsaved = true;
     }
 
     /// On Home there is no music to play along with. The piano is only heard
@@ -684,9 +775,11 @@ impl App {
         // answer `None`
         let hold = self.practice.melody_hold_seconds(position, self.is_playing());
         self.audio.set_hold_frame(hold.map_or(u64::MAX, |t| self.audio.frame_of(t)));
-        self.practice.expire_passed(position);
+        // a key that is on its way still counts
+        let judged = position - self.keys_late();
+        self.practice.expire_passed(judged);
         if mode.scored() {
-            self.settle_bars(position, false);
+            self.settle_bars(position.min(judged), false);
         }
 
         // a recording is over before the piece is
@@ -760,6 +853,9 @@ impl App {
         self.view = self.position();
         // how it went has to be asked before the next lap begins
         let lap = self.practice.end_lap(to);
+        if let Some(lap) = &lap {
+            self.notice_leaning(lap);
+        }
         self.settle_bars(to, true);
         let clean = lap.as_ref().map(PassScore::clean);
         self.bus.emit(&AppEvent::Lap { from, to, accuracy: lap.map(|l| l.accuracy()), clean, speed: self.speed() * 100.0 });
@@ -779,6 +875,7 @@ impl App {
         self.settle_bars(self.position(), true);
         self.practice.finish_pass();
         let Some(pass) = self.practice.finished.take().filter(|pass| pass.judged() > 0) else { return };
+        self.notice_leaning(&pass);
         let mode = self.mode();
         let attempt = Attempt {
             date: miniquad::date::now(),
@@ -793,6 +890,9 @@ impl App {
             grade: pass.grade().to_string(),
             timing_ms: pass.mean_abs_timing_ms(),
         };
+        // where the music waits for you, no speed was kept
+        let kept = Some(self.speed()).filter(|_| mode != PracticeMode::Melody && pass.clean());
+        self.library.record_pass(&self.song.piece_id, pass.longest_run, pass.whole(), kept);
         self.bus.emit(&AppEvent::Graded {
             piece: self.song.piece_id.clone(),
             mode: attempt.mode.clone(),
@@ -929,7 +1029,11 @@ impl App {
         if std::mem::replace(&mut self.portraits.busy, true) {
             return None;
         }
-        let made = self.read_piece(id).ok().map(|(_, score)| Portrait::new(&score, colours_of(id, &self.library.pieces)));
+        let read = self.read_piece(id).ok();
+        if let Some((_, score)) = read.as_ref().filter(|(entry, _)| entry.level.is_none()) {
+            self.library.set_level(id, level(score));
+        }
+        let made = read.map(|(_, score)| Portrait::new(&score, colours_of(id, &self.library.pieces)));
         self.portraits.keep(id, made);
         self.portraits.get(id).flatten()
     }
@@ -956,7 +1060,7 @@ impl App {
         self.sheet = SheetRenderer::new(engrave(&score));
         self.library.measure(&entry.id, score.duration, self.sheet.eng.bars);
         let at = entry.resume().0;
-        self.song = Song { title: entry.title, subtitle: entry.subtitle, score, piece_id: entry.id };
+        self.song = Song { title: entry.title, subtitle: entry.subtitle, fingers: suggest(&score), score, piece_id: entry.id };
         self.bars.clear();
         self.trainer = None;
         self.recorder = None;
@@ -975,6 +1079,11 @@ impl App {
         if let Err(why) = self.open_piece(id) {
             self.say(why);
         }
+    }
+
+    pub fn toggle_favourite(&mut self, id: &str) {
+        self.library.toggle_favourite(id);
+        self.library.save();
     }
 
     pub fn rename_piece(&mut self, id: &str, title: &str, composer: &str) {
@@ -1055,7 +1164,9 @@ impl App {
         if self.library.pieces.len() > count && is_musicxml(&data) {
             let names = musicxml::names(&data);
             self.library.rename(&id, names.title.as_deref(), names.composer.as_deref());
-            self.library.save();
+            if !self.is_adding() {
+                self.library.save();
+            }
         }
         Ok(id)
     }
@@ -1070,10 +1181,31 @@ impl App {
             .library
             .add_file(data, title, score.duration, bars, miniquad::date::now())
             .map_err(|why| format!("“{name}” {why}"))?;
-        self.library.save();
+        self.library.set_level(&id, level(&score));
+        // of many, only the last writes them all down
+        if !self.is_adding() {
+            self.library.save();
+        }
         // its file may have been missing until now
         self.portraits.forget(&id);
         Ok(id)
+    }
+
+    /// Write this out as a piece and open it. One you had before is that one.
+    pub fn play_exercise(&mut self, exercise: Exercise) {
+        self.exercise = exercise;
+        let (title, count) = (exercise.title(), self.library.pieces.len());
+        match self.import_bytes(exercise.write().as_bytes(), &title, title.clone()) {
+            Ok(id) => {
+                if self.library.pieces.len() > count {
+                    self.library.rename(&id, None, Some("Exercise"));
+                    self.library.save();
+                }
+                self.leave_piece();
+                self.open_or_say(&id);
+            }
+            Err(why) => self.say(why),
+        }
     }
 
     /// add a file and start playing it, for when a piece is already open
@@ -1122,6 +1254,19 @@ impl App {
         }
         self.follow_sound();
         self.follow_rendering();
+        self.go_on_adding();
+        self.stay_awake();
+    }
+
+    /// Somebody at a piano touches neither mouse nor typing keys, and the
+    /// screen would go dark in the middle of a piece.
+    fn stay_awake(&mut self) {
+        const A_WHILE: f64 = 60.0;
+        let now = miniquad::date::now();
+        if self.is_playing() || !self.hands.keys.is_empty() {
+            self.sounded = now;
+        }
+        crate::window::stay_awake(self.settings.stay_awake && now - self.sounded < A_WHILE);
     }
 
     /// everything pending, written out — on the way home, and on the way out
@@ -1277,6 +1422,23 @@ impl App {
         }
     }
 
+    /// One note further, or back: the music stops there and what is struck at
+    /// that moment sounds once, by the hands that are to be heard.
+    pub fn step_note(&mut self, back: bool) {
+        if self.is_lent() {
+            return;
+        }
+        let from = self.position();
+        self.pause();
+        let heard = |h: crate::midi::Hand| if h == crate::midi::Hand::L { self.settings.left_hand } else { self.settings.right_hand };
+        let struck = moments(self.song.score.notes.iter().filter(|n| heard(n.hand)).map(|n| n.t));
+        let to = if back { struck.iter().rfind(|t| **t < from - 0.005) } else { struck.iter().find(|t| **t > from + 0.005) };
+        let Some(to) = to.copied() else { return };
+        let now: Vec<(u8, u8)> = self.song.score.notes.iter().filter(|n| heard(n.hand) && (to..to + AT_ONCE).contains(&n.t)).map(|n| (n.p, (n.v * 127.0) as u8)).collect();
+        self.seek(to);
+        self.try_notes(&now);
+    }
+
     /// Jump. In a judged mode every jump starts a fresh scorecard from where
     /// you land, whichever control you used.
     pub fn seek(&mut self, to: f32) {
@@ -1299,6 +1461,22 @@ impl App {
         }
         self.bus.emit(&AppEvent::Seek { to });
     }
+}
+
+/// notes this close together are one chord, in seconds
+const AT_ONCE: f32 = 0.03;
+
+/// the moments at which something is struck, one for each chord
+fn moments(times: impl Iterator<Item = f32>) -> Vec<f32> {
+    let mut times: Vec<f32> = times.collect();
+    times.sort_by(f32::total_cmp);
+    let mut out: Vec<f32> = Vec::new();
+    for t in times {
+        if out.last().is_none_or(|last| t - last >= AT_ONCE) {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// a wallpaper entry for the picture you chose
@@ -1334,6 +1512,12 @@ pub fn title_from_filename(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chord_is_one_moment_however_it_is_rolled() {
+        assert_eq!(moments([1.0, 0.51, 0.5, 0.52, 1.029, 2.0].into_iter()), [0.5, 1.0, 2.0]);
+        assert!(moments(std::iter::empty()).is_empty());
+    }
 
     #[test]
     fn slow_playing_is_told_once() {

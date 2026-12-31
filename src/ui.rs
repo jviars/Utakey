@@ -72,8 +72,9 @@ pub struct Ui {
     clip: Option<Rect>,
     /// the slider being dragged
     active: Option<String>,
-    /// the field being typed in
+    /// the field being typed in, and whether it was there in this frame
     focus: Option<String>,
+    focus_seen: bool,
     typed: String,
     /// the field is to be copied, and emptied as well if this is true
     copies: Option<bool>,
@@ -176,6 +177,16 @@ pub enum Icon {
     Forth,
     /// a few notes over their keys
     Pattern,
+    /// a wheel with teeth, for what is about the whole app
+    Cog,
+    /// the four loops on a Mac's keyboard, for keys that do things
+    Keyed,
+    /// a box with a lid, for what is kept
+    Archive,
+    /// an i in a circle
+    About,
+    /// a heart, for the pieces you like best
+    Heart,
 }
 
 impl Icon {
@@ -231,6 +242,7 @@ impl Ui {
             clip: None,
             active: None,
             focus: None,
+            focus_seen: false,
             typed: String::new(),
             copies: None,
             erase_in: 0.0,
@@ -289,6 +301,10 @@ impl Ui {
     pub fn end(&mut self) {
         // whatever wasn't drawn is forgotten
         self.lit.retain(|_, (_, seen)| std::mem::take(seen));
+        // a field that is gone would keep the keyboard to itself
+        if !std::mem::take(&mut self.focus_seen) {
+            self.focus = None;
+        }
         if self.cursor != self.shown_cursor {
             miniquad::window::set_mouse_cursor(self.cursor);
             self.shown_cursor = self.cursor;
@@ -678,16 +694,32 @@ impl Ui {
 
     /// start typing in a field without a click
     pub fn type_in(&mut self, id: &str) {
-        self.focus = Some(id.to_string());
+        // the field itself may only be drawn from the next frame on
+        (self.focus, self.focus_seen) = (Some(id.to_string()), true);
+    }
+
+    /// is this the field being typed in?
+    pub fn types_in(&self, id: &str) -> bool {
+        self.focus.as_deref() == Some(id)
     }
 
     pub fn text_field(&mut self, id: &str, rect: Rect, value: &mut String, placeholder: &str, icon: Option<Icon>) {
+        self.field(id, rect, value, placeholder, icon, 10.0);
+    }
+
+    /// a field to look for something with, round at both ends
+    pub fn search_field(&mut self, id: &str, rect: Rect, value: &mut String, placeholder: &str) {
+        self.field(id, rect, value, placeholder, Some(Icon::Search), rect.h / 2.0);
+    }
+
+    fn field(&mut self, id: &str, rect: Rect, value: &mut String, placeholder: &str, icon: Option<Icon>, radius: f32) {
         let hover = self.hovering(rect);
         if self.pressed(rect) {
             self.focus = Some(id.to_string());
         }
-        let focused = self.focus.as_deref() == Some(id);
-        let shape = Shape::new(rect, 10.0);
+        let focused = self.types_in(id);
+        self.focus_seen |= focused;
+        let shape = Shape::new(rect, radius);
         shape.fill(self.tone(theme().page));
         shape.outline(if focused { 1.5 } else { 1.0 }, if focused { self.ink(1.0) } else if hover { self.ink(0.3) } else { self.tone(theme().edge) });
         if hover {
@@ -848,6 +880,27 @@ impl Scroll {
             fill(view.x + view.w - 7.0, y, 4.0, tall, 2.0, ui.ink(0.22));
         }
     }
+}
+
+/// the outline of a heart on the grid of the icons
+fn heart() -> impl Iterator<Item = (f32, f32)> {
+    (0..40).map(|i| i as f32 / 40.0 * std::f32::consts::TAU).map(|a| {
+        let up = 13.0 * a.cos() - 5.0 * (2.0 * a).cos() - 2.0 * (3.0 * a).cos() - (4.0 * a).cos();
+        (12.0 + 16.0 * a.sin().powi(3) * 0.53, 11.4 - up * 0.53)
+    })
+}
+
+/// a heart that is full: this one you like
+pub fn draw_heart(cx: f32, cy: f32, size: f32, color: Color) {
+    let k = size / 24.0;
+    let around: Vec<Vec2> = heart().map(|(x, y)| vec2(cx + (x - 12.0) * k, cy + (y - 12.0) * k)).collect();
+    // it is hollow at the top, so the fan spreads from below that
+    let middle = vec2(cx, cy);
+    for pair in around.windows(2) {
+        draw_triangle(middle, pair[0], pair[1], color);
+    }
+    draw_triangle(middle, around[around.len() - 1], around[0], color);
+    stroke(&around, true, (1.0 * k).max(1.0), color);
 }
 
 /// an icon drawn on a 24 by 24 grid, scaled to `size` around its middle
@@ -1012,6 +1065,39 @@ pub fn draw_icon(icon: Icon, cx: f32, cy: f32, size: f32, color: Color) {
                 path(&[(x + dx, y), (x, y), (x, y + dy)], false, 1.4, 1.6, color);
             }
         }
+        Icon::Cog => {
+            // eight teeth, each a step out and a step back in
+            let teeth: Vec<(f32, f32)> = (0..8)
+                .flat_map(|i| [(-0.27, 6.7), (-0.17, 9.2), (0.17, 9.2), (0.27, 6.7)].map(|(aside, far)| (i as f32 * std::f32::consts::FRAC_PI_4 + aside, far)))
+                .map(|(angle, far)| (12.0 + far * angle.sin(), 12.0 - far * angle.cos()))
+                .collect();
+            path(&teeth, true, 0.7, 1.5, color);
+            ring(cx, cy, 2.9 * k, (1.5 * k).max(1.2), color);
+        }
+        Icon::Keyed => {
+            for (x, y) in [(7.0f32, 7.0f32), (17.0, 7.0), (17.0, 17.0), (7.0, 17.0)] {
+                // three quarters of a circle, open towards the middle
+                let open = (12.0 - y).atan2(12.0 - x);
+                let loop_: Vec<Vec2> = (0..=14).map(|i| open + (0.25 + i as f32 / 14.0 * 1.5) * std::f32::consts::PI).map(|a| to((x + 2.8 * a.cos(), y + 2.8 * a.sin()))).collect();
+                stroke(&loop_, false, (1.6 * k).max(1.2), color);
+            }
+            for at in [9.8, 14.2] {
+                path(&[(at, 7.0), (at, 17.0)], false, 0.0, 1.6, color);
+                path(&[(7.0, at), (17.0, at)], false, 0.0, 1.6, color);
+            }
+        }
+        Icon::Archive => {
+            path(&[(3.5, 4.5), (20.5, 4.5), (20.5, 9.0), (3.5, 9.0)], true, 1.2, 1.6, color);
+            path(&[(5.2, 9.2), (5.2, 19.8), (18.8, 19.8), (18.8, 9.2)], false, 1.6, 1.6, color);
+            path(&[(10.0, 13.2), (14.0, 13.2)], false, 0.0, 1.6, color);
+        }
+        Icon::About => {
+            ring(cx, cy, 8.4 * k, (1.6 * k).max(1.2), color);
+            path(&[(12.0, 11.2), (12.0, 16.2)], false, 0.0, 1.7, color);
+            let dot = to((12.0, 8.0));
+            disc(dot.x, dot.y, 1.15 * k, color);
+        }
+        Icon::Heart => stroke(&heart().map(to).collect::<Vec<_>>(), true, (1.7 * k).max(1.2), color),
         Icon::Search => {
             let lens = to((10.5, 10.5));
             ring(lens.x, lens.y, 7.0 * k, (1.7 * k).max(1.2), color);

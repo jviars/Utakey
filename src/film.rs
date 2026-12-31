@@ -107,6 +107,8 @@ impl Order {
 /// what is filmed, and how it looks
 pub struct Subject {
     pub score: Score,
+    /// suggested for its notes, where it has none of its own
+    pub fingers: Vec<u8>,
     pub title: String,
     pub subtitle: String,
     pub look: Settings,
@@ -200,6 +202,7 @@ impl Film {
             darken: subject.look.darken,
             look: &subject.look,
             score: &subject.score,
+            fingers: &subject.fingers,
             bars: &self.bars,
             fonts,
             t,
@@ -212,7 +215,7 @@ impl Film {
         };
         let (scene, sheet, title) = (&mut self.scene, &mut self.sheet, self.title);
         draw_into(&self.large, self.scale * 2.0, || {
-            let piano = PianoLayout::new(size.x, size.y);
+            let piano = PianoLayout::new(size.x, size.y, subject.look.keys_for(&subject.score));
             let layout = subject.look.sheet_music.then(|| SheetLayout::new(if title { TITLE } else { 26.0 }, size.x, size.y, &sheet.eng));
             scene.draw(&show, &piano, layout.as_ref().map(|layout| (sheet, layout)));
             if titled > 0.0 {

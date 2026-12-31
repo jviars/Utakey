@@ -1,6 +1,10 @@
 # Bundled assets and their licenses
 
-Utakey ships the following assets. Thank you to their authors.
+Utakey itself is under the GNU Affero General Public License, version 3: see
+`LICENSE`. Copyright (C) 2026 jviars.
+
+It ships the following assets, each under a licence of its own. Thank you to
+their authors.
 
 ## Music — Canon in D
 
@@ -22,17 +26,20 @@ them. The tunes are in the public domain (Beethoven, Petzold and a French folk
 song), and the arrangements were made for this app, so nobody else's edition
 went into them.
 
-## Sound — TimGM6mb.sf2
+## Sound — the piano
 
-`TimGM6mb.sf2` — the TimGM6mb soundfont by Tim Brechbill, based on the
-original by David Bolton.
+`upright-piano.sf2` — Upright Piano KW, the small version of 3 July 2019: a Kawai
+upright in a living room, recorded by Gonzalo and Roberto in January 2017 and
+published by the FreePats project. Thanks to Inma Martínez de Miguel, whose
+home it was recorded in.
 
-- **Source:** https://musical-artifacts.com/artifacts/713 (mirrored widely)
-- **License:** GNU General Public License v2 — see `licenses/GPL-2.0.txt`
+- **Source:** https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html
+- **License:** Creative Commons CC0 1.0, a dedication to the public domain —
+  see `licenses/CC0-1.0.txt`
+- **Changed:** `tools/make_piano.py` makes each key as loud as those beside it,
+  puts a few strings in tune and lets a low key that is held die away
 
-Because the soundfont is GPL-licensed and is bundled into the application
-binary, binary distributions of Utakey that include it are covered
-by the GPL v2 as a whole.
+The metronome isn't recorded. The app makes its clicks itself (`src/audio.rs`).
 
 ## Music type — Bravura
 
@@ -55,12 +62,19 @@ Font files are the Google Fonts latin subsets. The OFL text is in
 `wallpapers/*.jpg` — made for Utakey. `tools/make_wallpapers.py`
 computes every one of them; no photograph or other artwork went into them.
 
+## Libraries
+
+The app is written in Rust and has the work of many people in it, all free
+software. Each library, whose it is and its licence are in
+`licenses/Rust-libraries.txt`, which `tools/make_notices.py` writes.
+
 ## The program of MP3 to MIDI
 
 `extensions/mp3-to-midi/mp3-to-midi` is built from `programs/mp3-to-midi`. The
 libraries in it are free software, among them RTen by Robert Knight, which runs
 the models, and Symphonia by Philip Deljanov, which reads the recordings. Their
-licences are in `licenses/MP3-to-MIDI.txt` and `licenses/MPL-2.0.txt`.
+licences are in `licenses/MP3-to-MIDI.txt`, `licenses/MPL-2.0.txt` and
+`licenses/Rust-libraries.txt`.
 
 The models aren't part of the app. One is downloaded when you first choose it:
 

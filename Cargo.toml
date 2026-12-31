@@ -1,7 +1,11 @@
 [package]
 name = "utakey"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+license = "AGPL-3.0-only"
+description = "A piano app: practise with falling notes and sheet music, play, and write your own songs"
+repository = "https://github.com/jviars/Utakey"
+publish = false
 
 [dependencies]
 macroquad = "0.4"
@@ -21,7 +25,7 @@ ttf-parser = "0.25"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSGeometry", "NSObject", "NSRunLoop", "NSString", "NSUserDefaults"] }
 
 [profile.dev]

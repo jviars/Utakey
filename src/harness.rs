@@ -27,6 +27,7 @@
 //!   UTAKEY_MIDI="1=90 3c 64,1.5=b0 40 7f"
 //!                                 bytes as a MIDI keyboard sends them
 //!   UTAKEY_PLACE=piano         Home shows this place
+//!   UTAKEY_DARK=1              the computer itself is set to dark
 //!   UTAKEY_KEYS="1=Q+;2=Q-;3=Space;4=Escape;5='canon'"
 //!                                 the typing keyboard: + down, - up, neither
 //!                                 for both, and text in quotes

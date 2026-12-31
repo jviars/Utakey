@@ -1,7 +1,7 @@
 //! Extensions: finding them, installing them, and what their manifests say.
 //!
 //! An extension is a folder holding an `extension.toml`, usually passed on as
-//! one `.spext` file (see `spext.rs`). Two kinds:
+//! one `.utaext` file (see `utaext.rs`). Two kinds:
 //!
 //!   * **pack**: only data. Wallpapers, colour pairs, piano sounds, pieces and
 //!     playing patterns.
@@ -18,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use macroquad::prelude::Color;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -27,7 +28,7 @@ use crate::studio::patterns::Pattern;
 use crate::registry::{hex_color, ColorPair, ColorPairDef, HandColours, PieceOffer, PieceSource, Registry, SoundDef, SoundSource, ThemeDef, WallpaperDef, WallpaperSource};
 use crate::render::palette::Palette;
 use crate::render::theme::Colours;
-use crate::spext::{is_spext, let_run, unpack};
+use crate::utaext::{is_utaext, let_run, unpack};
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -67,6 +68,9 @@ struct ExtensionInfo {
     /// a small square picture
     #[serde(default)]
     icon: Option<String>,
+    /// the colour it has where extensions are listed
+    #[serde(alias = "color")]
+    colour: Option<String>,
     /// larger ones that show what it does
     #[serde(default)]
     pictures: Vec<String>,
@@ -334,6 +338,8 @@ pub struct Extension {
     pub description: String,
     pub author: String,
     pub icon: Option<PathBuf>,
+    /// its own colour, if it chose one; see `tint`
+    pub colour: Option<Color>,
     /// what it looks like at work, for its page
     pub pictures: Vec<PathBuf>,
     pub folder: PathBuf,
@@ -354,7 +360,18 @@ pub fn kept_as(extension: &str, action: &str, field: &str) -> String {
     format!("{extension}/{action}/{field}")
 }
 
+/// for those that didn't choose a colour
+const TINTS: [&str; 7] = ["#7c5cff", "#f5821f", "#2f7bff", "#17ae62", "#ec4686", "#0fa3b8", "#e5484d"];
+
 impl Extension {
+    /// The colour it has where extensions are listed: its own, or else one that
+    /// goes with its id and so stays the same.
+    pub fn tint(&self) -> Color {
+        let sum = self.id.bytes().fold(7u32, |sum, b| sum.wrapping_mul(31).wrapping_add(b as u32));
+        let given = || hex_color(TINTS[sum as usize % TINTS.len()]);
+        self.colour.or_else(given).unwrap_or(macroquad::prelude::GRAY)
+    }
+
     /// everything that can be set about it, as it is set now
     pub fn set_to(&self, kept: &std::collections::BTreeMap<String, Value>) -> Map<String, Value> {
         self.settings.iter().map(|f| (f.id.clone(), f.value(kept.get(&kept_as(&self.id, "", &f.id))))).collect()
@@ -380,27 +397,8 @@ impl Extension {
     }
 }
 
-/// the app's folder among those of other apps, and what it was called while the
-/// app was Subarashi Player
+/// the app's folder among those of other apps
 const FOLDER: &str = "Utakey";
-const OLD_FOLDER: &str = "SubarashiPlayer";
-
-/// The app's folder in `base`. One with the old name is moved there first, with
-/// all that is in it, unless there is something in the new one already.
-fn folder_in(base: &Path) -> PathBuf {
-    let (dir, old) = (base.join(FOLDER), base.join(OLD_FOLDER));
-    if old.is_dir() {
-        // it only goes if it is empty
-        let _ = std::fs::remove_dir(&dir);
-        if !dir.exists() {
-            if let Err(e) = std::fs::rename(&old, &dir) {
-                eprintln!("could not move {}, so it is used where it is: {e}", old.display());
-                return old;
-            }
-        }
-    }
-    dir
-}
 
 /// Point a saved path at the copy the app keeps in `dir`. The whole path is
 /// saved, and it changes when the app's folder does.
@@ -426,7 +424,7 @@ pub fn config_dir() -> PathBuf {
         })
     };
     // decided once, so that it can't change while the app is open
-    let dir = DIR.get_or_init(|| folder_in(&base)).clone();
+    let dir = DIR.get_or_init(|| base.join(FOLDER)).clone();
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -514,6 +512,16 @@ fn shipped() -> Vec<PathBuf> {
     let Some(home) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf())) else { return Vec::new() };
     let resources = home.parent().map(|contents| contents.join("Resources/extensions"));
     resources.into_iter().chain([home.join("extensions")]).collect()
+}
+
+/// where the licences of what is in the app are, if they came with it
+pub fn licences() -> Option<PathBuf> {
+    let beside = shipped().into_iter().filter_map(|extensions| Some(extensions.parent()?.join("licences")));
+    // where the code is, but only while it is being written: that path has the
+    // name of somebody's home folder in it
+    #[cfg(debug_assertions)]
+    let beside = beside.chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/licenses")]);
+    beside.into_iter().find(|folder| folder.is_dir())
 }
 
 /// Read every extension there is and register what they bring. `folders` are
@@ -612,6 +620,12 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
         match own_file(folder, &icon) {
             Ok(file) => out.icon = Some(file),
             Err(why) => out.problems.push(why),
+        }
+    }
+    if let Some(colour) = info.colour {
+        out.colour = hex_color(&colour);
+        if out.colour.is_none() {
+            out.problems.push(format!("“{colour}” isn't a colour like #7c5cff"));
         }
     }
     if info.pictures.len() > PICTURES {
@@ -789,9 +803,9 @@ fn can_run(_: &Path) -> bool {
     true
 }
 
-/// a `.spext` file, or a folder with a manifest in it
+/// a `.utaext` file, or a folder with a manifest in it
 pub fn is_extension(path: &Path) -> bool {
-    is_spext(path) || path.join("extension.toml").is_file()
+    is_utaext(path) || path.join("extension.toml").is_file()
 }
 
 /// Copy an extension into the app's own folder. Returns its id. One already
@@ -802,7 +816,7 @@ pub fn install(from: &Path) -> Result<String, String> {
 
 fn install_into(dir: &Path, from: &Path) -> Result<String, String> {
     let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    if !is_spext(from) {
+    if !is_utaext(from) {
         return install_folder(dir, from, &name);
     }
     let open = dir.join(".unpacking");
@@ -907,32 +921,33 @@ mod tests {
     }
 
     #[test]
-    fn what_was_kept_under_the_old_name_comes_along() {
-        let base = Folder::new("old-name");
-        let (new, old) = (base.0.join(FOLDER), base.0.join(OLD_FOLDER));
-        // nothing there yet
-        assert_eq!(folder_in(&base.0), new);
+    fn each_has_a_colour_and_keeps_it() {
+        let folder = Folder::new("colours");
+        let about = |id: &str, more: &str| format!("[extension]\nid = \"{id}\"\nname = \"A\"\nversion = \"1\"\nkind = \"pack\"\n{more}");
+        folder.write("one/extension.toml", &about("one", "colour = \"#17ae62\""));
+        folder.write("two/extension.toml", &about("two", ""));
+        folder.write("three/extension.toml", &about("three", "colour = \"leaf\""));
+        let read = |name: &str| load_one(&folder.0.join(name), &mut Registry::with_builtins());
+        let (one, two, three) = (read("one"), read("two"), read("three"));
+        assert_eq!(Some(one.tint()), hex_color("#17ae62"));
+        // one is chosen by its id for those without, the same each time
+        assert_eq!(two.tint(), read("two").tint());
+        assert!(TINTS.iter().all(|tint| hex_color(tint).is_some()));
+        assert!(three.problems.iter().any(|p| p.contains("leaf")), "{:?}", three.problems);
+    }
 
-        base.write("SubarashiPlayer/pieces/a.mid", "a");
-        base.write("SubarashiPlayer/settings.json", "{}");
-        std::fs::create_dir_all(&new).unwrap();
-        assert_eq!(folder_in(&base.0), new);
-        assert!(new.join("settings.json").is_file() && !old.exists());
-
-        // a saved path names the old folder still
-        let mut path = old.join("pieces/a.mid");
-        follow(&mut path, &new.join("pieces"));
-        assert_eq!(path, new.join("pieces/a.mid"));
+    #[test]
+    fn a_saved_path_follows_the_app_s_folder() {
+        let folder = Folder::new("moved");
+        folder.write("pieces/a.mid", "a");
+        let (old, new) = (Path::new("/somewhere/else/pieces"), folder.0.join("pieces"));
+        let mut path = old.join("a.mid");
+        follow(&mut path, &new);
+        assert_eq!(path, new.join("a.mid"));
         // one that isn't there stays as it was
-        let mut lost = old.join("pieces/b.mid");
-        follow(&mut lost, &new.join("pieces"));
-        assert_eq!(lost, old.join("pieces/b.mid"));
-
-        // what the old app writes later never replaces anything
-        base.write("SubarashiPlayer/settings.json", "old");
-        assert_eq!(folder_in(&base.0), new);
-        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
-        assert!(old.join("settings.json").is_file());
+        let mut lost = old.join("b.mid");
+        follow(&mut lost, &new);
+        assert_eq!(lost, old.join("b.mid"));
     }
 
     fn load(folder: &Folder) -> (Extension, Registry) {
@@ -1108,12 +1123,12 @@ mod tests {
     }
 
     #[test]
-    fn a_spext_file_is_installed_and_removed() {
-        use crate::spext::tests::zip;
-        let (source, home) = (Folder::new("spext"), Folder::new("spext-home"));
+    fn a_utaext_file_is_installed_and_removed() {
+        use crate::utaext::tests::zip;
+        let (source, home) = (Folder::new("utaext"), Folder::new("utaext-home"));
         let manifest = b"[extension]\nid='one'\nname='One'\nkind='integration'\n[integration]\nengine='process'\nentry='run.sh'";
         // as Windows would pack it, with nobody allowed to run anything
-        let file = source.0.join("One.SPEXT");
+        let file = source.0.join("One.UTAEXT");
         std::fs::write(&file, zip(&[("One/extension.toml", manifest, 0), ("One/run.sh", b"#!/bin/sh\n", 0)])).unwrap();
         assert!(is_extension(&file));
         assert_eq!(install_into(&home.0, &file).unwrap(), "one");
@@ -1126,7 +1141,7 @@ mod tests {
         assert!(!home.0.join("one").exists());
 
         std::fs::write(&file, "not a zip file").unwrap();
-        assert!(install_into(&home.0, &file).unwrap_err().contains("One.SPEXT"));
+        assert!(install_into(&home.0, &file).unwrap_err().contains("One.UTAEXT"));
     }
 
     #[test]

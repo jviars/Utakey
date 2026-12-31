@@ -65,7 +65,25 @@ pub struct PieceEntry {
     /// how many half steps higher than written it is played
     #[serde(default)]
     pub transpose: i8,
+    /// one of those you like best
+    #[serde(default)]
+    pub favourite: bool,
+    /// how hard it is, from 1 to 5; see `level.rs`
+    #[serde(default)]
+    pub level: Option<f32>,
+    /// how often you played it from the first note to the last, and graded
+    #[serde(default)]
+    pub finishes: u32,
+    /// the fastest that went with hardly a mistake, 1 for full speed
+    #[serde(default)]
+    pub fastest: Option<f32>,
+    /// the most notes right in a row
+    #[serde(default)]
+    pub longest_run: u32,
 }
+
+/// how many seconds make a day one on which you practised
+const A_DAY: f32 = 60.0;
 
 /// a piece that has been taken out, until it is certain that it stays out
 pub struct Removed {
@@ -95,6 +113,11 @@ impl PieceEntry {
             practice: BTreeMap::new(),
             trouble: BTreeMap::new(),
             transpose: 0,
+            favourite: false,
+            level: None,
+            finishes: 0,
+            fastest: None,
+            longest_run: 0,
         }
     }
 
@@ -300,6 +323,32 @@ impl Library {
         }
     }
 
+    /// What a judged pass adds to all the others. Only one that was `whole`
+    /// counts as having played the piece. `kept` is the speed it kept up with
+    /// hardly a mistake, if it did
+    pub fn record_pass(&mut self, id: &str, run: u32, whole: bool, kept: Option<f32>) {
+        if let Some(p) = self.piece_mut(id) {
+            p.longest_run = p.longest_run.max(run);
+            p.finishes += whole as u32;
+            if let Some(speed) = kept.filter(|_| whole) {
+                p.fastest = Some(p.fastest.unwrap_or(0.0).max(speed));
+            }
+        }
+    }
+
+    pub fn set_level(&mut self, id: &str, level: f32) {
+        if let Some(p) = self.piece_mut(id) {
+            p.level = Some(level);
+        }
+    }
+
+    /// one of those you like best, or no longer
+    pub fn toggle_favourite(&mut self, id: &str) {
+        if let Some(p) = self.piece_mut(id) {
+            p.favourite ^= true;
+        }
+    }
+
     pub fn set_loop(&mut self, id: &str, region: Option<(f32, f32)>) {
         if let Some(p) = self.piece_mut(id) {
             p.loop_region = region;
@@ -334,6 +383,15 @@ impl Library {
     /// seconds practised today
     pub fn today(&self, now: f64) -> f32 {
         self.practice.get(&day_key(now)).copied().unwrap_or(0.0)
+    }
+
+    /// how many days in a row you have practised, up to today. Today isn't
+    /// over yet, so it breaks nothing by being empty
+    pub fn days_in_a_row(&self, now: f64) -> usize {
+        let today = days_since_epoch(now);
+        let practised = |back: i64| self.practice.get(&day_key_from_days(today - back)).is_some_and(|s| *s >= A_DAY);
+        let from = !practised(0) as i64;
+        (from..).take_while(|back| practised(*back)).count()
     }
 
     /// minutes practised on each day of the current week, monday first
@@ -550,6 +608,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.resume(), (90.0, 22));
+    }
+
+    #[test]
+    fn days_in_a_row_forgive_a_day_that_has_only_begun() {
+        let noon = 19737.0 * 86400.0 + 43200.0;
+        let mut lib = Library::default();
+        assert_eq!(lib.days_in_a_row(noon), 0);
+        for back in 1..=3 {
+            lib.practice.insert(day_key(noon - back as f64 * 86400.0), 300.0);
+        }
+        // nothing yet today, then a few seconds, then enough
+        assert_eq!(lib.days_in_a_row(noon), 3);
+        lib.practice.insert(day_key(noon), 5.0);
+        assert_eq!(lib.days_in_a_row(noon), 3);
+        lib.practice.insert(day_key(noon), 90.0);
+        assert_eq!(lib.days_in_a_row(noon), 4);
+        lib.practice.remove(&day_key(noon - 86400.0));
+        assert_eq!(lib.days_in_a_row(noon), 1);
+    }
+
+    #[test]
+    fn only_a_whole_pass_without_mistakes_sets_a_speed() {
+        let mut lib = Library::default();
+        lib.pieces.push(PieceEntry::new("a", None, "A".into(), "", 0.0));
+        lib.record_pass("a", 12, false, Some(1.2));
+        assert_eq!((lib.pieces[0].finishes, lib.pieces[0].fastest, lib.pieces[0].longest_run), (0, None, 12));
+        lib.record_pass("a", 40, true, Some(0.8));
+        lib.record_pass("a", 9, true, None);
+        lib.record_pass("a", 9, true, Some(0.7));
+        assert_eq!((lib.pieces[0].finishes, lib.pieces[0].fastest, lib.pieces[0].longest_run), (3, Some(0.8), 40));
     }
 
     #[test]

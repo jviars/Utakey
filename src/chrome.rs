@@ -12,7 +12,8 @@ use crate::motion::towards;
 use crate::pane::Pane;
 use crate::portrait::draw_orb;
 use crate::progress::{bars_in_words, in_words, passages};
-use crate::render::gfx::{alpha, disc, fill, rgb};
+use crate::render::falling::FallField;
+use crate::render::gfx::{alpha, disc, fill, mix, rgb};
 use crate::render::palette::SOFT;
 use crate::render::piano::PianoLayout;
 use crate::render::sheet::SheetLayout;
@@ -58,6 +59,11 @@ pub struct Chrome {
     lift: f32,
     /// what the mouse is on beneath the line, and where
     said: Option<(f32, String)>,
+    /// the falling notes are held: where the mouse took them, and when in the
+    /// song that was
+    pulled: Option<(f32, f32)>,
+    /// seconds the wheel still counts as turning
+    rolling: f32,
 }
 
 /// seconds before the row at the top gives way to the music
@@ -133,6 +139,40 @@ impl Chrome {
         }
     }
 
+    /// Take hold of the falling notes and pull them down to go on, or push them
+    /// up to go back. The wheel does the same, and the notes go with it.
+    ///
+    /// Not in the middle of a graded pass: every jump begins a new one, and a
+    /// sleeve on the trackpad shouldn't.
+    fn on_notes(&mut self, app: &mut App, ui: &mut Ui, air: Rect, speed: f32) {
+        self.rolling = (self.rolling - ui.step()).max(0.0);
+        if app.mode().scored() && app.is_playing() {
+            self.pulled = None;
+            return;
+        }
+        if ui.pressed(air) {
+            self.pulled = Some((ui.mouse.y, self.scrub.unwrap_or_else(|| app.position())));
+        }
+        self.pulled = self.pulled.filter(|_| ui.down);
+        if let Some((y, from)) = self.pulled {
+            let by = ui.mouse.y - y;
+            if by.abs() > 5.0 || self.scrub.is_some() {
+                self.scrub_to(app, ui, from + by / speed);
+            }
+        } else if ui.wheel() != 0.0 && ui.hovering(air) {
+            self.wind(app, ui, ui.wheel() / speed, 1.0);
+            self.rolling = 0.15;
+        }
+    }
+
+    /// nothing holds the song any more: it goes on from where it was put
+    fn let_go(&mut self, app: &mut App, ui: &Ui) {
+        let held = ui.down || self.rolling > 0.0 || keys::down(KeyCode::Left) || keys::down(KeyCode::Right);
+        if self.scrub.is_some() && !held {
+            self.stop_winding(app);
+        }
+    }
+
     /// before anything answers the mouse: say what floats on top
     pub fn announce(&self, app: &App, ui: &mut Ui, sw: f32, sh: f32) {
         if app.results.is_some() {
@@ -156,8 +196,8 @@ impl Chrome {
         }
     }
 
-    /// let go: land exactly there
-    pub fn stop_winding(&mut self, app: &mut App) {
+    /// land exactly there
+    fn stop_winding(&mut self, app: &mut App) {
         if let Some(to) = self.scrub.take() {
             app.seek(to);
         }
@@ -176,13 +216,16 @@ impl Chrome {
 
     /// `music` is how much of the window's width the music has to itself
     #[allow(clippy::too_many_arguments)]
-    pub fn update_and_draw(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, piano: &PianoLayout, sheet: Option<&SheetLayout>, sw: f32, music: f32) {
+    pub fn update_and_draw(&mut self, app: &mut App, pane: &mut Pane, ui: &mut Ui, piano: &PianoLayout, field: &FallField, sheet: Option<&SheetLayout>, sw: f32, music: f32) {
         if let Some(sheet) = sheet {
             self.on_sheet(app, ui, sheet);
         }
+        self.on_notes(app, ui, Rect::new(0.0, field.ceiling, music, piano.top - field.ceiling), field.speed);
+        standing(app, ui, 16.0, field.ceiling + 14.0);
         count_in(app, ui, sheet, piano, music, HEADER - self.lift);
         self.said = None;
         self.header(app, pane, ui, sw);
+        self.let_go(app, ui);
         if let Some((x, words)) = &self.said {
             ui.tip(words, *x, HEADER + 6.0, sw);
         }
@@ -298,10 +341,8 @@ impl Chrome {
             app.work_on(first, last);
         }
         let seeking = if over.is_some() && self.scrub.is_none() { None } else { ui.drag("seek", track, 6.0) };
-        match seeking {
-            Some(along) => self.scrub_to(app, ui, along * duration),
-            None if !ui.down && self.scrub.is_some() && !keys::down(KeyCode::Left) && !keys::down(KeyCode::Right) => self.stop_winding(app),
-            None => {}
+        if let Some(along) = seeking {
+            self.scrub_to(app, ui, along * duration);
         }
         let position = self.scrub.unwrap_or_else(|| app.position());
         let at = |t: f32| track.x + track.w * (t / duration).clamp(0.0, 1.0);
@@ -369,9 +410,14 @@ impl Chrome {
         let words = x + 114.0;
         ui.text(&format!("{:.0}% of the notes played", pass.accuracy() * 100.0), words, card.y + 101.0, 16.0, Weight::Semi, 1.0);
         ui.text(&format!("{} right, {} missed, {} extra", pass.hits, pass.misses, pass.extras), words, card.y + 125.0, 14.0, Weight::Regular, SOFT);
+        let mut more = Vec::new();
         if !pass.timing_errs.is_empty() {
-            ui.text(&format!("{:.0} ms off the beat on average", pass.mean_abs_timing_ms()), words, card.y + 147.0, 14.0, Weight::Regular, SOFT);
+            more.push(format!("{:.0} ms off the beat", pass.mean_abs_timing_ms()));
         }
+        if pass.longest_run > 1 {
+            more.push(format!("{} in a row", pass.longest_run));
+        }
+        ui.text(&more.join(", "), words, card.y + 147.0, 14.0, Weight::Regular, SOFT);
 
         if has_chart {
             timing_chart(&pass.timing_errs, ui, Rect::new(x, card.y + 192.0, inner, 84.0));
@@ -442,6 +488,23 @@ fn shade(ui: &Ui, rect: Rect, strength: f32) {
     for x in [rect.x, rect.x + rect.w - 2.0] {
         draw_rectangle(x, rect.y, 2.0, rect.h, ui.ink(1.0));
     }
+}
+
+/// How it is going, where you are graded: how much of it was right so far, and
+/// how many in a row.
+fn standing(app: &App, ui: &Ui, x: f32, y: f32) {
+    let pass = &app.practice.pass;
+    if !app.mode().scored() || !app.shows("score") || pass.hits + pass.misses + pass.extras == 0 {
+        return;
+    }
+    let palette = app.palette();
+    let right = format!("{:.0}%", pass.accuracy() * 100.0);
+    let row = if pass.run > 1 { format!("{} in a row", pass.run) } else { String::new() };
+    let (a, b) = (ui.fonts.width(&right, 15.0, Weight::Semi), ui.fonts.width(&row, 13.0, Weight::Regular));
+    let ground = alpha(mix(palette.ground, if palette.is_light() { WHITE } else { BLACK }, 0.15), 0.82);
+    fill(x, y, a + if row.is_empty() { 24.0 } else { b + 34.0 }, 30.0, 10.0, ground);
+    ui.fonts.draw(&right, x + 12.0, y + 20.3, 15.0, Weight::Semi, palette.line());
+    ui.fonts.draw(&row, x + 22.0 + a, y + 19.8, 13.0, Weight::Regular, alpha(palette.line(), 0.72));
 }
 
 /// the beat being counted, large, over where the notes fall

@@ -3,7 +3,7 @@
 
 use super::App;
 use crate::motion::{settle, towards};
-use crate::registry::{HandColours, WallpaperSource, LIGHT, YOUR_THEME};
+use crate::registry::{HandColours, WallpaperSource, DARK, LIGHT, LIKE_SYSTEM, YOUR_THEME};
 use crate::render::palette::Palette;
 use crate::render::theme::{hex, theme, wear, Colours, Theme};
 
@@ -20,7 +20,7 @@ const fn part(id: &'static str, name: &'static str, home: bool) -> Part {
 }
 
 /// none of these is the only way to anything
-pub const PARTS: [Part; 7] = [
+pub const PARTS: [Part; 8] = [
     part("card", "The piece you left off at", true),
     part("search", "Search", true),
     part("recent", "Recent pieces at the side", true),
@@ -28,6 +28,7 @@ pub const PARTS: [Part; 7] = [
     part("names", "Name of the piece", false),
     part("record", "Record button", false),
     part("timeline", "Timeline", false),
+    part("score", "How you are doing, over the notes", false),
 ];
 
 /// going over from one theme to the next
@@ -38,6 +39,21 @@ pub(super) struct Wardrobe {
     along: f32,
     /// your own colours while one of them is still being typed
     draft: Option<Colours>,
+    /// is the computer itself set to dark? And when it was asked last
+    dark_outside: bool,
+    asked_at: Option<f64>,
+}
+
+/// how often to look what the computer wears, in seconds
+const LOOK_OUTSIDE: f64 = 2.0;
+
+/// a theme there is to choose
+pub struct ThemeChoice {
+    pub id: String,
+    pub name: String,
+    /// what it looks like: two for one that is now this, now that, and nothing
+    /// while there is none yet
+    pub looks: Vec<Theme>,
 }
 
 impl App {
@@ -48,10 +64,25 @@ impl App {
 
     /// the one chosen in Settings, if it can be read
     fn your_theme(&self) -> Option<Theme> {
-        if self.settings.theme_id == YOUR_THEME {
-            return self.settings.own_theme.as_ref()?.theme().ok();
-        }
-        self.registry.themes.iter().find(|t| t.id == self.settings.theme_id).map(|t| t.theme)
+        let wanted = match self.settings.theme_id.as_str() {
+            YOUR_THEME => return self.settings.own_theme.as_ref()?.theme().ok(),
+            LIKE_SYSTEM => if self.wardrobe.dark_outside { DARK } else { LIGHT },
+            id => id,
+        };
+        self.registry.themes.iter().find(|t| t.id == wanted).map(|t| t.theme)
+    }
+
+    /// all the themes there are: the two of the app and whichever of them the
+    /// computer wears, those of extensions, and your own
+    pub fn themes(&self) -> Vec<ThemeChoice> {
+        let known = |id: &str| self.registry.themes.iter().find(|t| t.id == id).map(|t| t.theme);
+        let mut all: Vec<ThemeChoice> = self.registry.themes.iter().map(|t| ThemeChoice { id: t.id.clone(), name: t.name.clone(), looks: vec![t.theme] }).collect();
+        let after = all.iter().position(|t| t.id == DARK).map_or(0, |i| i + 1);
+        let both = [LIGHT, DARK].into_iter().filter_map(known).collect();
+        all.insert(after, ThemeChoice { id: LIKE_SYSTEM.into(), name: "System".into(), looks: both });
+        let own = self.settings.own_theme.as_ref().and_then(|own| own.theme().ok());
+        all.push(ThemeChoice { id: YOUR_THEME.into(), name: "Your own".into(), looks: own.into_iter().collect() });
+        all
     }
 
     /// The theme you chose. One that came with an extension you took away
@@ -69,6 +100,7 @@ impl App {
         }
         self.settings.theme_id = id.into();
         self.wardrobe.draft = None;
+        self.wardrobe.asked_at = None;
         self.panels.undress();
         self.unsaved = true;
     }
@@ -91,6 +123,10 @@ impl App {
     /// Once a frame, before anything is drawn. A new theme comes on like the
     /// light of a room, not from one frame to the next.
     pub fn dress(&mut self, step: f32) {
+        let now = macroquad::miniquad::date::now();
+        if self.settings.theme_id == LIKE_SYSTEM && self.wardrobe.asked_at.is_none_or(|at| now - at > LOOK_OUTSIDE) {
+            (self.wardrobe.dark_outside, self.wardrobe.asked_at) = (crate::window::dark_outside(), Some(now));
+        }
         let wanted = self.chosen_theme();
         let wardrobe = &mut self.wardrobe;
         if wardrobe.to != Some(wanted) {

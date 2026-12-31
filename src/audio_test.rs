@@ -23,7 +23,7 @@ mod tests {
 
     #[test]
     fn synthesis_produces_sound() {
-        let sf_bytes: &[u8] = include_bytes!("../assets/TimGM6mb.sf2");
+        let sf_bytes: &[u8] = include_bytes!("../assets/upright-piano.sf2");
         let mut cursor = std::io::Cursor::new(sf_bytes);
         let sf = Arc::new(rustysynth::SoundFont::new(&mut cursor).unwrap());
         let settings = rustysynth::SynthesizerSettings::new(44100);

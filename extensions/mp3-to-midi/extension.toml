@@ -5,6 +5,7 @@ version = "1.0.0"
 kind = "integration"
 description = "Listens to a recording of a piano and writes down the notes, so that you can practise it like any other piece. It all happens on this computer. Transkun is by Yujia Yan, ByteDance's model by Qiuqiang Kong."
 icon = "icon.png"
+colour = "#0fa3b8"
 pictures = ["picture.png"]
 author = "Utakey"
 

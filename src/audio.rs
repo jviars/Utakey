@@ -13,6 +13,7 @@ use crate::input::{Dial, Input};
 use crate::lift::Lift;
 use crate::midi::Score;
 use crate::reverb::{Reverb, Room, Tone};
+use crate::wire::Wire;
 
 /// One moment in the song: a key going down or coming up.
 #[derive(Clone, Copy)]
@@ -178,6 +179,9 @@ pub enum Command {
     /// another piano. The old one is handed back, to be taken apart where
     /// nobody is waiting for sound
     Sound(Box<Synthesizer>, mpsc::Sender<Box<Synthesizer>>),
+    /// Play on the piano at the end of this wire, or here again. What was there
+    /// before is handed back too
+    Wire(Option<Wire>, mpsc::Sender<Option<Wire>>),
 }
 
 /// The shared clock. Everything visual is timed from this.
@@ -339,22 +343,153 @@ pub trait Instrument {
     fn render(&mut self, left: &mut [f32], right: &mut [f32]);
     /// become this one, leaving the old one in its place
     fn become_another(&mut self, _other: &mut Synthesizer) {}
+    /// what is played from now on is heard at this moment
+    fn begin(&mut self, _heard: Instant) {}
 }
 
-/// A piano in a room, with a metronome on it. The metronome has a sound of its
-/// own, since a recording of a grand piano has none and would click with its
-/// keys. Nor does it echo: a click has to be exact.
+/// What there is to play on: the computer's own piano, or the one at the end of
+/// a wire. The metronome always clicks here, where you hear it with either.
+struct Either<I: Instrument> {
+    own: I,
+    wire: Option<Wire>,
+    rate: u32,
+    /// when the sound being made now is heard, and how much of it is made
+    heard: Instant,
+    made: usize,
+}
+
+impl<I: Instrument> Either<I> {
+    fn new(own: I, rate: u32) -> Self {
+        Either { own, wire: None, rate, heard: Instant::now(), made: 0 }
+    }
+
+    /// The wire, if this channel goes that way, and when it is to be there.
+    /// What you play yourself is wanted at once.
+    fn outside(&mut self, channel: i32) -> Option<(&mut Wire, Instant)> {
+        let at = if channel == LIVE_CHANNEL { Instant::now() } else { self.heard + Duration::from_secs_f64(self.made as f64 / self.rate as f64) };
+        self.wire.as_mut().filter(|_| channel != DRUM_CHANNEL).map(|wire| (wire, at))
+    }
+}
+
+impl<I: Instrument> Instrument for Either<I> {
+    fn note_on(&mut self, channel: i32, pitch: i32, vel: i32) {
+        match self.outside(channel) {
+            Some((wire, at)) => wire.note_on(channel, pitch, vel, at),
+            None => self.own.note_on(channel, pitch, vel),
+        }
+    }
+    fn note_off(&mut self, channel: i32, pitch: i32) {
+        match self.outside(channel) {
+            Some((wire, at)) => wire.note_off(channel, pitch, at),
+            None => self.own.note_off(channel, pitch),
+        }
+    }
+    fn release_channel(&mut self, channel: i32) {
+        match self.outside(channel) {
+            Some((wire, at)) => wire.release_channel(channel, at),
+            None => self.own.release_channel(channel),
+        }
+    }
+    fn control(&mut self, channel: i32, which: u8, value: u8) {
+        self.own.control(channel, which, value);
+    }
+    fn bend(&mut self, channel: i32, by: i16) {
+        self.own.bend(channel, by);
+    }
+    fn reset(&mut self) {
+        if let Some((wire, at)) = self.outside(0) {
+            wire.release_all(at);
+        }
+        self.own.reset();
+    }
+    fn colour(&mut self, tone: f32) {
+        self.own.colour(tone);
+    }
+    fn stand_in(&mut self, room: Room, amount: f32) {
+        self.own.stand_in(room, amount);
+    }
+    fn begin(&mut self, heard: Instant) {
+        (self.heard, self.made) = (heard, 0);
+    }
+    fn render(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.own.render(left, right);
+        self.made += left.len();
+    }
+    fn become_another(&mut self, other: &mut Synthesizer) {
+        self.own.become_another(other);
+    }
+}
+
+/// The metronome: a piece of wood that is struck, made here instead of recorded.
+/// A small high one begins the bar, a larger one marks the beats.
+struct Wood {
+    rate: f32,
+    /// what still sounds; there are never more than a few at once
+    struck: [Strike; 4],
+    next: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Strike {
+    pitch: f32,
+    /// 0 once it is over
+    loud: f32,
+    /// in seconds
+    age: f32,
+}
+
+impl Wood {
+    /// what wood sounds of besides its own pitch: how many times higher, how
+    /// strong, and how fast it dies away
+    const TONES: [(f32, f32, f32); 3] = [(1.0, 1.0, 75.0), (2.57, 0.5, 150.0), (4.9, 0.3, 380.0)];
+    const HIGH: f32 = 1130.0;
+    const LOW: f32 = 800.0;
+    /// nothing is left of it after this long
+    const OVER: f32 = 0.16;
+
+    fn new(rate: u32) -> Self {
+        Wood { rate: rate as f32, struck: Default::default(), next: 0 }
+    }
+
+    fn strike(&mut self, pitch: i32, vel: i32) {
+        let loud = 0.085 * (vel as f32 / 127.0).powi(2);
+        self.struck[self.next] = Strike { pitch: if pitch == HIGH_WOOD { Self::HIGH } else { Self::LOW }, loud, age: 0.0 };
+        self.next = (self.next + 1) % self.struck.len();
+    }
+
+    /// add it to what sounds already
+    fn add(&mut self, left: &mut [f32], right: &mut [f32]) {
+        for strike in self.struck.iter_mut().filter(|s| s.loud > 0.0) {
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                let turn = std::f32::consts::TAU * strike.pitch * strike.age;
+                let now: f32 = Self::TONES.iter().map(|(times, strong, dies)| (turn * times).sin() * strong * (-dies * strike.age).exp()).sum();
+                (*l, *r) = (*l + now * strike.loud, *r + now * strike.loud);
+                strike.age += 1.0 / self.rate;
+                if strike.age > Self::OVER {
+                    strike.loud = 0.0;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn hush(&mut self) {
+        self.struck = Default::default();
+    }
+}
+
+/// A piano in a room, with a metronome on it, which doesn't echo: a click has
+/// to be exact.
 struct Piano {
     keys: Synthesizer,
-    clicks: Synthesizer,
+    clicks: Wood,
     tone: Tone,
     room: Reverb,
 }
 
 impl Piano {
-    /// `clicks` are the sounds the metronome is among
-    fn new(keys: &Arc<SoundFont>, clicks: &Arc<SoundFont>, rate: u32) -> Result<Self, String> {
-        Ok(Piano { keys: synth(keys, rate)?, clicks: synth(clicks, rate)?, tone: Tone::new(rate), room: Reverb::new(rate) })
+    fn new(keys: &Arc<SoundFont>, rate: u32) -> Result<Self, String> {
+        Ok(Piano { keys: synth(keys, rate)?, clicks: Wood::new(rate), tone: Tone::new(rate), room: Reverb::new(rate) })
     }
 }
 
@@ -363,8 +498,10 @@ impl Instrument for Piano {
         std::mem::swap(&mut self.keys, other);
     }
     fn note_on(&mut self, channel: i32, pitch: i32, vel: i32) {
-        let on = if channel == DRUM_CHANNEL { &mut self.clicks } else { &mut self.keys };
-        on.note_on(channel, pitch, vel);
+        match channel {
+            DRUM_CHANNEL => self.clicks.strike(pitch, vel),
+            _ => self.keys.note_on(channel, pitch, vel),
+        }
     }
     fn note_off(&mut self, channel: i32, pitch: i32) {
         self.keys.note_off(channel, pitch);
@@ -385,7 +522,7 @@ impl Instrument for Piano {
     fn reset(&mut self) {
         self.keys.reset();
         in_no_room(&mut self.keys);
-        self.clicks.reset();
+        self.clicks.hush();
         self.room.hush();
     }
     fn stand_in(&mut self, room: Room, amount: f32) {
@@ -395,12 +532,7 @@ impl Instrument for Piano {
         self.keys.render(left, right);
         self.tone.change(left, right);
         self.room.add(left, right);
-        let mut click = [[0f32; 256]; 2];
-        for (left, right) in left.chunks_mut(256).zip(right.chunks_mut(256)) {
-            let [l, r] = &mut click;
-            self.clicks.render(&mut l[..left.len()], &mut r[..right.len()]);
-            left.iter_mut().zip(l).chain(right.iter_mut().zip(r)).for_each(|(out, click)| *out += *click);
-        }
+        self.clicks.add(left, right);
     }
 }
 
@@ -418,9 +550,13 @@ impl Instrument for Silence {
     }
 }
 
-/// one tick of the metronome, on wood blocks: high for the bar, low for the beat
+/// the two pieces of wood, by the keys they have on every drum kit
+const HIGH_WOOD: i32 = 76;
+const LOW_WOOD: i32 = 77;
+
+/// one tick of the metronome: high for the bar, low for the beat
 fn tick(instrument: &mut impl Instrument, accent: bool) {
-    let (pitch, vel) = if accent { (76, 88) } else { (77, 58) };
+    let (pitch, vel) = if accent { (HIGH_WOOD, 88) } else { (LOW_WOOD, 58) };
     instrument.note_on(DRUM_CHANNEL, pitch, vel);
 }
 
@@ -443,7 +579,7 @@ fn rings_for(down: u8) -> Option<f32> {
 /// Walks the song and strikes its notes, each on its own sample. Lives on the
 /// audio thread and owns the position; everyone else reads the clock.
 struct Sequencer<I: Instrument> {
-    instrument: I,
+    instrument: Either<I>,
     clock: Arc<Clock>,
     commands: mpsc::Receiver<Command>,
     events: Vec<SeqEvent>,
@@ -492,7 +628,7 @@ impl<I: Instrument> Sequencer<I> {
     fn new(instrument: I, clock: Arc<Clock>, commands: mpsc::Receiver<Command>) -> Self {
         let volume = clock.volume();
         Sequencer {
-            instrument,
+            instrument: Either::new(instrument, clock.rate),
             clock,
             commands,
             events: Vec::new(),
@@ -700,6 +836,12 @@ impl<I: Instrument> Sequencer<I> {
                 self.set_dials();
                 let _ = back.send(piano);
             }
+            Command::Wire(wire, back) => {
+                self.release_song();
+                [LIVE_CHANNEL, EXTRA_CHANNEL].into_iter().for_each(|channel| self.instrument.release_channel(channel));
+                self.ringing.clear();
+                let _ = back.send(std::mem::replace(&mut self.instrument.wire, wire));
+            }
             Command::LiveNote { on: true, pitch, vel } => {
                 self.held |= 1 << (pitch & 127);
                 // it is under a finger again, and no pedal decides about it
@@ -785,7 +927,9 @@ impl<I: Instrument> Sequencer<I> {
         self.clock.asked.store(0, Ordering::Release);
         self.clock.asked_at.store(self.position.to_bits(), Ordering::Release);
         self.clock.flow.store((if flows { tempo as f32 } else { 0.0 }).to_bits(), Ordering::Release);
-        self.clock.asked.store(nanos(Instant::now()), Ordering::Release);
+        let now = Instant::now();
+        self.clock.asked.store(nanos(now), Ordering::Release);
+        self.instrument.begin(now + Duration::from_secs_f32(self.clock.latency().clamp(0.0, 1.0)));
 
         while remaining > 0 {
             let mut chunk = remaining.min(1024);
@@ -870,7 +1014,7 @@ pub fn record(score: &Score, sound_font: &Arc<SoundFont>, rate: u32, take: &Take
     let clock = Arc::new(Clock::new(rate));
     clock.set_room(take.room.0, take.room.1);
     clock.tone.store(take.tone.to_bits(), Ordering::Relaxed);
-    let piano = Piano::new(sound_font, sound_font, rate)?;
+    let piano = Piano::new(sound_font, rate)?;
     let (_commands, rx) = mpsc::channel();
     let frame = |seconds: f32| (seconds.max(0.0) as f64 * rate as f64).round() as u64;
     // quiet enough that the gentle clipper has nothing to do
@@ -929,6 +1073,8 @@ pub struct AudioEngine {
     commands: mpsc::Sender<Command>,
     /// where a piano that was replaced comes back to, and goes no further
     back: (mpsc::Sender<Box<Synthesizer>>, mpsc::Receiver<Box<Synthesizer>>),
+    /// and a wire, which ends with it
+    back_wire: (mpsc::Sender<Option<Wire>>, mpsc::Receiver<Option<Wire>>),
     _stream: Option<cpal::Stream>,
 }
 
@@ -937,6 +1083,11 @@ pub struct AudioEngine {
 pub struct Fingers(mpsc::Sender<Command>);
 
 impl Fingers {
+    #[cfg(test)]
+    pub fn to(commands: mpsc::Sender<Command>) -> Self {
+        Fingers(commands)
+    }
+
     /// false for what makes no sound
     pub fn play(&self, input: Input) -> bool {
         let command = match input {
@@ -969,7 +1120,7 @@ impl AudioEngine {
         let channels = config.channels() as usize;
 
         let clock = Arc::new(Clock::new(rate));
-        let piano = Piano::new(sound_font, sound_font, rate)?;
+        let piano = Piano::new(sound_font, rate)?;
         let (commands, rx) = mpsc::channel();
         let mut sequencer = Sequencer::new(piano, clock.clone(), rx);
         let on_error = clock.clone();
@@ -994,7 +1145,7 @@ impl AudioEngine {
             )
             .map_err(|e| e.to_string())?;
         stream.play().map_err(|e| e.to_string())?;
-        Ok(AudioEngine { clock, silent: false, commands, back: mpsc::channel(), _stream: Some(stream) })
+        Ok(AudioEngine { clock, silent: false, commands, back: mpsc::channel(), back_wire: mpsc::channel(), _stream: Some(stream) })
     }
 
     /// no speakers, no crash: a plain thread keeps the same clock moving
@@ -1017,7 +1168,7 @@ impl AudioEngine {
                 rendered = due;
             }
         });
-        AudioEngine { clock, silent: true, commands, back: mpsc::channel(), _stream: None }
+        AudioEngine { clock, silent: true, commands, back: mpsc::channel(), back_wire: mpsc::channel(), _stream: None }
     }
 
     /// play everything on another piano from now on
@@ -1026,6 +1177,17 @@ impl AudioEngine {
         let piano = synth(sound_font, self.clock.rate)?;
         self.send(Command::Sound(Box::new(piano), self.back.0.clone()));
         Ok(())
+    }
+
+    /// Play on the piano this leads to from now on, or on the computer.
+    pub fn set_wire(&self, wire: Option<Wire>) {
+        self.send(Command::Wire(wire, self.back_wire.0.clone()));
+        self.drop_old_wires();
+    }
+
+    /// what was handed back is taken apart here, where nobody waits for sound
+    pub fn drop_old_wires(&self) {
+        while self.back_wire.1.try_recv().is_ok() {}
     }
 
     /// notes that have nothing to do with the song: pitch, when, how long, both
@@ -1198,7 +1360,7 @@ mod sequencer_tests {
             let clock = Arc::new(Clock::new(48_000));
             let (commands, rx) = mpsc::channel();
             let seq = Sequencer::new(Notebook::default(), clock.clone(), rx);
-            let engine = AudioEngine { clock, silent: true, commands, back: mpsc::channel(), _stream: None };
+            let engine = AudioEngine { clock, silent: true, commands, back: mpsc::channel(), back_wire: mpsc::channel(), _stream: None };
             engine.set_tempo(tempo);
             let jump = engine.announce_jump(0);
             engine.send(Command::SetSong { events, clicks, end: 1_000_000, jump });
@@ -1217,7 +1379,7 @@ mod sequencer_tests {
         for (tempo, want) in [(1.5, 600i64), (1.0, 900), (0.5, 1800)] {
             let mut rig = Rig::new(vec![on(900, 60)], vec![], tempo);
             rig.run(6);
-            let at = rig.seq.instrument.log[0].0 as i64;
+            let at = rig.seq.instrument.own.log[0].0 as i64;
             assert!((at - want).abs() <= 1, "at {tempo}x struck on {at}, wanted {want}");
         }
     }
@@ -1228,7 +1390,7 @@ mod sequencer_tests {
             let events: Vec<_> = (0..300).map(|i| on(i * 23, 60)).collect();
             let mut rig = Rig::new(events, vec![], tempo);
             rig.run(80);
-            assert_eq!(rig.seq.instrument.log.len(), 300, "at {tempo}x");
+            assert_eq!(rig.seq.instrument.own.log.len(), 300, "at {tempo}x");
         }
     }
 
@@ -1237,7 +1399,37 @@ mod sequencer_tests {
         let mut rig = Rig::new(vec![], vec![Click { frame: 700, accent: true }], 1.0);
         rig.engine.set_metronome(true);
         rig.run(3);
-        assert_eq!(rig.seq.instrument.log, vec![(700, DRUM_CHANNEL, 76, true)]);
+        assert_eq!(rig.seq.instrument.own.log, vec![(700, DRUM_CHANNEL, 76, true)]);
+    }
+
+    #[test]
+    fn a_piano_of_your_own_gets_the_music_and_the_clicks_stay_here() {
+        let (wire, sent) = crate::wire::tests::loose();
+        let mut rig = Rig::new(vec![on(0, 60), on(700, 64), off(2000, 60)], vec![Click { frame: 700, accent: true }], 1.0);
+        rig.engine.set_metronome(true);
+        rig.engine.set_wire(Some(wire));
+        let begun = Instant::now();
+        rig.run(1);
+        rig.engine.fingers().play(Input::Key(InputNote { pitch: 72, vel: 70, on: true }));
+        rig.run(1);
+        assert_eq!(rig.seq.instrument.own.log, [(700, DRUM_CHANNEL, 76, true)]);
+        let got: Vec<_> = sent.try_iter().collect();
+        assert_eq!(got.iter().map(|(_, m)| *m).collect::<Vec<_>>(), [[0x90, 60, 90], [0x90, 72, 70], [0x90, 64, 90]]);
+        // as far apart as they are written, though both were handed over at once
+        let apart = (got[2].0 - got[1].0).as_secs_f32();
+        assert!((0.0..0.1).contains(&(got[0].0 - begun).as_secs_f32()) && apart < 700.0 / 48_000.0);
+        // pausing lets go there as well, and so does pulling it out
+        rig.engine.pause();
+        rig.run(1);
+        assert_eq!(sent.try_iter().map(|(_, m)| m).collect::<Vec<_>>(), [[0x80, 60, 0], [0x80, 64, 0]]);
+        rig.engine.set_wire(None);
+        rig.engine.play(None);
+        rig.run(4);
+        rig.engine.drop_old_wires();
+        assert_eq!(sent.try_iter().map(|(_, m)| m).collect::<Vec<_>>(), [[0x80, 72, 0]]);
+        assert!(sent.recv().is_err(), "nobody is at the other end any more");
+        // the pause took one buffer
+        assert_eq!(rig.seq.instrument.own.log.last(), Some(&(2512, 0, 60, false)));
     }
 
     #[test]
@@ -1249,10 +1441,10 @@ mod sequencer_tests {
         // to the sample, by their own clock, which no speed changes
         let rate = 48_000.0f32;
         let at = |seconds: f32| (seconds * rate).round() as usize;
-        assert_eq!(rig.seq.instrument.log, [(0, 3, 67, true), (at(0.01), 3, 64, true), (at(0.03), 3, 64, false)]);
+        assert_eq!(rig.seq.instrument.own.log, [(0, 3, 67, true), (at(0.01), 3, 64, true), (at(0.03), 3, 64, false)]);
         rig.engine.extra_off();
         rig.run(8);
-        assert_eq!(rig.seq.instrument.log.len(), 3, "what was still to come is forgotten");
+        assert_eq!(rig.seq.instrument.own.log.len(), 3, "what was still to come is forgotten");
     }
 
     #[test]
@@ -1262,7 +1454,7 @@ mod sequencer_tests {
         // both hands muted, and you still hear yourself
         rig.engine.set_mute_mask(0b11);
         rig.run(2);
-        assert_eq!(rig.seq.instrument.log, [(500, VOICES[2], 60, true)]);
+        assert_eq!(rig.seq.instrument.own.log, [(500, VOICES[2], 60, true)]);
     }
 
     #[test]
@@ -1271,13 +1463,13 @@ mod sequencer_tests {
         rig.run(2);
         rig.engine.send(Command::SwapEvents(vec![]));
         rig.run(1);
-        assert_eq!(rig.seq.instrument.log.last(), Some(&(1024, 0, 60, false)));
+        assert_eq!(rig.seq.instrument.own.log.last(), Some(&(1024, 0, 60, false)));
         // …but a note the new plan still releases is left ringing
         let mut rig = Rig::new(vec![on(0, 60), off(3000, 60)], vec![], 1.0);
         rig.run(2);
         rig.engine.send(Command::SwapEvents(vec![on(0, 60), off(3000, 60)]));
         rig.run(6);
-        assert_eq!(rig.seq.instrument.log, vec![(0, 0, 60, true), (3000, 0, 60, false)]);
+        assert_eq!(rig.seq.instrument.own.log, vec![(0, 0, 60, true), (3000, 0, 60, false)]);
     }
 
     #[test]
@@ -1286,10 +1478,10 @@ mod sequencer_tests {
         rig.engine.set_hold_frame(1001);
         rig.run(8);
         assert!(rig.engine.clock.is_held());
-        assert!(rig.seq.instrument.log.is_empty(), "the held note waits for you");
+        assert!(rig.seq.instrument.own.log.is_empty(), "the held note waits for you");
         rig.engine.set_hold_frame(u64::MAX);
         rig.run(1);
-        assert_eq!(rig.seq.instrument.log.len(), 1);
+        assert_eq!(rig.seq.instrument.own.log.len(), 1);
     }
 
     #[test]
@@ -1312,7 +1504,7 @@ mod sequencer_tests {
         rig.run(4);
         assert!(!rig.engine.clock.is_playing());
         assert_eq!(rig.engine.clock.frames(), 1_000_000.0);
-        assert!(rig.seq.instrument.log.iter().any(|l| !l.3), "its last key is let go");
+        assert!(rig.seq.instrument.own.log.iter().any(|l| !l.3), "its last key is let go");
     }
 
     const BAR: Lead = Lead { beats: 4, beat: 500.0, at: 0, into: 0.0 };
@@ -1327,7 +1519,7 @@ mod sequencer_tests {
             assert!(rig.engine.clock.lead_seconds() > 0.0 && rig.engine.clock.seconds() == 0.0);
             rig.run(12);
             let beat = |n: usize, pitch| (n * wait, DRUM_CHANNEL, pitch, true);
-            assert_eq!(rig.seq.instrument.log, vec![beat(0, 76), beat(1, 77), beat(2, 77), beat(3, 77), (4 * wait, 0, 60, true)], "at {tempo}x");
+            assert_eq!(rig.seq.instrument.own.log, vec![beat(0, 76), beat(1, 77), beat(2, 77), beat(3, 77), (4 * wait, 0, 60, true)], "at {tempo}x");
             assert_eq!(rig.engine.clock.lead_seconds(), 0.0);
         }
     }
@@ -1340,7 +1532,7 @@ mod sequencer_tests {
         rig.engine.pause();
         rig.engine.play(Some(lead));
         rig.run(6);
-        let log: Vec<_> = rig.seq.instrument.log.iter().map(|l| (l.0, l.2)).collect();
+        let log: Vec<_> = rig.seq.instrument.own.log.iter().map(|l| (l.0, l.2)).collect();
         assert_eq!(log, [(0, 77), (500, 77), (1000, 76), (1500, 77), (2000, 77), (2250, 60)]);
         // what is shown while it counts: three, four, one, two, three
         let shown: Vec<u32> = [2250.0, 1700.0, 1250.0, 750.0, 200.0].into_iter().map(|left| lead.counted(left)).collect();
@@ -1377,7 +1569,7 @@ mod sequencer_tests {
             let mut rig = looping(None, tempo);
             rig.run(40);
             let turn = (4800.0 / tempo) as usize;
-            let struck: Vec<_> = rig.seq.instrument.log.iter().map(|l| (l.0, l.2)).collect();
+            let struck: Vec<_> = rig.seq.instrument.own.log.iter().map(|l| (l.0, l.2)).collect();
             let want: Vec<_> = (0..struck.len()).map(|i| (i * turn, 60)).collect();
             assert!(struck.len() >= 3);
             assert_eq!(struck, want, "at {tempo}x");
@@ -1389,7 +1581,7 @@ mod sequencer_tests {
     fn a_loop_can_count_in_each_time_round() {
         let mut rig = looping(Some(BAR), 1.0);
         rig.run(20);
-        let struck: Vec<_> = rig.seq.instrument.log.iter().map(|l| (l.0, l.2)).collect();
+        let struck: Vec<_> = rig.seq.instrument.own.log.iter().map(|l| (l.0, l.2)).collect();
         assert_eq!(struck, [(0, 60), (4800, 76), (5300, 77), (5800, 77), (6300, 77), (6800, 60)]);
     }
 
@@ -1398,7 +1590,7 @@ mod sequencer_tests {
         let mut rig = looping(None, 1.0);
         rig.engine.seek(0.2);
         rig.run(4);
-        assert_eq!(rig.seq.instrument.log, vec![(0, 0, 62, true)]);
+        assert_eq!(rig.seq.instrument.own.log, vec![(0, 0, 62, true)]);
         assert_eq!(rig.engine.clock.laps(), 0);
         // but a loop up to the end of the piece is never stepped over
         let mut rig = looping(None, 1.0);
@@ -1410,16 +1602,15 @@ mod sequencer_tests {
     }
 
     fn bundled() -> Arc<SoundFont> {
-        Arc::new(SoundFont::new(&mut std::fs::File::open("assets/TimGM6mb.sf2").unwrap()).unwrap())
+        Arc::new(SoundFont::new(&mut std::fs::File::open("assets/upright-piano.sf2").unwrap()).unwrap())
     }
 
     #[test]
     fn a_room_is_what_the_synthesizer_would_have_made_of_it() {
-        // it was always there before it could be chosen, at 40 of 127 and the
-        // 7 % this piano asks for itself
+        // it was always there before it could be chosen, at 40 of 127
         let sound_font = bundled();
-        let (mut before, mut now) = (Synthesizer::new(&sound_font, &SynthesizerSettings::new(48_000)).unwrap(), Piano::new(&sound_font, &sound_font, 48_000).unwrap());
-        now.stand_in(Room::Room, 40.0 / 127.0 + 0.07);
+        let (mut before, mut now) = (Synthesizer::new(&sound_font, &SynthesizerSettings::new(48_000)).unwrap(), Piano::new(&sound_font, 48_000).unwrap());
+        now.stand_in(Room::Room, 40.0 / 127.0);
         let buffers = || (vec![0f32; 48_000], vec![0f32; 48_000]);
         // until it has slid there
         now.render(&mut buffers().0, &mut buffers().1);
@@ -1440,7 +1631,7 @@ mod sequencer_tests {
         let mut rig = Rig::new(vec![], vec![], 1.0);
         let said = |rig: &mut Rig| {
             rig.run(1);
-            std::mem::take(&mut rig.seq.instrument.log).into_iter().map(|(_, _, pitch, on)| (pitch, on)).collect::<Vec<_>>()
+            std::mem::take(&mut rig.seq.instrument.own.log).into_iter().map(|(_, _, pitch, on)| (pitch, on)).collect::<Vec<_>>()
         };
         let key = |rig: &Rig, on, pitch| rig.engine.fingers().play(Input::Key(InputNote { pitch, vel: 90, on }));
         let middle = |rig: &Rig, down| rig.engine.fingers().play(Input::Sostenuto(down));
@@ -1462,10 +1653,15 @@ mod sequencer_tests {
 
     #[test]
     fn a_sound_keeps_the_chorus_it_asks_for() {
-        let sound_font = bundled();
-        let named = |patch| sound_font.get_presets().iter().find(|p| (p.get_bank_number(), p.get_patch_number()) == (0, patch)).unwrap();
-        assert!(!wants_chorus(&sound_font, named(0)), "a grand piano has none");
-        assert!((1..128).any(|patch| sound_font.get_presets().iter().any(|p| p.get_patch_number() == patch && wants_chorus(&sound_font, p))));
+        let plain = bundled();
+        assert!(!wants_chorus(&plain, &plain.get_presets()[0]), "an upright piano has none");
+        // the same piano, asking for one instead of saying how it is damped
+        let mut file = std::fs::read("assets/upright-piano.sf2").unwrap();
+        let first = file.windows(4).position(|w| w == b"igen").unwrap() + 8;
+        assert_eq!(file[first..first + 2], [38, 0]);
+        file[first..first + 4].copy_from_slice(&[15, 0, 0xF4, 0x01]);
+        let sound_font = Arc::new(SoundFont::new(&mut std::io::Cursor::new(file)).unwrap());
+        assert!(wants_chorus(&sound_font, &sound_font.get_presets()[0]));
         // and where there is no room, there is none, though it does both
         let mut settings = SynthesizerSettings::new(24_000);
         let ringing = |settings: &SynthesizerSettings, dry: bool| {
@@ -1515,7 +1711,7 @@ mod sequencer_tests {
     /// what is struck and let go in this many buffers, and when
     fn heard(rig: &mut Rig, buffers: usize) -> Vec<(usize, i32, bool)> {
         rig.run(buffers);
-        std::mem::take(&mut rig.seq.instrument.log).into_iter().map(|(at, _, pitch, on)| (at, pitch, on)).collect()
+        std::mem::take(&mut rig.seq.instrument.own.log).into_iter().map(|(at, _, pitch, on)| (at, pitch, on)).collect()
     }
 
     #[test]
@@ -1556,7 +1752,7 @@ mod sequencer_tests {
                 rig.engine.fingers().play(Input::Pedal(down + (i % 2) as u8));
                 rig.run(1);
             }
-            rig.seq.instrument.log.iter().find(|l| !l.3).map(|l| l.0 as f32 / 48_000.0)
+            rig.seq.instrument.own.log.iter().find(|l| !l.3).map(|l| l.0 as f32 / 48_000.0)
         };
         assert_eq!(after(10), Some(0.0));
         let (little, half) = (after(30).unwrap(), after(55).unwrap());
@@ -1605,7 +1801,7 @@ mod sequencer_tests {
     fn a_control_reaches_the_piano() {
         let sound_font = bundled();
         let loudness = |expression: u8, tone: f32| {
-            let mut piano = Piano::new(&sound_font, &sound_font, 48_000).unwrap();
+            let mut piano = Piano::new(&sound_font, 48_000).unwrap();
             piano.control(LIVE_CHANNEL, Dial::Expression.number(), expression);
             piano.colour(tone);
             piano.note_on(LIVE_CHANNEL, 100, 100);
@@ -1618,12 +1814,12 @@ mod sequencer_tests {
         let (plain, high) = loudness(127, 0.0);
         assert!(loudness(40, 0.0).0 < plain * 0.3);
         let (bright, dark) = (loudness(127, 1.0).1 / high, loudness(127, -1.0).1 / high);
-        assert!(bright > 1.4 && dark < 0.8, "{bright} and {dark}");
+        assert!(bright > 1.4 && dark < 0.85, "{bright} and {dark}");
     }
 
     #[test]
     fn another_sound_takes_over_while_the_music_plays() {
-        let mut file = std::fs::read("assets/TimGM6mb.sf2").unwrap();
+        let mut file = std::fs::read("assets/upright-piano.sf2").unwrap();
         let read = |file: &[u8]| Arc::new(SoundFont::new(&mut std::io::Cursor::new(file)).unwrap());
         let piano = read(&file);
         // the same instrument with nothing recorded in it
@@ -1634,8 +1830,8 @@ mod sequencer_tests {
 
         let clock = Arc::new(Clock::new(48_000));
         let (commands, rx) = mpsc::channel();
-        let mut seq = Sequencer::new(Piano::new(&piano, &piano, 48_000).unwrap(), clock.clone(), rx);
-        let engine = AudioEngine { clock, silent: true, commands, back: mpsc::channel(), _stream: None };
+        let mut seq = Sequencer::new(Piano::new(&piano, 48_000).unwrap(), clock.clone(), rx);
+        let engine = AudioEngine { clock, silent: true, commands, back: mpsc::channel(), back_wire: mpsc::channel(), _stream: None };
         let jump = engine.announce_jump(0);
         let events = (0..40).map(|i| on(i * 12_000, 60)).collect();
         engine.send(Command::SetSong { events, clicks: vec![], end: 1_000_000, jump });
@@ -1648,13 +1844,44 @@ mod sequencer_tests {
         assert!(loudest() > 0.01);
         engine.set_sound(&mute).unwrap();
         assert_eq!(loudest(), 0.0);
-        // which has no wood blocks either, and still the metronome clicks
+        // and still the metronome clicks
         engine.play(Some(Lead { beats: 4, beat: 12_000.0, at: 0, into: 0.0 }));
         assert!(loudest() > 0.01);
         engine.set_sound(&piano).unwrap();
         assert!(loudest() > 0.01);
         // and the music went on meanwhile
         assert!((engine.clock.seconds() - 3.0).abs() < 0.1, "at {}", engine.clock.seconds());
+    }
+
+    #[test]
+    fn a_key_held_down_dies_away() {
+        for pitch in [24, 40, 60] {
+            let mut piano = Piano::new(&bundled(), 16_000).unwrap();
+            piano.note_on(0, pitch, 100);
+            let mut second = || {
+                let (mut l, mut r) = (vec![0f32; 16_000], vec![0f32; 16_000]);
+                piano.render(&mut l, &mut r);
+                l.iter().map(|s| s * s).sum::<f32>().sqrt()
+            };
+            let heard: Vec<f32> = (0..26).map(|_| second()).collect();
+            assert!(heard[4] > heard[0] * 0.01, "{pitch} is over too soon: {heard:?}");
+            assert!(heard[25] < heard[0] * 0.001, "{pitch} hums on: {heard:?}");
+        }
+    }
+
+    #[test]
+    fn the_metronome_is_short_and_loudest_on_the_bar() {
+        let struck = |accent| {
+            let mut wood = Piano::new(&bundled(), 48_000).unwrap();
+            tick(&mut wood, accent);
+            let (mut l, mut r) = (vec![0f32; 12_000], vec![0f32; 12_000]);
+            wood.render(&mut l, &mut r);
+            let loudest = |part: &[f32]| part.iter().fold(0f32, |most, s| most.max(s.abs()));
+            assert!(l[0].abs() < 0.001 && loudest(&l[..240]) == loudest(&l), "it begins at once, and doesn't crackle");
+            assert!(loudest(&l[3_000..]) < loudest(&l) * 0.02 && loudest(&l[9_000..]) == 0.0, "it is over before the next");
+            loudest(&l)
+        };
+        assert!(struck(true) > struck(false) * 1.5);
     }
 
     #[test]

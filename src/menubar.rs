@@ -4,7 +4,7 @@
 
 use macroquad::prelude::KeyCode;
 
-use crate::app::{App, Place, Place as Room, Reply, Screen};
+use crate::app::{App, Place, Place as Room, Screen};
 use crate::cards::{self, Card};
 use crate::keys;
 use crate::labels::LabelKind;
@@ -62,6 +62,7 @@ pub enum Command {
     /// turn an extension on or off
     Switch(String),
     NewSong,
+    Exercises,
     Extensions,
     AddExtension,
     MakeExtension,
@@ -88,7 +89,7 @@ impl Command {
         let word = |word: String| word.to_lowercase();
         match self {
             Command::Settings => "settings".into(),
-            Command::SettingsAt(tab) => format!("settings:{}", word(tab.name().into())),
+            Command::SettingsAt(tab) => format!("settings:{}", tab.id()),
             Command::Open => "open_file".into(),
             Command::Progress => "progress".into(),
             Command::Rename => "rename".into(),
@@ -128,6 +129,7 @@ impl Command {
             Command::Act(extension, action) => format!("action:{extension}/{action}"),
             Command::Switch(extension) => format!("switch:{extension}"),
             Command::NewSong => "new_song".into(),
+            Command::Exercises => "exercises".into(),
             Command::Extensions => "extensions".into(),
             Command::AddExtension => "add_extension".into(),
             Command::MakeExtension => "make_extension".into(),
@@ -181,6 +183,19 @@ impl Key {
     /// with Shift: these are left to extensions, but for Z
     const fn shift(letter: char) -> Key {
         Key { shift: true, ..Key::of(letter) }
+    }
+
+    /// what is written on the keys to press, one by one
+    fn caps(&self) -> Vec<String> {
+        let mac = cfg!(target_os = "macos");
+        let held = [(self.control, "Ctrl"), (self.option, "Option"), (self.shift, "Shift"), (true, if mac { "Cmd" } else { "Ctrl" })];
+        let letter = match self.letter {
+            LEFT => "Left".into(),
+            UP => "Up".into(),
+            DOWN => "Down".into(),
+            letter => letter.to_uppercase().to_string(),
+        };
+        held.iter().filter(|(on, _)| *on).map(|(_, name)| name.to_string()).chain([letter]).collect()
     }
 
     /// was it pressed just now, as the app itself hears it?
@@ -288,6 +303,7 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     let mut file = vec![
         item("New Song…", NewSong).key(Key::of('n')),
         item("New Studio Song", StudioSong),
+        item("Scales and Exercises…", Exercises),
         item("Open…", Open).key(Key::of('o')),
         Entry::Line,
         item("Progress", Progress).when(studio.is_none()),
@@ -300,13 +316,13 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     });
     file.extend([item("Keep What I Just Played", KeepPlaying).when(app.memory.has_music()), Entry::Line, Entry::System(System::Close)]);
     // what was just removed comes first, then the last step in the Studio
-    let undo = app.notice().is_some_and(|told| matches!(told.reply, Reply::Undo | Reply::UndoSong));
+    let undo = app.notice().and_then(|told| told.reply.undoes());
     let step = |name: Option<&str>| name.filter(|_| !typing).map(str::to_string);
     let (back, forth) = (step(studio.and_then(|w| w.undoes())), step(studio.and_then(|w| w.redoes())));
     let named = |word: &str, step: &Option<String>| step.as_ref().map_or(word.into(), |step| format!("{word} {}", title_case(step)));
     let picked = studio.is_some_and(|w| w.picked != Picked::Nothing) && !typing;
     let mut edit = vec![
-        item(if undo { "Undo Remove".into() } else { named("Undo", &back) }, Undo).key(Key::of('z')).when(undo || back.is_some()),
+        item(undo.map_or_else(|| named("Undo", &back), str::to_string), Undo).key(Key::of('z')).when(undo.is_some() || back.is_some()),
         item(named("Redo", &forth), Redo).when(forth.is_some()),
         Entry::Line,
         item("Cut", Cut).key(Key::of('x')).when(typing || picked),
@@ -334,9 +350,8 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     }
 
     let names = LabelKind::note_choices().map(|kind| item(kind.name(), NoteNames(kind)).ticked(kind == set.note_labels));
-    let own = set.own_theme.is_some().then_some(("Your Own", YOUR_THEME));
-    let themes = app.registry.themes.iter().map(|t| (t.name.as_str(), t.id.as_str())).chain(own);
-    let themes = themes.map(|(name, id)| item(name, Theme(id.into())).ticked(id == app.theme_id()));
+    let themes = app.themes().into_iter().filter(|t| !t.looks.is_empty());
+    let themes = themes.map(|t| item(if t.id == YOUR_THEME { "Your Own".into() } else { t.name }, Theme(t.id.clone())).ticked(t.id == app.theme_id()));
     let papers = app.registry.wallpapers.iter().map(|w| item(&w.name, Wallpaper(w.id.clone())).ticked(w.id == set.wallpaper_id));
     let view = vec![
         item("Sheet Music", SheetMusic).key(Key::of('1')).ticked(set.sheet_music),
@@ -416,7 +431,7 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     ]);
 
     let window = vec![Entry::System(System::Minimize), Entry::System(System::Zoom), Entry::Line, Entry::System(System::Front)];
-    let help = vec![item("Playing on This Keyboard", SettingsAt(Tab::Keyboard)), item("Making Extensions", MakeExtension), item("Show Your Files", Files)];
+    let help = vec![item("Keyboard Shortcuts", SettingsAt(Tab::Shortcuts)), item("Playing on This Keyboard", SettingsAt(Tab::Keyboard)), item("Making Extensions", MakeExtension), item("Show Your Files", Files)];
     let mut all = vec![
         menu("Utakey", ours),
         menu("File", file),
@@ -486,6 +501,52 @@ pub fn keyed(menus: &[Menu]) -> Option<Command> {
     menus.iter().find_map(|menu| look(&menu.lines))
 }
 
+/// what a line of a menu does, and the keys for it
+pub type WithKeys = (String, Vec<String>);
+
+/// The keys of the menus, menu by menu: what each does, and what to press.
+pub fn shortcuts(menus: &[Menu]) -> Vec<(String, Vec<WithKeys>)> {
+    fn gather(lines: &[Entry], into: &mut Vec<(String, Vec<String>)>) {
+        for line in lines {
+            match line {
+                Entry::Item { name, does, key: Some(key), .. } => into.push((always(name, does), key.caps())),
+                Entry::More { lines, .. } => gather(lines, into),
+                // these only have keys where there is a menu bar
+                Entry::System(what) if cfg!(target_os = "macos") => {
+                    let (name, key) = match what {
+                        System::Hide => ("Hide Utakey", Key::of('h')),
+                        System::Quit => ("Quit", Key::of('q')),
+                        System::Close => ("Close the window", Key::of('w')),
+                        System::Minimize => ("Put the window in the Dock", Key::of('m')),
+                        System::FullScreen(_) => ("Fill the screen", Key { control: true, ..Key::of('f') }),
+                        _ => continue,
+                    };
+                    into.push((name.into(), key.caps()));
+                }
+                _ => {}
+            }
+        }
+    }
+    let of = |menu: &Menu| {
+        let mut keys = Vec::new();
+        gather(&menu.lines, &mut keys);
+        (menu.name.clone(), keys)
+    };
+    menus.iter().map(of).filter(|(_, keys)| !keys.is_empty()).collect()
+}
+
+/// What a line does whatever is going on: its name may be about right now.
+fn always(name: &str, does: &Command) -> String {
+    match does {
+        Command::Undo => "Undo".into(),
+        Command::Redo => "Redo".into(),
+        Command::Play => "Play and pause".into(),
+        Command::Record => "Record yourself, and stop".into(),
+        Command::Find => "Find a piece, or a setting in Settings".into(),
+        _ => name.trim_end_matches('…').into(),
+    }
+}
+
 /// the piece you are in, or on Home the one at the top
 fn here(app: &App) -> String {
     if app.screen == Screen::Player { app.song.piece_id.clone() } else { app.library.current_id.clone() }
@@ -514,7 +575,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
                 ui.type_in("rename-title");
             }
         }
-        Command::Undo if app.is_lent() && !app.notice().is_some_and(|told| matches!(told.reply, Reply::Undo | Reply::UndoSong)) => app.studio_step(false),
+        Command::Undo if app.is_lent() && app.notice().and_then(|told| told.reply.undoes()).is_none() => app.studio_step(false),
         Command::Undo => app.answer_notice(),
         Command::Redo => app.studio_step(true),
         Command::Cut | Command::Copy | Command::Paste if !ui.typing() => app.edit_song(&command),
@@ -546,8 +607,9 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
             app.or_say(|app| if end == "mid" { app.song_to_midi(&to) } else { app.song_to_sound(&to) });
         }
         Command::ToPieces => app.or_say(|app| app.song_to_piece().map(|_| ())),
+        // in Settings it is a setting that is looked for
+        Command::Find if pane.is_open() => pane.seek(ui),
         Command::Find => {
-            pane.close();
             if app.screen == Screen::Player {
                 app.go_home();
             }
@@ -624,6 +686,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
             }
         }
         Command::NewSong => app.card = Some(Card::NewSong),
+        Command::Exercises => app.card = Some(Card::Exercise(app.exercise)),
         Command::Extensions => pane.open_extension(None),
         Command::AddExtension => add_extension(app),
         Command::MakeExtension => pane.open_making(),
@@ -679,5 +742,15 @@ mod tests {
         let on = |line: &Entry| matches!(line, Entry::Item { on: true, .. });
         assert!(!on(&lines[0]) && on(&lines[1]));
         assert!(matches!(&lines[2], Entry::More { lines, .. } if !on(&lines[0])));
+    }
+
+    #[test]
+    fn a_key_is_written_as_it_is_pressed() {
+        let lines = vec![item("Undo Move Notes", Command::Undo).key(Key::of('z')), item("Home", Command::Home), more("More", vec![item("Again…", Command::Redo).key(Key::shift('z')), item("Open…", Command::Open).key(Key::of(UP))])];
+        let command = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let all = shortcuts(&[Menu { name: "Edit".into(), lines }, Menu { name: "None".into(), lines: vec![] }]);
+        assert_eq!(all.len(), 1);
+        let written: Vec<String> = all[0].1.iter().map(|(name, caps)| format!("{name}: {}", caps.join(" "))).collect();
+        assert_eq!(written, [format!("Undo: {command} Z"), format!("Redo: Shift {command} Z"), format!("Open: {command} Up")]);
     }
 }

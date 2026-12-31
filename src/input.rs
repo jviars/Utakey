@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::Fingers;
 use crate::midi::{SOFTLY, SOFT_PEDAL, SOSTENUTO_PEDAL, SUSTAIN_PEDAL};
+use crate::wire::same_piano;
 
 /// one key going down or coming up, from any source
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +244,9 @@ impl Common {
 
 /// what one keyboard has down, to let go of when it is unplugged
 struct Keyboard {
+    /// It is the piano the music is sent to: it sounds its own keys, and would
+    /// strike them twice if they came back to it
+    itself: bool,
     keys: u128,
     /// those of them that were sounded from here
     aloud: u128,
@@ -254,7 +258,7 @@ struct Keyboard {
 
 impl Default for Keyboard {
     fn default() -> Self {
-        Keyboard { keys: 0, aloud: 0, values: [0; 128], known: 0, pressed: None }
+        Keyboard { itself: false, keys: 0, aloud: 0, values: [0; 128], known: 0, pressed: None }
     }
 }
 
@@ -275,7 +279,7 @@ impl Keyboard {
             self.keys = if note.on { self.keys | key } else { self.keys & !key };
             self.aloud = if note.on && aloud { self.aloud | key } else { self.aloud & !key };
         }
-        let sounded = aloud && common.fingers.as_ref().is_some_and(|fingers| fingers.play(input));
+        let sounded = self.itself || aloud && common.fingers.as_ref().is_some_and(|fingers| fingers.play(input));
         common.queue(input, sounded);
     }
 
@@ -419,6 +423,8 @@ pub struct InputHub {
     listening: Vec<Listening>,
     /// didn't answer, by id. Asked again once they were gone
     refused: Vec<String>,
+    /// the piano the music is sent to, if there is one
+    outside: Option<String>,
     /// the pitch each typing key is sounding. Shifting the octave while a key
     /// is down must not change which note its release lets go
     typing: HashMap<KeyCode, u8>,
@@ -430,7 +436,7 @@ const NAME: &str = "utakey";
 impl InputHub {
     /// what is played goes through `fingers` to be heard, if there are any
     pub fn new(fingers: Option<Fingers>) -> Self {
-        InputHub { common: Arc::new(Common::new(fingers)), asker: None, listening: Vec::new(), refused: Vec::new(), typing: HashMap::new() }
+        InputHub { common: Arc::new(Common::new(fingers)), asker: None, listening: Vec::new(), refused: Vec::new(), outside: None, typing: HashMap::new() }
     }
 
     /// every keyboard the system can see right now, by its id
@@ -490,7 +496,8 @@ impl InputHub {
     }
 
     fn listen(&self, port: &midir::MidiInputPort, name: &str) -> Option<Listening> {
-        let keyboard = Arc::new(Mutex::new(Keyboard::default()));
+        let itself = self.outside.as_ref().is_some_and(|outside| same_piano(outside, name));
+        let keyboard = Arc::new(Mutex::new(Keyboard { itself, ..Default::default() }));
         let (heard, common) = (keyboard.clone(), self.common.clone());
         let hears = move |_: u64, message: &[u8], _: &mut ()| {
             if let Ok(mut keyboard) = heard.lock() {
@@ -499,6 +506,16 @@ impl InputHub {
         };
         let connection = midir::MidiInput::new(NAME).ok()?.connect(port, "utakey-in", hears, ()).ok()?;
         Some(Listening { id: port.id(), name: name.to_string(), keyboard, _connection: connection })
+    }
+
+    /// The music is sent to this piano from now on, or to none.
+    pub fn set_outside(&mut self, outside: Option<String>) {
+        for heard in &self.listening {
+            if let Ok(mut keyboard) = heard.keyboard.lock() {
+                keyboard.itself = outside.as_ref().is_some_and(|outside| same_piano(outside, &heard.name));
+            }
+        }
+        self.outside = outside;
     }
 
     /// try the ones that didn't answer once more
@@ -645,6 +662,21 @@ mod tests {
         assert_eq!(heard(&[&[0xFE], &[0xF8], &[0xC0, 4], &[0xB0, 20, 90], &[0xD0, 50], &[]]), []);
         let buttons = heard(&[&[0xFA], &[0xFC], &[0xF0, 0x7F, 0x7F, 0x06, 0x06, 0xF7], &[0xF0, 0x7F, 0x00, 0x06, 0x02, 0xF7]]);
         assert_eq!(buttons, [Input::Do(Act::Play), Input::Do(Act::Stop), Input::Do(Act::Record), Input::Do(Act::Play)]);
+    }
+
+    #[test]
+    fn the_piano_that_plays_the_music_gets_none_of_its_own_keys_back() {
+        let (sent, played) = std::sync::mpsc::channel();
+        let common = Common::new(Some(Fingers::to(sent)));
+        common.aloud.store(true, Ordering::Relaxed);
+        let mut keyboard = Keyboard { itself: true, ..Default::default() };
+        [[0x90, 60, 100], [0xB0, 64, 127], [0x80, 60, 0]].iter().for_each(|message| keyboard.hear(message, &common));
+        let arrived = std::mem::take(&mut *common.queue.lock().unwrap());
+        assert!(arrived.len() == 3 && arrived.iter().all(|a| a.sounded), "it is heard, and sounds by itself");
+        assert_eq!(played.try_iter().count(), 0);
+        // while any other keyboard plays on it
+        Keyboard::default().hear(&[0x90, 60, 100], &common);
+        assert_eq!(played.try_iter().count(), 1);
     }
 
     #[test]

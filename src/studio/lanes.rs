@@ -11,7 +11,7 @@ use crate::app::studio::GRIDS;
 use crate::app::App;
 use crate::chords::Key;
 use crate::input::InputNote;
-use crate::keys;
+use crate::keys::{self, shift};
 use crate::midi::{fence, Hand};
 use crate::motion::towards;
 use crate::render::gfx::{clip_to, fade, fill, mix, rgb, smooth, Shape};
@@ -168,10 +168,6 @@ impl Default for Lanes {
             shows: 32.0,
         }
     }
-}
-
-fn shift() -> bool {
-    keys::down(KeyCode::LeftShift) || keys::down(KeyCode::RightShift)
 }
 
 fn option() -> bool {

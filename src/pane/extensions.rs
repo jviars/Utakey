@@ -11,7 +11,7 @@ use crate::cards::Card;
 use crate::extension::{Action, Extension, Source};
 use crate::fields;
 use crate::panels::draw_badge;
-use crate::render::gfx::{disc, fade, Shape};
+use crate::render::gfx::{disc, fade, mix, Shape};
 use crate::render::palette::SOFT;
 use crate::render::words::Weight;
 use crate::render::theme::theme;
@@ -56,6 +56,20 @@ fn back(page: &mut Page) -> bool {
     page.ui.clicked(rect)
 }
 
+/// The extensions that fit what is looked for in Settings. Gives the one whose
+/// page should open.
+pub(super) fn found(app: &mut App, page: &mut Page) -> Option<String> {
+    let mut open = None;
+    for extension in app.extensions.clone() {
+        let mut names = vec![extension.name.as_str(), &extension.description, &extension.brings];
+        names.extend(extension.settings.iter().map(|field| field.label.as_str()));
+        if page.finds(&names) && row(app, page, &extension) {
+            open = Some(extension.id);
+        }
+    }
+    open
+}
+
 fn all(app: &mut App, page: &mut Page) -> Option<View> {
     let mut next = None;
     page.note("Programs and packs that add to the player: ways to practise, sounds, wallpapers, pieces, and whatever else somebody thinks of.");
@@ -81,6 +95,12 @@ fn all(app: &mut App, page: &mut Page) -> Option<View> {
     next
 }
 
+/// the page's own grey with some of an extension's colour in it
+pub(super) fn tinted(ground: Color, extension: &Extension, much: f32) -> Color {
+    // in the dark it takes more to be seen
+    mix(ground, extension.tint(), if theme().is_dark() { much * 1.6 } else { much })
+}
+
 /// true if its page should open
 fn row(app: &mut App, page: &mut Page, extension: &Extension) -> bool {
     const TALL: f32 = 66.0;
@@ -92,9 +112,9 @@ fn row(app: &mut App, page: &mut Page, extension: &Extension) -> bool {
     let row = Rect::new(x - 10.0, y, w + 20.0, TALL - 2.0);
     let hover = ui.hover(row);
     if hover > 0.0 {
-        Shape::new(row, 12.0).fill(fade(theme().panel, hover));
+        Shape::new(row, 12.0).fill(fade(tinted(theme().panel, extension, 0.08), hover));
     }
-    draw_badge(ui, app.badges.of(extension).as_ref(), &extension.name, Rect::new(x, y + 12.0, 40.0, 40.0));
+    draw_badge(ui, app.badges.of(extension).as_ref(), extension, Rect::new(x, y + 12.0, 40.0, 40.0), 0.35 + 0.65 * hover);
     let left = x + 54.0;
     let room = w - 54.0 - if runs { 62.0 } else { 26.0 };
     ui.text(&ui.fonts.fit(&extension.name, 15.0, Weight::Semi, room), left, y + 28.0, 15.0, Weight::Semi, 1.0);
@@ -123,7 +143,7 @@ pub(super) fn flip(app: &mut App, extension: &Extension, on: bool) {
 }
 
 pub fn add(app: &mut App) {
-    if let Some(file) = rfd::FileDialog::new().add_filter("Extensions", &["spext"]).pick_file() {
+    if let Some(file) = rfd::FileDialog::new().add_filter("Extensions", &["utaext"]).pick_file() {
         app.or_say(|app| app.add_extension(&file));
     }
 }
@@ -154,7 +174,7 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) -> Option<View> 
     // ---- what it is ----
     let ui = &mut *page.ui;
     let (x, y, w) = (page.x, page.y, page.w);
-    draw_badge(ui, app.badges.of(extension).as_ref(), &extension.name, Rect::new(x, y, 52.0, 52.0));
+    draw_badge(ui, app.badges.of(extension).as_ref(), extension, Rect::new(x, y, 52.0, 52.0), 0.8);
     let room = w - 68.0 - if extension.program.is_some() { 62.0 } else { 0.0 };
     ui.text(&ui.fonts.fit(&extension.name, 20.0, Weight::Semi, room), x + 68.0, y + 23.0, 20.0, Weight::Semi, 1.0);
     ui.text(&ui.fonts.fit(&made_by(extension), 13.0, Weight::Regular, room), x + 68.0, y + 44.0, 13.0, Weight::Regular, SOFT);
@@ -291,7 +311,7 @@ pub(super) fn place(app: &mut App, page: &mut Page, extension: &Extension) {
         None => {}
     }
     if extension.source == Source::Folder {
-        page.note("It runs from the folder you are writing it in, and starts again whenever you save. Pack it to pass it on as one .spext file.");
+        page.note("It runs from the folder you are writing it in, and starts again whenever you save. Pack it to pass it on as one .utaext file.");
     }
 }
 
@@ -307,7 +327,7 @@ pub(super) fn making(app: &mut App, page: &mut Page) -> Option<View> {
     let steps = [
         ("Start with one that works", "Choose a name and a place. You get a folder with a small extension in Python that already does something, and the guide.", "New extension"),
         ("Or use a folder you have", "The player runs it from there and starts it again whenever you save a file in it.", "Choose a folder"),
-        ("Pass it on", "The page of your extension has a button that packs it into one .spext file. Whoever drops that on the player has it too.", ""),
+        ("Pass it on", "The page of your extension has a button that packs it into one .utaext file. Whoever drops that on the player has it too.", ""),
     ];
     for (i, (what, how, button)) in steps.into_iter().enumerate() {
         page.rule();
@@ -334,9 +354,9 @@ pub(super) fn making(app: &mut App, page: &mut Page) -> Option<View> {
 
 /// one file to pass on, wherever you want it
 fn pack(app: &mut App, extension: &Extension) {
-    let name = format!("{}.spext", extension.id);
+    let name = format!("{}.utaext", extension.id);
     let Some(to) = rfd::FileDialog::new().set_file_name(name).set_title("Where should it go?").save_file() else { return };
-    match crate::spext::pack(&extension.folder, &to) {
+    match crate::utaext::pack(&extension.folder, &to) {
         Ok(()) => app.say(format!("{} is packed", extension.name)),
         Err(why) => app.say(format!("{} couldn't be packed: {why}", extension.name)),
     }

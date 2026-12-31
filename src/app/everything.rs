@@ -13,8 +13,7 @@ use serde_json::{json, Map, Value};
 
 use super::recording::{keep, takes_of, Heard};
 use super::sounding::is_sound;
-use super::{App, Screen};
-use crate::registry::YOUR_THEME;
+use super::{App, Reply, Screen};
 use crate::pianos::{Piano, PIANOS};
 use crate::cards::{self, Card, Wish};
 use crate::extension::{data_dir, is_extension, kept_as};
@@ -46,6 +45,8 @@ enum Choice {
     Piano,
     /// a keyboard with lights
     Lights,
+    /// what the music sounds on
+    Outside,
     /// parts for its pedals and buttons to play
     Controls,
 }
@@ -65,24 +66,29 @@ const fn set(name: &'static str, field: &'static str, about: &'static str, choic
 const LABELS: &[&str] = &["None", "English", "FixedDo", "MovableDo", "ScaleDegree", "FingerHints"];
 
 /// everything in Settings, page by page
-const SETTINGS: [Setting; 54] = [
+const SETTINGS: [Setting; 61] = [
     set("mode", "practice_mode", "How the piece is practised", Choice::Words(&["Watch", "Melody", "Rhythm", "Recital"])),
     set("hands", "hand_choice", "Which hand you play", Choice::Words(&["Both", "Left", "Right"])),
     set("speed", "tempo", "In percent of what is written", Choice::Number(25.0, 150.0, 100.0)),
     set("speed_up_loops", "trainer", "A loop begins slowly and speeds up as it goes well", Choice::Switch),
     set("loops_begin_at", "trainer_from", "The speed such a loop begins at, in percent", Choice::Number(30.0, 95.0, 100.0)),
     set("mistakes", "max_loop_errors", "Start a loop over after this many mistakes; 0 for never", Choice::Number(0.0, 20.0, 1.0)),
+    set("keys_come_late", "key_delay", "How late the keys arrive, in thousandths of a second, or early if it is below 0. Rhythm, Recital and recordings allow for it", Choice::Number(-100.0, 300.0, 1000.0)),
     set("metronome", "metronome", "Click on every beat", Choice::Switch),
     set("count_in", "count_in", "Click a bar before the music starts", Choice::Switch),
     set("sheet_music", "sheet_music", "Show the page above the falling notes", Choice::Switch),
     set("hide_top_bar", "focus", "Hide the bar at the top while the music plays", Choice::Switch),
+    set("less_motion", "less_motion", "What opens, closes and slides is there at once", Choice::Switch),
+    set("stay_awake", "stay_awake", "The screen stays on while the music plays", Choice::Switch),
     set("side_bar", "sidebar", "The names beside the icons at the side of Home", Choice::Switch),
     set("studio_panel", "studio_panel", "What can be done with a song in the Studio, beside its notes", Choice::Switch),
     set("note_shape", "note_shape", "The ends of the falling notes", Choice::Words(&["Slanted", "Straight"])),
     set("note_style", "note_style", "The finish of the falling notes", Choice::Words(&["Solid", "Shaded", "Glass"])),
     set("hand_colours", "color_pair_id", "The colours of the two hands", Choice::Colours),
     set("note_labels", "note_labels", "Written on the falling notes", Choice::Words(LABELS)),
+    set("suggest_fingers", "suggest_fingers", "Where note_labels is FingerHints, suggest a finger for the notes the file has none for", Choice::Switch),
     set("key_labels", "key_labels", "Written on the keys", Choice::Words(&["None", "English", "Octaves"])),
+    set("fitted_keys", "fitted_keys", "Only the keys the piece needs, and wider", Choice::Switch),
     set("note_speed", "note_speed", "How fast the notes fall; the music keeps its own speed", Choice::Number(0.5, 2.0, 1.0)),
     set("show_loudness", "show_loudness", "Paler notes where the music is quiet", Choice::Switch),
     set("bar_lines", "bar_lines", "Lines between the bars", Choice::Switch),
@@ -96,6 +102,7 @@ const SETTINGS: [Setting; 54] = [
     set("show_names", "", "In the player's top row, the name of the piece", Choice::Part("names")),
     set("show_record", "", "In the player's top row, the record button", Choice::Part("record")),
     set("show_timeline", "", "In the player's top row, the timeline", Choice::Part("timeline")),
+    set("show_score", "", "Over the notes, how much was right so far and how many in a row, where you are graded", Choice::Part("score")),
     set("wallpaper", "wallpaper_id", "Behind the falling notes", Choice::Wallpaper),
     set("shading", "shading", "How the wallpaper is darkened", Choice::Words(&["Even", "Fade", "Edges"])),
     set("darken", "darken", "How much", Choice::Number(0.0, 0.8, 1.0)),
@@ -104,6 +111,7 @@ const SETTINGS: [Setting; 54] = [
     set("quality", "quality", "How much work the picture is; plainer is smoother on a slow computer. How sharp it is changes when the app is next opened", Choice::Words(&["Best", "Fast"])),
     set("volume", "volume", "In percent", Choice::Number(0.0, 100.0, 100.0)),
     set("piano_sound", "sound_id", "What the piano sounds like", Choice::Sound),
+    set("play_through", "sound_device", "The digital piano that plays the music with its own sound, over MIDI. Null for this computer", Choice::Outside),
     set("piece_reverb", "piece_reverb", "The reverb the piece asks for comes first, where it asks for any. To change room or reverb while it does switches this off", Choice::Switch),
     set("room", "room", "What the piano stands in", Choice::Words(&["None", "Room", "Hall", "Church"])),
     set("reverb", "reverb", "How much of the room is heard, in percent", Choice::Number(0.0, 100.0, 100.0)),
@@ -125,7 +133,9 @@ const SETTINGS: [Setting; 54] = [
 
 /// what `Settings` keeps that isn't changed this way, and what is instead
 #[cfg(test)]
-const OTHERWISE: [(&str, &str); 8] = [
+const OTHERWISE: [(&str, &str); 10] = [
+    ("window", "the window itself"),
+    ("order", "the list on Home"),
     ("hidden", "the settings that begin with show_"),
     ("own_theme", "set_theme"),
     ("split", "nothing in the app sets it"),
@@ -135,6 +145,17 @@ const OTHERWISE: [(&str, &str); 8] = [
     ("extension_folders", "add_file"),
     ("picture", "add_file"),
 ];
+
+/// these settings, with everything there is in Settings back at its start
+fn first_day(now: &Settings) -> Settings {
+    let whole = |settings: &Settings| serde_json::to_value(settings).unwrap_or_default();
+    let (mut all, fresh) = (whole(now), whole(&Settings::default()));
+    // the parts that are hidden are kept in one list
+    for field in SETTINGS.iter().map(|s| s.field).filter(|field| !field.is_empty()).chain(["hidden"]) {
+        all[field] = fresh[field].clone();
+    }
+    serde_json::from_value(all).unwrap_or_else(|_| now.clone())
+}
 
 /// a picture of the window on its way to an extension
 pub(super) struct Photo {
@@ -355,14 +376,11 @@ impl App {
         match choice {
             Choice::Words(words) => words.iter().map(|w| (w.to_string(), w.to_string())).collect(),
             Choice::Wallpaper => self.registry.wallpapers.iter().map(|w| (w.name.clone(), w.id.clone())).collect(),
-            Choice::Theme => {
-                let own = self.settings.own_theme.is_some().then(|| ("Your own".to_string(), YOUR_THEME.to_string()));
-                self.registry.themes.iter().map(|t| (t.name.clone(), t.id.clone())).chain(own).collect()
-            }
+            Choice::Theme => self.themes().into_iter().filter(|t| !t.looks.is_empty()).map(|t| (t.name, t.id)).collect(),
             Choice::Colours => self.registry.color_pairs.iter().map(|c| (c.name.clone(), c.id.clone())).collect(),
             Choice::Sound => self.registry.sounds.iter().map(|s| (s.name.clone(), s.id.clone())).collect(),
             Choice::Piano => self.devices.pianos.iter().map(|d| same(&d.name)).collect(),
-            Choice::Lights => self.devices.lights.iter().map(|d| same(&d.name)).collect(),
+            Choice::Lights | Choice::Outside => self.devices.lights.iter().map(|d| same(&d.name)).collect(),
             Choice::Controls => Role::ALL.iter().map(|r| same(&format!("{r:?}"))).collect(),
             Choice::Switch | Choice::Part(_) | Choice::Number(..) => Vec::new(),
         }
@@ -412,7 +430,7 @@ impl App {
                 parts.map(|parts| json!(parts)).ok_or_else(|| format!("“{name}” is like {{\"4\": \"Sustain\"}}, with numbers up to 119 and any of {}", words()))
             }
             // these may also be nothing
-            Choice::Piano | Choice::Lights if value.is_null() => Ok(Value::Null),
+            Choice::Piano | Choice::Lights | Choice::Outside if value.is_null() => Ok(Value::Null),
             choice => {
                 let wanted = value.as_str().unwrap_or_default().to_lowercase();
                 let names = self.names_of(choice);
@@ -462,8 +480,32 @@ impl App {
         Ok(())
     }
 
+    /// All of Settings is as on the first day, until you want it back. What
+    /// isn't in Settings, or is of your own making, stays.
+    pub fn reset_settings(&mut self) {
+        let fresh = first_day(&self.settings);
+        let old = std::mem::replace(&mut self.settings, fresh);
+        self.dress_again(&old);
+        self.before_reset = Some(old);
+        self.tell("Your settings are as they were on the first day", Reply::UndoReset);
+    }
+
+    pub(super) fn undo_reset(&mut self) {
+        let Some(before) = self.before_reset.take() else { return };
+        let old = std::mem::replace(&mut self.settings, before);
+        self.dress_again(&old);
+        self.say("Your settings are back");
+    }
+
+    /// all of them may have changed at once
+    fn dress_again(&mut self, old: &Settings) {
+        let id = std::mem::take(&mut self.settings.theme_id);
+        self.choose_theme(&id);
+        self.follow(old, true);
+    }
+
     /// what else happens when these are changed by hand
-    fn follow(&mut self, old: &Settings, darkened: bool) {
+    pub(super) fn follow(&mut self, old: &Settings, darkened: bool) {
         let new = self.settings.clone();
         if new.wallpaper_id != old.wallpaper_id {
             self.choose_wallpaper(&new.wallpaper_id);
@@ -492,10 +534,15 @@ impl App {
             }
         }
         if new.output_device != old.output_device {
-            let index = self.devices.lights.iter().find(|d| Some(&d.name) == new.output_device.as_ref()).map(|d| d.index);
-            if self.lights.connect(index).is_err() {
-                self.settings.output_device = old.output_device.clone();
+            self.settings.output_device = old.output_device.clone();
+            if !self.light_up(new.output_device.clone()) {
                 self.say("That keyboard didn't answer. Another app may be using it");
+            }
+        }
+        if new.sound_device != old.sound_device {
+            self.settings.sound_device = old.sound_device.clone();
+            if !self.play_through(new.sound_device.clone()) {
+                self.say("That piano didn't answer. Another app may be using it");
             }
         }
         self.look_changed();
@@ -681,6 +728,22 @@ mod tests {
             assert_eq!(ways, 1, "{field}");
         }
         assert!(SETTINGS.iter().all(|s| s.field.is_empty() || all.get(s.field).is_some()));
+    }
+
+    #[test]
+    fn a_reset_leaves_what_you_made_and_what_you_agreed_to() {
+        let mine = Settings {
+            volume: 0.1,
+            less_motion: true,
+            hidden: vec!["card".into()],
+            extensions_on: vec!["x".into()],
+            picture: Some("/a/picture.jpg".into()),
+            ..Default::default()
+        };
+        let reset = first_day(&mine);
+        let fresh = Settings::default();
+        assert_eq!((reset.volume, reset.less_motion, reset.hidden), (fresh.volume, false, fresh.hidden));
+        assert_eq!((reset.extensions_on, reset.picture), (mine.extensions_on, mine.picture));
     }
 
     #[test]

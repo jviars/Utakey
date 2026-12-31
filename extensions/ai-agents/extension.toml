@@ -5,6 +5,7 @@ version = "1.3.0"
 kind = "integration"
 description = "Lets Claude Code and other agents do everything here that you can: play, teach, write music, change any setting."
 icon = "icon.png"
+colour = "#7c5cff"
 pictures = ["picture.jpg"]
 author = "Utakey"
 

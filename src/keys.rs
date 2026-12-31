@@ -51,6 +51,10 @@ pub fn command() -> bool {
     down(KeyCode::LeftSuper) || down(KeyCode::RightSuper) || down(KeyCode::LeftControl)
 }
 
+pub fn shift() -> bool {
+    down(KeyCode::LeftShift) || down(KeyCode::RightShift)
+}
+
 /// a key by its name, or the letter on it
 pub fn called(name: &str) -> Option<KeyCode> {
     Some(match name.to_ascii_lowercase().as_str() {
@@ -60,6 +64,10 @@ pub fn called(name: &str) -> Option<KeyCode> {
         "enter" => KeyCode::Enter,
         "left" => KeyCode::Left,
         "right" => KeyCode::Right,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "home" => KeyCode::Home,
+        "shift" => KeyCode::LeftShift,
         "backspace" => KeyCode::Backspace,
         "comma" => KeyCode::Comma,
         "period" => KeyCode::Period,

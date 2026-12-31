@@ -3,7 +3,7 @@
 use macroquad::prelude::*;
 
 use crate::labels::{label_for, LabelKind};
-use crate::midi::Hand;
+use crate::midi::{Hand, Score};
 use crate::render::gfx::{alpha, fade, rgb, wash, Shape};
 use crate::render::palette::{rich, Palette, JET, SOFT};
 use crate::render::words::{letters_last, Fonts, Weight};
@@ -11,12 +11,32 @@ use crate::render::theme::{theme, written_on};
 
 pub const LOWEST: u8 = 21; // A0
 pub const HIGHEST: u8 = 108; // C8
-const WHITE_KEYS: f32 = 52.0;
+/// all of them
+pub const WHOLE: (u8, u8) = (LOWEST, HIGHEST);
 /// black keys reach this far down the whites
 const BLACK_REACH: f32 = 0.61;
 
 pub fn is_black(p: u8) -> bool {
     matches!(p % 12, 1 | 3 | 6 | 8 | 10)
+}
+
+fn whites_below(p: u8) -> f32 {
+    (0..p).filter(|p| !is_black(*p)).count() as f32
+}
+
+/// The keys these notes need. Both ends are where a group of black keys is
+/// whole, and there are never so few that it no longer looks like a piano.
+pub fn keys_for(score: &Score) -> (u8, u8) {
+    const LEAST: u8 = 36;
+    let notes = || score.notes.iter().map(|n| n.p.clamp(LOWEST, HIGHEST));
+    let (Some(mut low), Some(mut high)) = (notes().min(), notes().max()) else { return WHOLE };
+    while high - low < LEAST {
+        // towards the middle, where there is more to play
+        if low > LOWEST && (low as u16 + high as u16 > 120 || high == HIGHEST) { low -= 1 } else { high += 1 }
+    }
+    let low = (LOWEST..=low).rev().find(|p| matches!(p % 12, 0 | 5)).unwrap_or(LOWEST);
+    let high = (high..=HIGHEST).find(|p| matches!(p % 12, 4 | 11)).unwrap_or(HIGHEST);
+    (low, high)
 }
 
 /// Where every key sits, recomputed when the window changes.
@@ -26,6 +46,9 @@ pub struct PianoLayout {
     /// y of the top of the keys — the line notes fall towards
     pub top: f32,
     pub white_w: f32,
+    /// the lowest and the highest there are. The others would go on to
+    /// either side of them
+    pub keys: (u8, u8),
     /// left edge and width per pitch
     pub x: [f32; 128],
     pub w: [f32; 128],
@@ -33,17 +56,23 @@ pub struct PianoLayout {
 
 impl PianoLayout {
     /// the keyboard across the bottom of the window
-    pub fn new(screen_w: f32, screen_h: f32) -> Self {
+    pub fn new(screen_w: f32, screen_h: f32, keys: (u8, u8)) -> Self {
         // never so tall that the keys look like planks
-        let h = (screen_h * 0.205).clamp(96.0, 300.0).min(screen_w / WHITE_KEYS * 9.0);
-        Self::fit(Rect::new(0.0, screen_h - h, screen_w, h))
+        let whites = whites_below(keys.1 + 1) - whites_below(keys.0);
+        let h = (screen_h * 0.205).clamp(96.0, 300.0).min(screen_w / whites * 9.0);
+        Self::among(Rect::new(0.0, screen_h - h, screen_w, h), keys)
     }
 
     pub fn fit(rect: Rect) -> Self {
-        let white_w = rect.w / WHITE_KEYS;
+        Self::among(rect, WHOLE)
+    }
+
+    fn among(rect: Rect, keys: (u8, u8)) -> Self {
+        let whites = whites_below(keys.1 + 1) - whites_below(keys.0);
+        let white_w = rect.w / whites;
         let mut x = [0f32; 128];
         let mut w = [white_w; 128];
-        let mut next = rect.x;
+        let mut next = rect.x - (whites_below(keys.0) - whites_below(LOWEST)) * white_w;
         for p in LOWEST..=HIGHEST {
             if is_black(p) {
                 w[p as usize] = white_w * 0.6;
@@ -53,7 +82,12 @@ impl PianoLayout {
                 next += white_w;
             }
         }
-        PianoLayout { rect, top: rect.y, white_w, x, w }
+        PianoLayout { rect, top: rect.y, white_w, keys, x, w }
+    }
+
+    /// the keys that are there, from the left
+    pub fn all(&self) -> std::ops::RangeInclusive<u8> {
+        self.keys.0..=self.keys.1
     }
 
     pub fn centre(&self, p: u8) -> f32 {
@@ -68,10 +102,7 @@ impl PianoLayout {
         let over = |p: &u8| (self.x[*p as usize]..self.x[*p as usize] + self.w[*p as usize]).contains(&px);
         // blacks first: they sit on top
         let on_black = py < self.top + self.rect.h * BLACK_REACH;
-        (LOWEST..=HIGHEST)
-            .filter(|p| is_black(*p) && on_black)
-            .find(over)
-            .or_else(|| (LOWEST..=HIGHEST).filter(|p| !is_black(*p)).find(over))
+        self.all().filter(|p| is_black(*p) && on_black).find(over).or_else(|| self.all().filter(|p| !is_black(*p)).find(over))
     }
 }
 
@@ -114,7 +145,7 @@ fn draw_keys(layout: &PianoLayout, lights: &KeyLights, palette: &Palette, words:
 
     let gap = (layout.white_w * 0.02).clamp(0.4, 0.75);
     let round = (6.0 * s).min(layout.white_w * 0.2);
-    for p in (LOWEST..=HIGHEST).filter(|p| !is_black(*p)) {
+    for p in layout.all().filter(|p| !is_black(*p)) {
         let rect = Rect::new(layout.x[p as usize] + gap, top, layout.white_w - gap * 2.0, kh - 1.0);
         let key = Shape::radii(rect, 0.0, round);
         let lit = light(p);
@@ -151,7 +182,7 @@ fn draw_keys(layout: &PianoLayout, lights: &KeyLights, palette: &Palette, words:
     }
 
     let tall = kh * BLACK_REACH;
-    for p in (LOWEST..=HIGHEST).filter(|p| is_black(*p)) {
+    for p in layout.all().filter(|p| is_black(*p)) {
         let key = Shape::radii(Rect::new(layout.x[p as usize], top, layout.w[p as usize], tall), 0.0, (4.0 * s).min(layout.w[p as usize] * 0.25));
         key.fill(JET);
         if let Some(l) = light(p) {
@@ -177,6 +208,31 @@ mod tests {
         // the black key between C4 and D4 straddles the line between them
         let edge = layout.x[62];
         assert!((layout.centre(61) - edge).abs() < 0.01);
+    }
+
+    #[test]
+    fn some_of_the_keys_fill_the_width_as_well() {
+        let layout = PianoLayout::new(1000.0, 800.0, (48, 83));
+        assert!(layout.x[48].abs() < 0.01 && (layout.x[83] + layout.w[83] - 1000.0).abs() < 0.01);
+        // the others go on to either side, where nobody sees them
+        assert!(layout.x[47] < 0.0 && (layout.x[84] - 1000.0).abs() < 0.01);
+        assert_eq!(layout.key_at(1.0, 799.0), Some(48));
+    }
+
+    #[test]
+    fn a_piece_gets_whole_groups_of_keys_and_never_too_few() {
+        let of = |pitches: &[u8]| {
+            let mut score = crate::midi::read_midi(include_bytes!("../../assets/canon-mids/canon_per_3_violini_e_basso.mid"), &Default::default()).unwrap();
+            let one = score.notes[0].clone();
+            score.notes = pitches.iter().map(|p| crate::midi::Note { p: *p, ..one.clone() }).collect();
+            keys_for(&score)
+        };
+        for (pitches, least) in [(&[60u8, 64, 67][..], 36), (&[21, 108], 87), (&[21, 23], 36), (&[106, 108], 36), (&[37, 85], 48)] {
+            let (low, high) = of(pitches);
+            assert!(low <= pitches[0] && high >= *pitches.last().unwrap() && high - low >= least, "{pitches:?} {low} {high}");
+            assert!(!is_black(low) && !is_black(high));
+        }
+        assert_eq!(of(&[]), WHOLE);
     }
 
     #[test]

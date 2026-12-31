@@ -166,6 +166,8 @@ pub struct NoteLook<'a> {
     pub faint: bool,
     /// which of the notes are none of the piece's, if they are your own
     pub wrong: &'a [bool],
+    /// a finger for each of them, for where the file has none; see `fingering.rs`
+    pub fingers: &'a [u8],
 }
 
 /// a note you played that isn't written
@@ -242,7 +244,7 @@ fn draw_kind(blacks: bool, score: &Score, t: f32, field: &FallField, layout: &Pi
 
         // the words ride near the end that lands first, where the eye looks
         let Some((kind, fonts)) = look.words.filter(|_| plays) else { continue };
-        let Some(text) = label_for(kind, n.p, score.key_sig, n.finger) else { continue };
+        let Some(text) = label_for(kind, n.p, score.key_sig, n.finger.or(look.fingers.get(i).copied().filter(|f| *f > 0))) else { continue };
         let size = (rect.w * 0.62).clamp(9.0, 17.0);
         let size = size * (rect.w * 0.92 / fonts.width(&text, size, Weight::Medium)).min(1.0);
         let foot = bottom.min(line) - size * 0.45;

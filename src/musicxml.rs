@@ -11,7 +11,7 @@ use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 
 use crate::midi::{one_key_at_a_time, tick_seconds, Hand, Note, Score};
-use crate::spext;
+use crate::utaext;
 
 /// Positions are counted in parts of a quarter note this small, so that every
 /// way of dividing one that programs use comes out whole.
@@ -100,13 +100,13 @@ fn open(data: &[u8]) -> Result<El, String> {
         return parse(&as_text(data));
     }
     let broken = || "is packed in a way this app can't open".to_string();
-    let read = |name: &str| spext::one_file(data, LARGEST, |n| n == name).map_err(|_| broken());
+    let read = |name: &str| utaext::one_file(data, LARGEST, |n| n == name).map_err(|_| broken());
     // the packing list says which file is the music
     let listed = read("META-INF/container.xml")?.and_then(|list| parse(&as_text(&list)).ok());
     let named = listed.as_ref().and_then(|list| list.find("rootfiles")?.find("rootfile")?.get("full-path"));
     let music = match named {
         Some(name) => read(name)?,
-        None => spext::one_file(data, LARGEST, |n| !n.starts_with("META-INF") && (n.ends_with(".xml") || n.ends_with(".musicxml"))).map_err(|_| broken())?,
+        None => utaext::one_file(data, LARGEST, |n| !n.starts_with("META-INF") && (n.ends_with(".xml") || n.ends_with(".musicxml"))).map_err(|_| broken())?,
     };
     parse(&as_text(&music.ok_or("has no music in it")?))
 }
@@ -955,7 +955,7 @@ mod tests {
         assert_eq!(names(file(&[&[&bar]]).replace("<part-list>", "<work><work-title>Untitled score</work-title></work><part-list>").as_bytes()), Names::default());
 
         let list = "<container><rootfiles><rootfile full-path=\"music/score.xml\"/></rootfiles></container>";
-        let packed = spext::tests::zip(&[("META-INF/container.xml", list.as_bytes(), 0), ("other.xml", b"<x/>", 0), ("music/score.xml", plain.as_bytes(), 0)]);
+        let packed = utaext::tests::zip(&[("META-INF/container.xml", list.as_bytes(), 0), ("other.xml", b"<x/>", 0), ("music/score.xml", plain.as_bytes(), 0)]);
         let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain(plain.encode_utf16().flat_map(u16::to_le_bytes)).collect();
         for data in [plain.as_bytes(), &packed, &wide] {
             assert!(is_musicxml(data));

@@ -7,9 +7,11 @@ use crate::input::{Role, Touch};
 use crate::labels::LabelKind;
 use crate::practice::{HandChoice, PracticeMode};
 use crate::registry::{LIGHT, MATCH_WALLPAPER, OWN_SOUND, PAPER};
+use crate::render::piano::{keys_for, WHOLE};
 use crate::render::theme::Colours;
 use crate::audio::Manner;
 use crate::lift::Lift;
+use crate::menu::Order;
 use crate::midi::{Asks, Score};
 use crate::reverb::Room;
 use crate::store;
@@ -111,8 +113,18 @@ pub struct Settings {
     pub octave_lines: bool,
     /// soft notes are paler than loud ones
     pub show_loudness: bool,
+    /// only the keys the piece needs, which are wider for it
+    pub fitted_keys: bool,
     /// nothing but the notes and the keys while the music plays
     pub focus: bool,
+    /// what opens, closes and slides is there at once
+    pub less_motion: bool,
+    /// the screen stays on while the music plays
+    pub stay_awake: bool,
+    /// how large the window was, for the next time
+    pub window: Option<(i32, i32)>,
+    /// the order your pieces are listed in
+    pub order: Order,
     /// the list of places at the side of Home, rather than only its icons
     pub sidebar: bool,
     /// what can be done with a song in the Studio, beside its notes
@@ -151,6 +163,8 @@ pub struct Settings {
     pub virtual_piano: bool,
     /// written on the falling bars
     pub note_labels: LabelKind,
+    /// a finger for the notes the file has none for
+    pub suggest_fingers: bool,
     /// written on the keys themselves
     pub key_labels: LabelKind,
     /// how your touch is taken
@@ -162,6 +176,11 @@ pub struct Settings {
     pub input_device: Option<String>,
     /// the one to light up
     pub output_device: Option<String>,
+    /// the piano that plays the music, or none for this computer
+    pub sound_device: Option<String>,
+    /// How late your keys come, in seconds, or early if it is below 0: wireless
+    /// headphones and some keyboards take their time, which is no fault of yours
+    pub key_delay: f32,
     /// restart a loop after this many mistakes; 0 means never
     pub max_loop_errors: u32,
     /// the picture behind "Your picture", copied into the config folder
@@ -201,6 +220,11 @@ impl Default for Settings {
             octave_lines: true,
             show_loudness: true,
             focus: false,
+            fitted_keys: false,
+            less_motion: false,
+            stay_awake: true,
+            window: None,
+            order: Order::LastPlayed,
             sidebar: true,
             studio_panel: true,
             volume: 0.8,
@@ -222,11 +246,14 @@ impl Default for Settings {
             count_in: false,
             virtual_piano: true,
             note_labels: LabelKind::None,
+            suggest_fingers: true,
             key_labels: LabelKind::None,
             touch: Touch::Normal,
             controls: Default::default(),
             input_device: None,
             output_device: None,
+            sound_device: None,
+            key_delay: 0.0,
             max_loop_errors: 0,
             picture: None,
             extensions_on: Vec::new(),
@@ -238,6 +265,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// which keys of the piano to show for these notes
+    pub fn keys_for(&self, score: &Score) -> (u8, u8) {
+        if self.fitted_keys { keys_for(score) } else { WHOLE }
+    }
+
     /// Where the piano stands, and how much of that is heard. A piece that asks
     /// for something gets it, unless you chose otherwise; what it leaves open is
     /// up to you.

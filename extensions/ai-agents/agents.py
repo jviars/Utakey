@@ -1123,7 +1123,7 @@ TOOLS = {
     ),
     "add_file": (
         add_file,
-        "Add a file on this computer by its path: music (.mid, .musicxml, .mxl), a piano sound (.sf2), a picture for the wallpaper (.png, .jpg), an extension (.spext, or the folder of one you have written), or a file that another extension takes: a recording of a piano (.mp3 and others) goes to mp3-to-midi, which writes a piece from it. That takes a minute or so, then it is in list_pieces.",
+        "Add a file on this computer by its path: music (.mid, .musicxml, .mxl), a piano sound (.sf2), a picture for the wallpaper (.png, .jpg), an extension (.utaext, or the folder of one you have written), or a file that another extension takes: a recording of a piano (.mp3 and others) goes to mp3-to-midi, which writes a piece from it. That takes a minute or so, then it is in list_pieces.",
         {"path": kind("string", "The whole path")},
         ["path"],
         CHANGES,

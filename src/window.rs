@@ -12,6 +12,8 @@ mod other;
 #[cfg(not(target_os = "macos"))]
 use other as system;
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 use crate::menubar::{Command, Menu};
 
 /// Do this once, when the first picture is on the way. `row` is how far down
@@ -36,7 +38,10 @@ pub fn shade(dark: bool) {
 
 /// is the computer itself set to dark?
 pub fn dark_outside() -> bool {
-    !crate::harness::is_running() && system::dark_outside()
+    if crate::harness::is_running() {
+        return std::env::var_os("UTAKEY_DARK").is_some();
+    }
+    system::dark_outside()
 }
 
 /// how much of the left end of the top row the coloured buttons take, or 0
@@ -56,9 +61,30 @@ pub fn keep(top: f32, held: bool, shown: f32) {
     }
 }
 
+/// how large it is, as the system counts when it makes the next one
+pub fn size() -> (i32, i32) {
+    // only a Mac makes windows in points; the others count pixels
+    let scale = if cfg!(target_os = "macos") { 1.0 } else { macroquad::prelude::screen_dpi_scale() };
+    let of = |points: f32| (points * scale).round() as i32;
+    (of(macroquad::prelude::screen_width()), of(macroquad::prelude::screen_height()))
+}
+
+/// could a window have been this large, and be used?
+pub fn fits((w, h): (i32, i32)) -> bool {
+    (500..=16000).contains(&w) && (400..=10000).contains(&h)
+}
+
 /// does the window fill the screen? None where only the app itself knows
 pub fn fills_screen() -> Option<bool> {
     if crate::harness::is_running() { None } else { system::fills_screen() }
+}
+
+/// the screen doesn't go dark by itself while this is on
+pub fn stay_awake(on: bool) {
+    static IS_ON: AtomicBool = AtomicBool::new(false);
+    if !crate::harness::is_running() && IS_ON.swap(on, Relaxed) != on {
+        system::stay_awake(on);
+    }
 }
 
 /// what was picked in the menu bar since the last frame

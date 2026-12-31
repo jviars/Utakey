@@ -5,6 +5,7 @@ version = "1.0.0"
 kind = "integration"
 description = "Suggests the next chord for a song in the Studio, or another one in its place, and lets you hear it first."
 icon = "icon.png"
+colour = "#f5821f"
 pictures = ["picture.png"]
 author = "Utakey"
 

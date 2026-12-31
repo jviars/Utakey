@@ -120,10 +120,24 @@ fn put_on(window: &NSWindow) {
     // is also what tells macroquad to measure again.
     let was = window.frame();
     let top = was.origin.y + was.size.height;
-    window.setFrame_display(NSRect::new(NSPoint::new(was.origin.x, top - size.height), size), true);
+    let frame = NSRect::new(NSPoint::new(was.origin.x, top - size.height), size);
+    // it may have been larger the last time, on another screen
+    let room = window.screen().map_or(frame, |screen| screen.visibleFrame());
+    window.setFrame_display(within(frame, room), true);
     DRESSED.set(true);
     place(window);
     move_by_the_top();
+}
+
+/// a window of this size and in this place, or as near to that as there is room
+fn within(frame: NSRect, room: NSRect) -> NSRect {
+    let along = |at: f64, long: f64, from: f64, whole: f64| {
+        let long = long.min(whole);
+        (at.clamp(from, from + whole - long), long)
+    };
+    let (x, w) = along(frame.origin.x, frame.size.width, room.origin.x, room.size.width);
+    let (y, h) = along(frame.origin.y, frame.size.height, room.origin.y, room.size.height);
+    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
 }
 
 /// the app has a theme of its own, whatever the rest of the Mac looks like
@@ -366,6 +380,32 @@ fn fill(menu: &NSMenu, lines: &[Entry], does: &mut Vec<Command>, afresh: bool, m
                     menu.addItem(&item(name, Some(action), key.as_ref(), mtm));
                 }
             }
+        }
+    }
+}
+
+thread_local! {
+    /// what the system gave for keeping the screen on, to give back
+    static AWAKE: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOPMAssertionCreateWithName(kind: *const NSString, level: u32, name: *const NSString, id: *mut u32) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
+}
+
+pub fn stay_awake(on: bool) {
+    const ON: u32 = 255;
+    // SAFETY: both words are strings of the system's own kind, `id` is only
+    // read if it was written, and each is given back once
+    unsafe {
+        if let Some(id) = AWAKE.take() {
+            IOPMAssertionRelease(id);
+        }
+        let mut id = 0;
+        if on && IOPMAssertionCreateWithName(ns_string!("PreventUserIdleDisplaySleep"), ON, ns_string!("Music is playing"), &mut id) == 0 {
+            AWAKE.set(Some(id));
         }
     }
 }

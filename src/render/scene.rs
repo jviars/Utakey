@@ -29,6 +29,8 @@ pub struct Show<'a> {
     pub darken: f32,
     pub look: &'a Settings,
     pub score: &'a Score,
+    /// a finger for each of its notes, if those are to be suggested
+    pub fingers: &'a [u8],
     /// when its bars begin
     pub bars: &'a [f32],
     pub fonts: &'a Fonts,
@@ -107,22 +109,22 @@ impl Scene {
         let hands = (look.left_hand, look.right_hand);
         draw_air(if extras { look.air_effect } else { AirEffect::None }, show.clock, air, palette.is_light(), &self.puff);
         let words = Some((look.note_labels, fonts));
-        let notes = NoteLook { palette, style: look.note_style, shape: look.note_shape, hands, words, loudness: look.show_loudness, shadows: extras, faint: false, wrong: &[] };
+        let notes = NoteLook { palette, style: look.note_style, shape: look.note_shape, hands, words, loudness: look.show_loudness, shadows: extras, faint: false, wrong: &[], fingers: &[] };
         let faint = NoteLook { style: NoteStyle::Solid, words: None, loudness: false, faint: true, ..notes };
         // whatever sounds is in front, and lights the keys
-        let score = match &show.yours {
-            None => score,
+        let (score, fingers) = match &show.yours {
+            None => (score, show.fingers),
             Some(yours) if yours.in_front => {
                 draw_falling(score, t, &field, piano, &faint);
-                yours.score
+                (yours.score, &[][..])
             }
             Some(yours) => {
                 draw_falling(yours.score, t, &field, piano, &NoteLook { wrong: yours.wrong, ..faint });
-                score
+                (score, show.fingers)
             }
         };
         let wrong = show.yours.as_ref().filter(|yours| yours.in_front).map_or(&[][..], |yours| yours.wrong);
-        draw_falling(score, t, &field, piano, &NoteLook { wrong, ..notes });
+        draw_falling(score, t, &field, piano, &NoteLook { wrong, fingers, ..notes });
         self.effects.draw(score, t, piano, &palette, if extras { look.note_effect } else { NoteEffect::None }, hands, show.dt, &self.puff);
 
         let mut lights = key_lights(score, t, hands);

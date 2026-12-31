@@ -8,6 +8,8 @@ version = "0.1.0"
 kind = "integration"
 description = "Counts the notes you play."
 author = ""
+# its colour among the other extensions, if you want to choose it
+# colour = "#7c5cff"
 
 [integration]
 engine = "process"

@@ -239,7 +239,7 @@ pub(super) fn forget(piece: &str) {
 
 impl App {
     /// how you practise, unless you are only listening to yourself
-    pub(super) fn mode(&self) -> PracticeMode {
+    pub fn mode(&self) -> PracticeMode {
         if self.comparing.is_some() { PracticeMode::Watch } else { self.settings.practice_mode }
     }
 

@@ -12,7 +12,7 @@ use macroquad::prelude::miniquad;
 use serde_json::{json, Value};
 
 use super::{file_name, App, Place, Reply};
-use crate::audio::{record, Lead, Manner, Take};
+use crate::audio::{record, Clock, Lead, Manner, Take};
 use crate::chords::Key;
 use crate::input::Input;
 use crate::menubar::Command;
@@ -34,6 +34,12 @@ pub(super) struct Rendering {
     done: Receiver<Result<(), String>>,
     /// an extension waits for it, and what it asked
     asked: Option<(String, Option<Value>)>,
+}
+
+/// How long ago what you heard was asked for when your key arrives: what you
+/// set for that counts all of it, and otherwise the sound knows its own part.
+fn lag(clock: &Clock, set: f32) -> f32 {
+    if set == 0.0 { clock.latency() } else { set }
 }
 
 /// sound as a file any other program reads: left and right in turn
@@ -466,7 +472,7 @@ impl App {
         let Some(work) = self.studio.work.as_ref() else { return };
         let (clock, times) = (&self.audio.clock, &work.seen().times);
         let counting = clock.lead_seconds();
-        let late = clock.latency();
+        let late = lag(clock, self.settings.key_delay);
         for (at, input) in self.memory.after(recording.heard) {
             let second = clock.seconds_at(at) - late - counting;
             let tick = times.tick(second.max(0.0)).max(recording.from);
@@ -483,7 +489,7 @@ impl App {
     fn end_recording(&mut self) {
         self.follow_recording();
         let Some(Recording { mut taken, clicks, .. }) = self.studio.recording.take() else { return };
-        let end = self.position() - self.audio.clock.latency();
+        let end = self.position() - lag(&self.audio.clock, self.settings.key_delay);
         self.audio.set_metronome(clicks);
         if let Some(work) = self.studio.work.as_mut() {
             taken.end(work.seen().times.tick(end));

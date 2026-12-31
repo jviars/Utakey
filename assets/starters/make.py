@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Writes the pieces Home offers to begin with, as MusicXML, beside this file.
 
-The tunes are in the public domain. The arrangements were made for this app,
-which was called Subarashi Player then. That name stays in them: a piece is known
-by its bytes, so with another it would be offered again to who has it already.
+The tunes are in the public domain, and the arrangements were made for this app.
+A piece is known by its bytes: change anything here and it is offered again to
+who has it already.
 
 A bar is what the right hand plays, then the left. A note is its key, its length
 in sixteenths and, after a slash, the finger: `E4:4/3`. Keys struck together are
@@ -137,7 +137,7 @@ def piece(p):
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
 <score-partwise version="4.0">
 <work><work-title>{p['title']}</work-title></work>
-<identification><creator type="composer">{p['composer']}</creator><rights>Public domain tune, arranged for Subarashi Player</rights></identification>
+<identification><creator type="composer">{p['composer']}</creator><rights>Public domain tune, arranged for Utakey</rights></identification>
 <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
 <part id="P1">
 {''.join(measures)}</part>

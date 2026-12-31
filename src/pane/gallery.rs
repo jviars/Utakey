@@ -4,15 +4,15 @@
 
 use macroquad::prelude::*;
 
-use super::extensions::{actions, add, brings, flip, made_by, making, may, place, said, settings, View};
+use super::extensions::{actions, add, brings, flip, made_by, making, may, place, said, settings, tinted, View};
 use super::Page;
 use crate::app::App;
 use crate::chrome::ROW as TOP_ROW;
 use crate::extension::{Extension, Source};
 use crate::library::days_since_epoch;
 use crate::panels::draw_badge;
-use crate::render::gfx::{cover, fade, fill, Shape};
-use crate::render::palette::SOFT;
+use crate::render::gfx::{alpha, cover, disc, fill, mix, shadow, Shape};
+use crate::render::palette::{is_pale, JET, SOFT};
 use crate::render::theme::theme;
 use crate::render::words::Weight;
 use crate::ui::{draw_icon, Face, Icon, Scroll, Ui, BUTTON};
@@ -48,7 +48,7 @@ impl Gallery {
             self.scroll = Scroll::default();
         }
         let top = self.scroll.begin(ui, below).round();
-        let mut page = Page { x, y: top + 14.0, w, ui };
+        let mut page = Page::new(ui, x, top + 14.0, w);
         let next = match one {
             Some(extension) => {
                 about(app, &mut page, &extension);
@@ -148,8 +148,9 @@ fn of_today(all: &[Extension], day: usize) -> Option<&Extension> {
 }
 
 /// a tick and a word, for what is settled; gives where it ends
-fn settled(ui: &Ui, word: &str, x: f32, cy: f32) -> f32 {
-    draw_icon(Icon::Tick, x + 8.0, cy, 15.0, ui.ink(1.0));
+fn settled(ui: &Ui, word: &str, extension: &Extension, x: f32, cy: f32) -> f32 {
+    disc(x + 7.0, cy, 9.0, ui.tone(extension.tint()));
+    draw_icon(Icon::Tick, x + 7.0, cy, 11.0, ui.tone(if is_pale(extension.tint()) { JET } else { WHITE }));
     x + 21.0 + ui.text(word, x + 21.0, cy + 4.7, 13.0, Weight::Medium, 1.0)
 }
 
@@ -196,7 +197,8 @@ fn spotlight(app: &mut App, page: &mut Page, extension: &Extension) -> bool {
     let rect = Rect::new(page.x, page.y, page.w, TALL);
     page.y += TALL + 30.0;
     let ui = &mut *page.ui;
-    Shape::new(rect, 22.0).fill(theme().panel);
+    let shape = Shape::new(rect, 22.0);
+    shape.gradient(tinted(theme().panel, extension, 0.2), tinted(theme().panel, extension, 0.05));
     let mut room = rect.w - 64.0;
     if rect.w > 720.0 {
         let h = TALL - 32.0;
@@ -205,14 +207,14 @@ fn spotlight(app: &mut App, page: &mut Page, extension: &Extension) -> bool {
         room -= w + 8.0;
     }
     let x = rect.x + 32.0;
-    draw_badge(ui, app.badges.of(extension).as_ref(), &extension.name, Rect::new(x, rect.y + 32.0, 56.0, 56.0));
+    draw_badge(ui, app.badges.of(extension).as_ref(), extension, Rect::new(x, rect.y + 32.0, 56.0, 56.0), 1.0);
     ui.text(&ui.fonts.fit(&extension.name, 26.0, Weight::Semi, room), x, rect.y + 126.0, 26.0, Weight::Semi, 1.0);
     described(ui, extension, (x, rect.y + 153.0), room.min(460.0), 15.0, 3);
 
     let y = rect.y + TALL - 32.0 - 40.0;
     let (mut at, mut turn) = (x, false);
     match state(app, extension) {
-        Some(word) => at = settled(ui, word, x, y + 20.0) + 20.0,
+        Some(word) => at = settled(ui, word, extension, x, y + 20.0) + 20.0,
         None => {
             let w = ui.button_width(None, "Turn on");
             turn = ui.button(Rect::new(x, y, w, 40.0), None, "Turn on", Face::Primary);
@@ -229,17 +231,24 @@ fn spotlight(app: &mut App, page: &mut Page, extension: &Extension) -> bool {
 /// one of them all; true if its page should open
 fn card(app: &mut App, ui: &mut Ui, extension: &Extension, rect: Rect) -> bool {
     let hover = ui.hover(rect);
+    // the nearer the mouse, the more of its colour, and it comes up a little
+    let lying = rect;
+    let rect = Rect::new(rect.x, rect.y - 2.0 * hover, rect.w, rect.h);
     let shape = Shape::new(rect, 16.0);
     if hover > 0.0 {
-        shape.fill(fade(theme().side, hover));
+        shadow(Rect::new(rect.x + 6.0, rect.y + 8.0, rect.w - 12.0, rect.h - 6.0), 16.0, 14.0, alpha(extension.tint(), 0.2 * hover));
     }
-    shape.outline(1.0, theme().line);
+    let foot = rect.y + 104.0;
+    let top = tinted(theme().page, extension, 0.12 + 0.08 * hover);
+    let below = tinted(theme().page, extension, 0.02 * hover);
+    shape.fill_with(&[foot], |y| mix(top, below, ((y - rect.y) / (foot - rect.y)).min(1.0)));
+    shape.outline(1.0, tinted(theme().line, extension, 0.12 + 0.3 * hover));
     let (x, right) = (rect.x + 18.0, rect.x + rect.w - 18.0);
-    draw_badge(ui, app.badges.of(extension).as_ref(), &extension.name, Rect::new(x, rect.y + 18.0, 48.0, 48.0));
+    draw_badge(ui, app.badges.of(extension).as_ref(), extension, Rect::new(x, rect.y + 18.0, 48.0, 48.0), 0.6 + 0.4 * hover);
     let cy = rect.y + 42.0;
     let mut turn = false;
     match state(app, extension) {
-        Some(word) => _ = settled(ui, word, right - 21.0 - ui.fonts.width(word, 13.0, Weight::Medium), cy),
+        Some(word) => _ = settled(ui, word, extension, right - 21.0 - ui.fonts.width(word, 13.0, Weight::Medium), cy),
         None if extension.program.is_some() => {
             let w = ui.button_width(None, "Turn on");
             turn = ui.button(Rect::new(right - w, cy - 17.0, w, 34.0), None, "Turn on", Face::Plain);
@@ -252,7 +261,7 @@ fn card(app: &mut App, ui: &mut Ui, extension: &Extension, rect: Rect) -> bool {
     if turn {
         flip(app, extension, false);
     }
-    !turn && ui.clicked(rect)
+    !turn && ui.clicked(lying)
 }
 
 /// what isn't there yet; true to read how one is made
@@ -280,7 +289,7 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) {
     let on = app.host.is_running(&extension.id);
     let (x, y, w) = (page.x, page.y + 6.0, page.w);
     let ui = &mut *page.ui;
-    draw_badge(ui, app.badges.of(extension).as_ref(), &extension.name, Rect::new(x, y, ICON, ICON));
+    draw_badge(ui, app.badges.of(extension).as_ref(), extension, Rect::new(x, y, ICON, ICON), 1.0);
     let left = x + ICON + 26.0;
     let room = w - ICON - 26.0;
     ui.text(&ui.fonts.fit(&extension.name, 26.0, Weight::Semi, room), left, y + 22.0, 26.0, Weight::Semi, 1.0);
@@ -302,10 +311,10 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) {
             flip(app, extension, on);
         }
         if on {
-            settled(ui, "On", at + w + 16.0, row + BUTTON / 2.0);
+            settled(ui, "On", extension, at + w + 16.0, row + BUTTON / 2.0);
         }
     } else if let Some(word) = state(app, extension) {
-        settled(ui, word, left, row + BUTTON / 2.0);
+        settled(ui, word, extension, left, row + BUTTON / 2.0);
     }
 
     page.y = y + ICON + 18.0;

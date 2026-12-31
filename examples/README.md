@@ -3,7 +3,7 @@
 An extension adds something to Utakey: a wallpaper, a piano sound,
 a theme, pieces to play, or a program that listens to your playing, shows a
 panel or a whole page, draws over the falling notes or takes over the controls. It is a folder with an
-`extension.toml` in it, passed on as one `.spext` file.
+`extension.toml` in it, passed on as one `.utaext` file.
 
 - **Packs** bring themes, wallpapers, hand colours, piano sounds and pieces.
   Nothing in them runs.
@@ -18,7 +18,7 @@ is](#the-manifest) to look up.
 
 Open **Extensions** from the side of Home; while you play, they are in Settings
 as well. A few come with the player and wait there until you turn them on. To add
-another, press **Add an extension** and choose the `.spext` file, or drop it on
+another, press **Add an extension** and choose the `.utaext` file, or drop it on
 the window.
 
 The first time you turn an integration on, the player shows what it asks to
@@ -83,10 +83,10 @@ one**, then **Choose a folder**.
 
 ### Passing it on
 
-Press **Pack it** on the page of your extension. You get one `.spext` file;
+Press **Pack it** on the page of your extension. You get one `.utaext` file;
 whoever drops that on the player has the extension too.
 
-A `.spext` file is a zip file with another name, so any zip program will do. The
+A `.utaext` file is a zip file with another name, so any zip program will do. The
 `extension.toml` is at the top of it or in its only folder. The player refuses
 one with links, passwords or names that lead outside it, with more than 4000
 files, or with more than 512 MB in it once unpacked.
@@ -116,6 +116,7 @@ kind = "integration"      # or "pack"
 description = "What it is for, in a sentence."
 author = "Your name"
 icon = "icon.png"         # square, 256 by 256 or so
+colour = "#7c5cff"        # its colour where extensions are listed, else one is chosen
 pictures = ["one.png"]    # up to 3 of it at work, 960 by 600 or so, PNG or JPEG
 ```
 
@@ -485,7 +486,7 @@ of them go when another piece opens.
 
 `set_theme` dresses the whole app, with the same colours as a theme in the
 manifest. `hide` puts parts of it away: `card`, `search`, `recent` and `week` on Home;
-`names`, `record` and `timeline` in the player's top row. Both last as long as the
+`names`, `record` and `timeline` in the player's top row, and `score` over its notes. Both last as long as the
 extension is on, and what the person chose comes back by itself. Settings says
 whose colours these are, and what the person chooses there always wins.
 

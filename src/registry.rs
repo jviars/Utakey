@@ -155,6 +155,9 @@ pub const OWN_SOUND: &str = "builtin.piano";
 pub const PAPER: &str = "builtin.paper";
 pub const MATCH_WALLPAPER: &str = "builtin.match";
 pub const LIGHT: &str = "builtin.light";
+pub const DARK: &str = "builtin.dark";
+/// whichever of those two the computer itself wears
+pub const LIKE_SYSTEM: &str = "builtin.system";
 /// the id of the one you put together yourself
 pub const YOUR_THEME: &str = "user.theme";
 /// the id "Your picture" always has
@@ -181,7 +184,7 @@ impl Registry {
     pub fn with_builtins() -> Self {
         let sound = SoundDef { id: OWN_SOUND.into(), name: "Built-in piano".into(), source: SoundSource::Bundled, origin: "builtin".into() };
         let theme = |id: &str, name: &str, theme| ThemeDef { id: id.into(), name: name.into(), theme, origin: "builtin".into() };
-        let themes = vec![theme(LIGHT, "Light", Theme::LIGHT), theme("builtin.dark", "Dark", Theme::of(rgb(0x141416), rgb(0xF4F4F5), LIME))];
+        let themes = vec![theme(LIGHT, "Light", Theme::LIGHT), theme(DARK, "Dark", Theme::of(rgb(0x141416), rgb(0xF4F4F5), LIME))];
         let mut r = Registry { themes, wallpapers: Vec::new(), color_pairs: Vec::new(), sounds: vec![sound], pieces: Vec::new(), patterns: Pattern::built_in() };
 
         macro_rules! painting {

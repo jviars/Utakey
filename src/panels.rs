@@ -18,8 +18,8 @@ use crate::input::InputNote;
 use crate::motion::settle;
 use crate::render::falling::FallField;
 use crate::registry::hex_color;
-use crate::render::gfx::{alpha, clip_to, disc, fade, fill, mix, rgb, stroke, Shape};
-use crate::render::palette::{JET, SOFT};
+use crate::render::gfx::{alpha, clip_to, disc, fade, fill, mix, rgb, shadow, stroke, Shape};
+use crate::render::palette::{is_pale, JET, SOFT};
 use crate::render::piano::{is_black, PianoLayout, HIGHEST, LOWEST};
 use crate::render::wallpaper::open_picture;
 use crate::render::theme::{theme, Theme};
@@ -972,15 +972,21 @@ impl Badges {
     }
 }
 
-/// a tile with the first letter of an extension's name, or its own picture
-pub fn draw_badge(ui: &Ui, picture: Option<&Texture2D>, name: &str, rect: Rect) {
-    let shape = Shape::new(rect, rect.w * 0.24);
+/// A tile with an extension's own picture, or the first letter of its name on
+/// its colour. That colour also glows beneath it, as strongly as `glow` says.
+pub fn draw_badge(ui: &Ui, picture: Option<&Texture2D>, extension: &Extension, rect: Rect, glow: f32) {
+    let (shape, tint) = (Shape::new(rect, rect.w * 0.24), extension.tint());
+    if glow > 0.0 {
+        let under = Rect::new(rect.x + rect.w * 0.08, rect.y + rect.h * 0.14, rect.w * 0.84, rect.h * 0.9);
+        shadow(under, rect.w * 0.24, rect.w * 0.3, ui.tone(alpha(tint, 0.42 * glow)));
+    }
     match picture {
         Some(picture) => shape.picture(picture, Rect::new(0.0, 0.0, 1.0, 1.0), ui.tone(WHITE)),
         None => {
-            shape.fill(ui.tone(theme().panel));
-            let letter = name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().to_string();
-            ui.centred(&letter, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.w * 0.44, Weight::Semi, 0.75);
+            shape.gradient(ui.tone(mix(tint, WHITE, 0.2)), ui.tone(mix(tint, BLACK, 0.06)));
+            let letter = extension.name.chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().to_string();
+            let ink = if is_pale(tint) { JET } else { WHITE };
+            ui.fonts.centred(&letter, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.w * 0.46, Weight::Semi, ui.tone(ink));
         }
     }
     shape.outline(1.0, ui.ink(0.08));

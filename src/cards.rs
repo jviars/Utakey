@@ -6,12 +6,18 @@ use std::path::PathBuf;
 use macroquad::prelude::*;
 use serde_json::Value;
 
+use crate::app::backup::is_backup;
+use crate::app::incoming::{is_music, music_in};
 use crate::app::{file_name, in_a_row, App, Screen};
+use crate::exercises::{Exercise, Family};
 use crate::extension::{is_extension, Action, Extension, Source};
 use crate::fields::{self, Kind};
 use crate::keys;
+use crate::labels::LabelKind;
 use crate::landing::{add_file, reached};
+use crate::level;
 use crate::menu::choose_music;
+use crate::practice::HandChoice;
 use crate::library::{describe_last_played, fmt_hours_minutes, Attempt, PieceEntry};
 use crate::render::gfx::{disc, fill, mix, stroke, Shape};
 use crate::render::palette::SOFT;
@@ -41,6 +47,10 @@ pub enum Card {
     Takes(Takes),
     /// a place to drop a song
     NewSong,
+    /// a scale or an arpeggio to choose
+    Exercise(Exercise),
+    /// a backup, before it takes the place of everything
+    Restore(PathBuf),
 }
 
 /// an action, and what it is to be done with
@@ -66,7 +76,7 @@ pub fn showing(app: &App) -> bool {
 /// Is it asking whether a program may run, or go? Only you can answer that,
 /// never an extension on your behalf.
 pub fn asks_you(app: &App) -> bool {
-    matches!(app.card, Some(Card::Allow { .. } | Card::RemoveExtension(_)))
+    matches!(app.card, Some(Card::Allow { .. } | Card::RemoveExtension(_) | Card::Restore(_)))
 }
 
 /// which of them it is, 0 for none
@@ -83,6 +93,8 @@ pub fn which(app: &App) -> u8 {
         Some(Card::Takes(_)) => 8,
         Some(Card::NewSong) => 9,
         Some(Card::NameSong { .. }) => 10,
+        Some(Card::Restore(_)) => 11,
+        Some(Card::Exercise(_)) => 12,
     }
 }
 
@@ -99,7 +111,23 @@ pub fn open(app: &mut App, files: Vec<PathBuf>) {
 }
 
 fn take_in(app: &mut App, files: Vec<PathBuf>, opens: bool) {
+    // a folder is all the music in it, but for one with an extension in it
+    let (folders, mut files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.is_dir() && !is_extension(f));
+    let inside: Vec<PathBuf> = folders.iter().flat_map(|f| music_in(f)).collect();
+    if inside.is_empty() && !folders.is_empty() {
+        app.say(format!("There is no music in “{}”", file_name(&folders[0])));
+    }
+    // many are added quietly, one after the other
+    if !inside.is_empty() || files.iter().filter(|f| is_music(f)).count() > 1 {
+        let (music, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| is_music(f));
+        app.bring_in(inside.into_iter().chain(music).collect());
+        files = others;
+    }
     for file in files {
+        if is_backup(&file) {
+            app.card = Some(Card::Restore(file));
+            continue;
+        }
         if let Some((extension, action)) = app.taker(&file) {
             app.hand_over(&extension, &action, file);
         } else if is_extension(&file) || !opens {
@@ -228,6 +256,18 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
                 }
             }
         }
+        Card::Restore(file) => {
+            let words = "Your pieces, songs, recordings, grades and settings here give way to those in the backup. What is here now is backed up first, into the folder “backups” among the app's files.";
+            match question(ui, place, &format!("Restore “{}”?", file_name(&file)), words, "Leave it", "Restore") {
+                None => Some(Card::Restore(file)),
+                Some(yes) => {
+                    if yes {
+                        app.or_say(|app| app.restore(&file));
+                    }
+                    None
+                }
+            }
+        }
         Card::Progress(piece) => {
             let done = progress(ui, place, app.library.piece(&piece)?);
             (!done).then_some(Card::Progress(piece))
@@ -246,6 +286,15 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
                     take(app, files);
                 }
                 // which may have put up a card of its own
+                app.card.take()
+            }
+        },
+        Card::Exercise(mut exercise) => match choose_exercise(app, ui, place, &mut exercise) {
+            None => Some(Card::Exercise(exercise)),
+            Some(yes) => {
+                if yes {
+                    app.play_exercise(exercise);
+                }
                 app.card.take()
             }
         },
@@ -288,6 +337,68 @@ fn new_song(ui: &mut Ui, place: Place, kinds: &str) -> Option<bool> {
     let w = ui.button_width(None, "Choose a file");
     let choose = ui.button(Rect::new(cx - w / 2.0, y + 152.0, w, 40.0), None, "Choose a file", Face::Primary) || ui.clicked(drop);
     if choose { Some(true) } else { away.then_some(false) }
+}
+
+/// Which scale, in which key, how far and with which hands. The fingers of each
+/// hand show beneath, for what is chosen.
+fn choose_exercise(app: &mut App, ui: &mut Ui, place: Place, exercise: &mut Exercise) -> Option<bool> {
+    let inner = place.inner(600.0);
+    // closer together where the window is low
+    let row = ((place.sh - 16.0 - 68.0 - 200.0) / 4.0).clamp(66.0, 78.0);
+    let (card, x) = place.card(ui, inner, 68.0 + 4.0 * row + 200.0);
+    ui.text("Scales and exercises", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    let mut y = card.y + 68.0;
+    let half = (inner - 16.0) / 2.0;
+    let mut pick = |label: &str, x: f32, y: f32, w: f32, names: &[&str], now: usize| {
+        ui.text(label, x, y + 16.0, 14.0, Weight::Semi, 1.0);
+        ui.segments(Rect::new(x, y + 26.0, w, 38.0), names, now)
+    };
+    let family = exercise.kind.family();
+    let at = Family::ALL.iter().position(|f| *f == family).unwrap_or(0);
+    if let Some(i) = pick("What", x, y, inner, &Family::ALL.map(Family::name), at) {
+        exercise.kind = exercise.kind.within(Family::ALL[i]);
+    }
+    y += row;
+    let kinds = exercise.kind.family().kinds();
+    let at = kinds.iter().position(|k| *k == exercise.kind).unwrap_or(0);
+    if let Some(i) = pick("Which", x, y, inner, &kinds.iter().map(|k| k.name()).collect::<Vec<_>>(), at) {
+        exercise.kind = kinds[i];
+    }
+    y += row;
+    if let Some(i) = pick("Key", x, y, inner, &Exercise::roots(exercise.kind), exercise.root) {
+        exercise.root = i;
+    }
+    y += row;
+    let hands = [(HandChoice::Both, "Both"), (HandChoice::Left, "Left"), (HandChoice::Right, "Right")];
+    let at = hands.iter().position(|(hand, _)| *hand == exercise.hands).unwrap_or(0);
+    let stretches = exercise.kind.family() != Family::Five;
+    if let Some(i) = pick("Hands", x, y, if stretches { half } else { inner }, &hands.map(|(_, name)| name), at) {
+        exercise.hands = hands[i].0;
+    }
+    if stretches {
+        if let Some(i) = pick("Octaves", x + half + 16.0, y, half, &["1", "2", "3", "4"], exercise.octaves as usize - 1) {
+            exercise.octaves = i as u8 + 1;
+        }
+    }
+    y += row + 4.0;
+    for (name, right, other) in [("Right hand", true, HandChoice::Left), ("Left hand", false, HandChoice::Right)] {
+        let steps = exercise.steps(right);
+        let up: Vec<String> = steps[..=steps.len() / 2].iter().map(|s| s.finger.to_string()).collect();
+        let strength = if exercise.hands == other { 0.3 } else { 1.0 };
+        ui.text(name, x, y + 12.0, 13.0, Weight::Regular, SOFT * strength);
+        // evenly, and closer together the more there are
+        let each = ((inner - 92.0) / up.len() as f32).min(22.0);
+        for (i, finger) in up.iter().enumerate() {
+            ui.centred(finger, x + 92.0 + each * (i as f32 + 0.5), y + 7.5, 13.0, Weight::Medium, strength);
+        }
+        y += 22.0;
+    }
+    let shown = app.settings.note_labels == LabelKind::FingerHints;
+    if ui.switch(Rect::new(x, y + 8.0, inner, 38.0), "Write the fingers on the notes", shown) {
+        app.settings.note_labels = if shown { LabelKind::None } else { LabelKind::FingerHints };
+        app.look_changed();
+    }
+    answer(ui, card, "Cancel", "Play it")
 }
 
 /// the ground of a place to drop files on
@@ -491,13 +602,31 @@ fn rename(ui: &mut Ui, place: Place, fields: &mut [(&str, &str, &mut String)]) -
 
 /// The best grade, the time put in and how far you have got, then every graded
 /// pass in a row. True once you are done looking.
+/// what you have managed in it so far, in a line. Empty before there is any
+fn feats(piece: &PieceEntry) -> String {
+    let mut told = Vec::new();
+    match piece.finishes {
+        0 => {}
+        1 => told.push("Played whole once".to_string()),
+        n => told.push(format!("Played whole {n} times")),
+    }
+    told.extend(piece.fastest.map(|speed| format!("Clean at {} speed", percent(speed))));
+    if piece.longest_run > 1 {
+        told.push(format!("{} notes in a row", piece.longest_run));
+    }
+    told.join("  ·  ")
+}
+
 fn progress(ui: &mut Ui, place: Place, piece: &PieceEntry) -> bool {
     const PLOT: f32 = 140.0;
     let inner = place.inner(600.0);
     let none = piece.attempts.is_empty();
-    let (card, x) = place.card(ui, inner, if none { 386.0 } else { 520.0 });
+    let feats = feats(piece);
+    let more = if feats.is_empty() { 0.0 } else { 30.0 };
+    let (card, x) = place.card(ui, inner, more + if none { 386.0 } else { 520.0 });
     ui.text("Progress", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
-    ui.text(&ui.fonts.fit(&piece.title, 14.0, Weight::Regular, inner), x, card.y + 72.0, 14.0, Weight::Regular, SOFT);
+    let about = piece.level.map_or(piece.title.clone(), |hard| format!("{}, {}", piece.title, level::word(hard).to_lowercase()));
+    ui.text(&ui.fonts.fit(&about, 14.0, Weight::Regular, inner), x, card.y + 72.0, 14.0, Weight::Regular, SOFT);
     ui.text_right(&describe_last_played(piece.last_played, miniquad::date::now()), x + inner, card.y + 48.0, 13.0, Weight::Regular, SOFT);
 
     let (bar, share) = reached(piece);
@@ -522,7 +651,10 @@ fn progress(ui: &mut Ui, place: Place, piece: &PieceEntry) -> bool {
         ui.text(&ui.fonts.fit(more, 13.0, Weight::Regular, column - 12.0), x, y + 60.0, 13.0, Weight::Regular, SOFT);
     }
 
-    let y = y + 104.0;
+    if more > 0.0 {
+        ui.text(&ui.fonts.fit(&feats, 14.0, Weight::Regular, inner), x, y + 91.0, 14.0, Weight::Regular, 1.0);
+    }
+    let y = y + 104.0 + more;
     ui.text("Notes you got right", x, y, 14.0, Weight::Semi, 1.0);
     let plot = Rect::new(x + 48.0, y + 24.0, inner - 58.0, PLOT);
     if none {

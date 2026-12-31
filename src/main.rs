@@ -68,8 +68,9 @@ fn icon() -> miniquad::conf::Icon {
 }
 
 fn window_conf() -> Conf {
-    let (window_width, window_height) = harness::size().unwrap_or((1440, 900));
-    let quality = Settings::load().quality;
+    let settings = Settings::load();
+    let (window_width, window_height) = harness::size().or_else(|| settings.window.filter(|w| window::fits(*w))).unwrap_or((1440, 900));
+    let quality = settings.quality;
     Conf {
         window_title: "Utakey".to_owned(),
         window_width,
@@ -87,8 +88,22 @@ fn window_conf() -> Conf {
 
 /// The letters of the typing keyboard. Where there is no music to start and
 /// stop, the space bar is a pedal.
-fn type_keys(app: &mut App, alone: bool) {
+///
+/// While you type in a field they are letters and nothing else, but for a key
+/// that was down already: that one still has to come up.
+fn type_keys(app: &mut App, alone: bool, typing: bool) {
     if app.settings.virtual_piano {
+        for key in TYPING_KEYS {
+            if keys::released(key) {
+                app.input.typing_key(key, false, app.base_octave);
+            }
+        }
+        if keys::released(KeyCode::Tab) || alone && keys::released(KeyCode::Space) {
+            app.input.push(Input::Pedal(0));
+        }
+        if typing {
+            return;
+        }
         if keys::pressed(KeyCode::Comma) && !keys::command() {
             app.base_octave = (app.base_octave - 1).clamp(1, 6);
         }
@@ -98,21 +113,12 @@ fn type_keys(app: &mut App, alone: bool) {
         if keys::pressed(KeyCode::Tab) && !keys::command() {
             app.input.push(Input::Pedal(127));
         }
-        if keys::released(KeyCode::Tab) {
-            app.input.push(Input::Pedal(0));
-        }
         if alone && keys::pressed(KeyCode::Space) {
             app.input.push(Input::Pedal(127));
-        }
-        if alone && keys::released(KeyCode::Space) {
-            app.input.push(Input::Pedal(0));
         }
         for key in TYPING_KEYS {
             if keys::pressed(key) && !keys::command() {
                 app.input.typing_key(key, true, app.base_octave);
-            }
-            if keys::released(key) {
-                app.input.typing_key(key, false, app.base_octave);
             }
         }
     }
@@ -121,7 +127,7 @@ fn type_keys(app: &mut App, alone: bool) {
 /// Those, and the piano on the screen. With no music to play along to, a key
 /// is louder the further down you click it.
 fn play_keys(app: &mut App, ui: &mut Ui, piano: &PianoLayout, alone: bool) {
-    type_keys(app, alone);
+    type_keys(app, alone, ui.typing());
     // press, hold and slide along the keys; what floats over them comes first
     let under_mouse = piano.key_at(ui.mouse.x, ui.mouse.y);
     let wanted = if ui.pressed(piano.rect) {
@@ -149,7 +155,7 @@ fn play_keys(app: &mut App, ui: &mut Ui, piano: &PianoLayout, alone: bool) {
 async fn main() {
     // quitting goes through us, so nothing you did is lost
     prevent_quit();
-    let sound_font = rustysynth::SoundFont::new(&mut std::io::Cursor::new(include_bytes!("../assets/TimGM6mb.sf2"))).expect("the bundled sounds must load");
+    let sound_font = rustysynth::SoundFont::new(&mut std::io::Cursor::new(include_bytes!("../assets/upright-piano.sf2"))).expect("the bundled sounds must load");
     let sound_font = Arc::new(sound_font);
     let mut app = App::new(AudioEngine::new(&sound_font), sound_font, EventBus::new());
     app.connect_devices();
@@ -174,11 +180,15 @@ async fn main() {
 
     loop {
         let dt = harness.step().unwrap_or_else(|| beat.even(get_frame_time()).min(0.05));
-        app.watch_pace(get_frame_time(), window::in_front());
+        // writing every frame down is slow, which says nothing about the computer
+        if harness.step().is_none() {
+            app.watch_pace(get_frame_time(), window::in_front());
+        }
         harness.began();
         if ui.time == 0.0 {
             window::dress(ROW);
         }
+        motion.be_still(app.settings.less_motion);
         motion.begin(dt * harness.pace());
         app.dress(motion.step());
         window::shade(theme().is_dark());
@@ -208,7 +218,7 @@ async fn main() {
         let (room, foot) = match screen {
             Screen::Library if app.is_lent() => (sw, sh - studio::page::FOOT - 20.0),
             Screen::Library => (sw, sh - 28.0),
-            Screen::Player => (pane.music_width(sw), PianoLayout::new(pane.music_width(sw), sh).top - 24.0),
+            Screen::Player => (pane.music_width(sw), app.piano(pane.music_width(sw), sh).top - 24.0),
         };
         if let Some(told) = app.notice() {
             ui.announce_toast(MESSAGE, told.text, told.reply.name(), room / 2.0, foot, room);
@@ -238,10 +248,10 @@ async fn main() {
                 ui.hide_mouse(false);
                 let floor = Rect::new(sw * 0.3, 24.0, sw * 0.7 - 24.0, sh - 48.0);
                 panels::announce(&app, &mut ui, floor);
-                if let Some(piano) = landing.keys().filter(|_| free && !ui.typing()).cloned() {
+                if let Some(piano) = landing.keys().filter(|_| free).cloned() {
                     play_keys(&mut app, &mut ui, &piano, true);
-                } else if app.is_lent() && free && !ui.typing() {
-                    type_keys(&mut app, false);
+                } else if app.is_lent() && free {
+                    type_keys(&mut app, false, ui.typing());
                 }
                 harness.press_keys(&mut app);
                 app.listen_at_home();
@@ -254,7 +264,7 @@ async fn main() {
             }
             Screen::Player => {
                 let music = pane.music_width(sw);
-                let piano = PianoLayout::new(music, sh);
+                let piano = app.piano(music, sh);
                 // the row at the top may be out of the way
                 let header = chrome.step(&app, &pane, &ui, dt, piano.top);
                 ui.hide_mouse(chrome.hides_mouse());
@@ -268,12 +278,26 @@ async fn main() {
                 }
                 harness.press_keys(&mut app);
 
-                if free && keys::pressed(KeyCode::Space) {
+                // the letters and the arrows are the field's while you type in one
+                let keyed = free && !ui.typing();
+                if keyed && keys::pressed(KeyCode::Space) {
                     app.toggle_play();
                 }
                 let winding = keys::down(KeyCode::Right) as i32 - keys::down(KeyCode::Left) as i32;
-                if free && winding != 0 {
+                if keyed && keys::shift() {
+                    if keys::pressed(KeyCode::Right) || keys::pressed(KeyCode::Left) {
+                        app.step_note(keys::pressed(KeyCode::Left));
+                    }
+                } else if keyed && winding != 0 {
                     chrome.wind(&mut app, &ui, winding as f32 * WINDING, dt);
+                }
+                // with Cmd they are lines of the menu bar already
+                if keyed && !keys::command() {
+                    for (key, command) in [(KeyCode::Up, menubar::Command::Faster), (KeyCode::Down, menubar::Command::Slower), (KeyCode::Home, menubar::Command::Beginning)] {
+                        if keys::pressed(key) {
+                            menubar::perform(command, &mut app, &mut pane, &mut ui);
+                        }
+                    }
                 }
 
                 // first what the music is waiting for, then what you played:
@@ -310,6 +334,7 @@ async fn main() {
                     darken: blend.darken,
                     look: &app.settings,
                     score: &app.song.score,
+                    fingers: app.song.fingers(&app.settings),
                     bars: &bars,
                     fonts: &ui.fonts,
                     t,
@@ -323,7 +348,7 @@ async fn main() {
                 let field = show.field(&piano, chrome.ceiling);
                 scene.draw(&show, &piano, sheet.as_ref().map(|layout| (&mut app.sheet, layout)));
                 panels::on_the_music(&app, &ui, &piano, &field, t, music);
-                chrome.update_and_draw(&mut app, &mut pane, &mut ui, &piano, sheet.as_ref(), sw, music);
+                chrome.update_and_draw(&mut app, &mut pane, &mut ui, &piano, &field, sheet.as_ref(), sw, music);
                 panels::update_and_draw(&mut app, &mut ui, air);
                 recordings::beside_the_notes(&mut app, &mut ui, air);
             }
@@ -361,7 +386,7 @@ async fn main() {
         let back = chrome.leaves();
         if leaves && app.full_screen && app.results.is_none() && !pane.is_open() {
             app.toggle_full_screen();
-        } else if back || leaves && app.results.take().is_none() && !pane.close() {
+        } else if back || leaves && app.results.take().is_none() && !pane.step_back() {
             if screen == Screen::Player {
                 pane.close();
                 app.go_home();

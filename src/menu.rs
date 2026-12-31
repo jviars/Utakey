@@ -1,7 +1,9 @@
 //! The small menu that opens under a button, on Home and in the player.
 
 use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
 
+use crate::app::incoming::MUSIC;
 use crate::app::App;
 use crate::cards::{open, Card};
 use crate::extension::{Action, Extension};
@@ -24,22 +26,27 @@ const TALL_LINE: f32 = 56.0;
 const BETWEEN: f32 = 13.0;
 
 /// the order pieces are listed in
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Order {
-    #[default]
     LastPlayed,
+    Added,
+    Favourites,
     Title,
+    Easiest,
     Length,
     Reached,
 }
 
 impl Order {
-    pub const ALL: [Order; 4] = [Order::LastPlayed, Order::Title, Order::Length, Order::Reached];
+    pub const ALL: [Order; 7] = [Order::LastPlayed, Order::Added, Order::Favourites, Order::Title, Order::Easiest, Order::Length, Order::Reached];
 
     pub fn name(self) -> &'static str {
         match self {
             Order::LastPlayed => "Recently played",
+            Order::Added => "Newest first",
+            Order::Favourites => "Favourites first",
             Order::Title => "By title",
+            Order::Easiest => "Easiest first",
             Order::Length => "Longest first",
             Order::Reached => "Furthest along",
         }
@@ -65,6 +72,10 @@ pub enum Deed {
     Snap(usize),
     /// a piece becomes a song
     ToStudio(String),
+    /// one of those you like best, or no longer
+    Favourite(String),
+    /// all the music in a folder
+    AddFolder,
     /// colours of your own
     OwnTheme,
     AddSound,
@@ -111,14 +122,16 @@ impl Menu {
         let theme = if app.settings.own_theme.is_some() { "Your theme" } else { "New theme" };
         let mut items = vec![
             item(Icon::Note, "New song", &format!("Drop in a {} file", app.kinds_of_music()), Deed::Do(Command::NewSong)),
+            item(Icon::Folder, "A folder of music", "Everything in it that can be played", Deed::AddFolder),
+            item(Icon::Keys, "Scales and exercises", "In any key, with the fingering", Deed::Do(Command::Exercises)),
             item(Icon::Roll, "Studio song", "Write or record something of your own", Deed::Do(Command::StudioSong)),
             item(Icon::Look, theme, "Your own colours for the whole app", Deed::OwnTheme),
             item(Icon::Tiles, "New extension", "Start from a small one that works", Deed::Do(Command::MakeExtension)),
-            item(Icon::Fetch, "Add an extension", "A .spext file somebody gave you", Deed::Do(Command::AddExtension)),
+            item(Icon::Fetch, "Add an extension", "A .utaext file somebody gave you", Deed::Do(Command::AddExtension)),
             item(Icon::Sound, "Add a piano sound", "Any SoundFont with a piano in it", Deed::AddSound),
             item(Icon::Folder, "Add a wallpaper", "A picture to have behind the notes", Deed::AddPicture),
         ];
-        items[4].apart = true;
+        items[6].apart = true;
         Menu { from, items, left: true }
     }
 
@@ -131,7 +144,10 @@ impl Menu {
     pub fn about_piece(app: &App, piece: &PieceEntry, from: Rect, in_player: bool) -> Self {
         let id = &piece.id;
         let item = |icon, name: &str, deed| Item::new(Some(icon), name, deed);
-        let mut items = vec![item(Icon::Chart, "Progress", Deed::Show(Card::Progress(id.clone())))];
+        let mut items = vec![
+            item(Icon::Chart, "Progress", Deed::Show(Card::Progress(id.clone()))),
+            item(Icon::Heart, if piece.favourite { "No longer a favourite" } else { "Add to favourites" }, Deed::Favourite(id.clone())),
+        ];
         for extension in &app.extensions {
             for action in extension.actions.iter().filter(|a| a.is_for_a_piece()) {
                 items.push(item(Icon::Outward, &action.label, Deed::Act(extension.clone(), action.clone(), id.clone())));
@@ -229,7 +245,15 @@ pub fn update_and_draw(app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32, sh:
                 app.card = Some(card);
             }
             Deed::Act(extension, action, piece) => app.act(&extension, &action, &piece),
-            Deed::Sort(order) => app.order = order,
+            Deed::Sort(order) => {
+                app.settings.order = order;
+                app.unsaved = true;
+            }
+            Deed::Favourite(id) => app.toggle_favourite(&id),
+            Deed::AddFolder => {
+                let folders = rfd::FileDialog::new().set_title("Which folder?").pick_folders().unwrap_or_default();
+                crate::cards::take(app, folders);
+            }
             Deed::OpenFile => {
                 let files = choose_music(app);
                 open(app, files);
@@ -257,6 +281,6 @@ pub fn update_and_draw(app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32, sh:
 /// music from the computer; what an extension turns into music counts too
 pub fn choose_music(app: &App) -> Vec<std::path::PathBuf> {
     let more = app.turned_into_music();
-    let ends: Vec<&str> = ["mid", "midi", "musicxml", "mxl", "xml"].into_iter().chain(more.iter().map(String::as_str)).collect();
+    let ends: Vec<&str> = MUSIC.into_iter().chain(more.iter().map(String::as_str)).collect();
     rfd::FileDialog::new().add_filter(app.kinds_of_music(), &ends).pick_files().unwrap_or_default()
 }

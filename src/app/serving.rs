@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 use macroquad::miniquad;
 use serde_json::{json, Map, Value};
 
+use super::incoming::is_music;
 use super::recording::takes_of;
 use super::{in_a_row, App, Screen};
 use crate::cards::{Card, Wish};
 use crate::events::AppEvent;
 use crate::extension::{self, kept_as, load_extensions, Action, Capability, Extension, Source};
 use crate::film::{Film, Order, Progress, Shoot, Subject};
+use crate::fingering::suggest;
 use crate::host::{Ask, FilmRequest, Request, Topic, MOST_NOTES};
 use crate::midi::Score;
 use crate::pane::Pane;
@@ -91,9 +93,7 @@ impl App {
     /// Who takes a file the player itself has no use for? One that is running
     /// goes before one that you would have to turn on.
     pub fn taker(&self, file: &Path) -> Option<(Extension, Action)> {
-        const OURS: [&str; 6] = ["mid", "midi", "musicxml", "mxl", "xml", "spext"];
-        let ending = file.extension()?.to_string_lossy().to_lowercase();
-        if OURS.contains(&ending.as_str()) {
+        if is_music(file) || file.extension()?.eq_ignore_ascii_case("utaext") {
             return None;
         }
         let find = |e: &Extension| e.actions.iter().find(|a| a.takes(file)).map(|a| (e.clone(), a.clone()));
@@ -509,7 +509,7 @@ impl App {
         let same = |key: &'static str| (key, key);
         let words = [
             same("shading"), same("darken"), same("blur"), same("note_style"), same("note_shape"), same("note_effect"), same("air_effect"),
-            same("left_hand"), same("right_hand"), same("sheet_music"), same("note_labels"), same("key_labels"),
+            same("left_hand"), same("right_hand"), same("sheet_music"), same("note_labels"), same("suggest_fingers"), same("key_labels"),
             same("note_speed"), same("bar_lines"), same("octave_lines"), same("show_loudness"),
         ];
         let darken = wants.get("darken").and_then(Value::as_f64);
@@ -661,7 +661,8 @@ impl App {
     /// a piece as a film shows it, looking the way the player looks now
     pub fn subject(&mut self, piece: &str) -> Result<Subject, String> {
         let (entry, score) = self.read_piece(piece)?;
-        Ok(Subject { score, title: entry.title, subtitle: entry.subtitle, look: Settings { quality: Quality::Best, ..self.settings.clone() }, theme: theme(), palette: self.palette(), paper: self.paper() })
+        let fingers = if self.settings.suggest_fingers { suggest(&score) } else { Vec::new() };
+        Ok(Subject { score, fingers, title: entry.title, subtitle: entry.subtitle, look: Settings { quality: Quality::Best, ..self.settings.clone() }, theme: theme(), palette: self.palette(), paper: self.paper() })
     }
 
     fn start_film(&mut self, by: &str, id: &Option<Value>, wants: FilmRequest) -> Result<Value, String> {

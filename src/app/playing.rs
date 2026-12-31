@@ -10,6 +10,7 @@ use super::{App, Screen};
 use crate::events::AppEvent;
 use crate::input::{Act, Arrived, Dial, Input, Plugged};
 use crate::reverb::Room;
+use crate::wire::Wire;
 
 /// how your hands and feet are right now
 pub struct Hands {
@@ -121,11 +122,14 @@ impl App {
         }
         let first = self.looked_at == 0.0;
         self.looked_at = now;
+        let told = self.follow_outside();
         let Plugged { came, went, .. } = self.input.follow(self.settings.input_device.as_deref());
         if first {
             return;
         }
-        if let Some(name) = came.first() {
+        if told {
+            // the same piano most likely, and that said more
+        } else if let Some(name) = came.first() {
             self.say(format!("“{name}” is connected"));
         } else if let Some(name) = went.first() {
             self.say(format!("“{name}” is gone"));
@@ -146,6 +150,87 @@ impl App {
         }
         self.settings.input_device = name;
         self.unsaved = true;
+        true
+    }
+
+    // ---- a piano that plays the music ----
+
+    /// Send the music to this piano, or keep it here. False if it doesn't answer.
+    pub fn play_through(&mut self, name: Option<String>) -> bool {
+        self.outside_mute = false;
+        if let Some(name) = &name {
+            let there = self.outlets.names().contains(name);
+            if there && !self.plug_in(name) {
+                return false;
+            }
+        } else {
+            self.unplug();
+        }
+        self.settings.sound_device = name;
+        self.unsaved = true;
+        true
+    }
+
+    /// Light up the keys of this keyboard, or of none. False if it doesn't answer.
+    pub fn light_up(&mut self, name: Option<String>) -> bool {
+        let index = self.devices.lights.iter().find(|d| Some(&d.name) == name.as_ref()).map(|d| d.index);
+        // a key that is lit is a note to it, and would sound among the music
+        if name.is_some() && name == self.settings.sound_device {
+            self.play_through(None);
+        }
+        let Ok(name) = self.lights.connect(index) else { return false };
+        self.settings.output_device = name;
+        self.unsaved = true;
+        true
+    }
+
+    fn plug_in(&mut self, name: &str) -> bool {
+        // a picture needs no sound
+        if crate::harness::is_running() {
+            return true;
+        }
+        let Ok(wire) = Wire::connect(name) else { return false };
+        if self.lights.connected_name.as_deref() == Some(name) {
+            let _ = self.lights.connect(None);
+            self.settings.output_device = None;
+        }
+        self.audio.set_wire(Some(wire));
+        self.input.set_outside(Some(name.to_string()));
+        self.outside = Some(name.to_string());
+        true
+    }
+
+    fn unplug(&mut self) {
+        if self.outside.take().is_some() {
+            self.audio.set_wire(None);
+            self.input.set_outside(None);
+        }
+    }
+
+    /// It may be switched off and on again at any time, and until then the music
+    /// plays here. True if there was something to say about it.
+    fn follow_outside(&mut self) -> bool {
+        self.audio.drop_old_wires();
+        let Some(wanted) = self.settings.sound_device.clone() else { return false };
+        let there = self.outlets.names().contains(&wanted);
+        match &self.outside {
+            Some(name) if !there => {
+                self.say(format!("“{name}” is gone, so the music plays on this computer"));
+                self.unplug();
+            }
+            None if there && !self.outside_mute => {
+                if self.plug_in(&wanted) {
+                    self.say(format!("The music plays on “{wanted}”"));
+                } else {
+                    self.outside_mute = true;
+                    self.say(format!("“{wanted}” didn't answer, so the music plays on this computer"));
+                }
+            }
+            _ => {
+                self.outside_mute &= there;
+                return false;
+            }
+        }
         true
     }
 

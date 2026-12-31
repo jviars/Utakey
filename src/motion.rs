@@ -174,6 +174,10 @@ impl Beat {
 pub struct Motion {
     /// `None` if everything is to stay still
     copying: Option<Material>,
+    /// what it was, for when things may move again
+    resting: Option<Material>,
+    /// asked for by the system, or by whoever takes pictures of the window
+    held: bool,
     /// seconds this frame moves things on by
     step: f32,
     floats: [Floating; 4],
@@ -192,7 +196,9 @@ pub struct Motion {
 impl Default for Motion {
     fn default() -> Self {
         Motion {
-            copying: opaque().ok().filter(|_| !wants_stillness()),
+            copying: opaque().ok(),
+            resting: None,
+            held: wants_stillness(),
             step: 0.0,
             floats: Default::default(),
             leaving: Default::default(),
@@ -206,9 +212,21 @@ impl Default for Motion {
 }
 
 impl Motion {
-    /// everything is where it goes at once
+    /// everything is where it goes at once, whatever is chosen in Settings
     pub fn hold_still(&mut self) {
-        self.copying = None;
+        self.held = true;
+        self.be_still(true);
+    }
+
+    /// The same as Settings have it, which may change while the app is open
+    pub fn be_still(&mut self, still: bool) {
+        let still = still || self.held;
+        if still && self.copying.is_some() {
+            self.resting = self.copying.take();
+            (self.before, self.turning, self.leaving) = (None, None, Default::default());
+        } else if !still && self.copying.is_none() {
+            self.copying = self.resting.take();
+        }
     }
 
     pub fn begin(&mut self, dt: f32) {

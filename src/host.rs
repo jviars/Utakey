@@ -547,8 +547,6 @@ impl Host {
         for mut way in ways_to_run(&program.entry) {
             way.current_dir(&extension.folder)
                 .env("UTAKEY_DATA", &data)
-                // what it was called while the app was Subarashi Player
-                .env("SUBARASHI_DATA", &data)
                 // python would hold on to what it prints, leave files behind,
                 // and on Windows read and write in an alphabet of its own
                 .env("PYTHONUNBUFFERED", "1")

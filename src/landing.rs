@@ -5,9 +5,11 @@
 use macroquad::prelude::*;
 
 use crate::app::{App, Place};
+use crate::cards::Card;
 use crate::extension::is_extension;
 use crate::library::{fmt_duration, fmt_hours_minutes, PieceEntry};
 use crate::chrome::{HEADER, ROW as TOP_ROW};
+use crate::level;
 use crate::menu::{Deed, Item, Menu, Order};
 use crate::motion::towards;
 use crate::pane::{Gallery, Pane, Tab, View, GALLERY_W};
@@ -16,13 +18,13 @@ use crate::piano_room::PianoRoom;
 use crate::portrait::{draw_orb, Portrait};
 use crate::registry::PieceOffer;
 use crate::render::gfx::{alpha, clip_to, disc, fade, field, fill, mix, rgb, ring, shadow, smooth, stroke, wash, Shape};
-use crate::render::palette::{JET, LIME, SOFT};
+use crate::render::palette::{LIME, SOFT};
 use crate::render::piano::PianoLayout;
 use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
 use crate::render::theme::theme;
 use crate::studio::page::StudioPage;
-use crate::ui::{draw_icon, Face, Icon, Scroll, Ui};
+use crate::ui::{draw_heart, draw_icon, Face, Icon, Scroll, Ui};
 use crate::window;
 
 /// the bar at the side, and what is left of it in a narrow window
@@ -44,12 +46,9 @@ const FEW: usize = 5;
 /// the mark alone, cut out of the logo, and how tall it is shown: just as wide
 /// as the icons beneath it
 const MARK_H: f32 = 22.0;
-const MARK: &[u8] = include_bytes!("../assets/branding/mark.png");
 
 #[derive(Default)]
 pub struct Landing {
-    /// the mark, and how many pixels tall and in what ink it was made
-    mark: Option<((u32, [u8; 3]), Texture2D)>,
     search: String,
     page: Scroll,
     gallery: Gallery,
@@ -169,7 +168,7 @@ impl Landing {
     fn pieces(&mut self, app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, window: Rect) -> f32 {
         ui.text("Your pieces", x, y + 18.0, 17.0, Weight::Semi, 1.0);
         if app.library.pieces.len() > 1 {
-            let name = app.order.name();
+            let name = app.settings.order.name();
             let name_w = ui.fonts.width(name, 13.0, Weight::Regular);
             let sort = Rect::new(x + w - name_w - 32.0, y - 3.0, name_w + 32.0, 32.0);
             let hover = ui.hover(sort);
@@ -178,7 +177,7 @@ impl Landing {
             ui.text(name, sort.x + 9.0, y + 17.5, 13.0, Weight::Regular, strength);
             draw_icon(Icon::Sort, sort.x + sort.w - 13.0, y + 13.0, 14.0, ui.ink(strength));
             if ui.clicked(sort) {
-                let item = |order: Order| Item::new((order == app.order).then_some(Icon::Tick), order.name(), Deed::Sort(order));
+                let item = |order: Order| Item::new((order == app.settings.order).then_some(Icon::Tick), order.name(), Deed::Sort(order));
                 app.menu = Some(Menu::under(sort, Order::ALL.map(item).into()));
             }
         }
@@ -190,12 +189,17 @@ impl Landing {
             ui.text(&format!("Nothing called “{}” in your library", self.search.trim()), x, y + 28.0, 14.0, Weight::Regular, SOFT);
             return y + ROW;
         }
+        let mut said = None;
         for piece in &pieces {
             let row = Rect::new(x - 14.0, y, w + 28.0, ROW);
             y += ROW;
             if row.overlaps(&window) {
-                self.row(app, ui, piece, row, x, w);
+                said = self.row(app, ui, piece, row, x, w).or(said);
             }
+        }
+        // over the rows, so once they are all there
+        if let Some((words, at, under)) = said {
+            ui.tip(words, at, under, window.x + window.w);
         }
         if !wanted.is_empty() {
             return y;
@@ -221,10 +225,18 @@ impl Landing {
                 offered(app, ui, offer, row, x, w);
             }
         }
+        if few {
+            let row = Rect::new(x - 14.0, y, w + 28.0, ROW);
+            y += ROW;
+            if row.overlaps(&window) && starter(ui, "Scales and exercises", "In any key, with the fingering", "Choose", row, x, w) {
+                app.card = Some(Card::Exercise(app.exercise));
+            }
+        }
         y
     }
 
-    fn row(&mut self, app: &mut App, ui: &mut Ui, piece: &PieceEntry, row: Rect, x: f32, w: f32) {
+    /// Gives what there is to say about what the mouse is on, and where
+    fn row(&mut self, app: &mut App, ui: &mut Ui, piece: &PieceEntry, row: Rect, x: f32, w: f32) -> Option<(&'static str, f32, f32)> {
         let portrait = app.portrait(&piece.id);
         let hover = ui.hover(row);
         let ground = if piece.id == app.library.current_id { 1.0 } else { hover };
@@ -241,15 +253,24 @@ impl Landing {
 
         // columns give way from the least useful as the window narrows
         let right = x + w;
-        let wave_w = if w > 620.0 { (w * 0.284).round() } else { 0.0 };
-        let state_x = right - if w > 440.0 { 210.0 } else { 92.0 };
+        let shows_level = w > 620.0;
+        let wave_w = if shows_level { (w * 0.244).round() } else { 0.0 };
+        let state_x = right - if shows_level { 244.0 } else if w > 440.0 { 210.0 } else { 92.0 };
         let name_end = if wave_w > 0.0 { state_x - 30.0 - wave_w - 36.0 } else { state_x - 20.0 };
         let (name_x, whole) = (x + 48.0, name_end - x - 48.0);
         let shows_composer = whole > 330.0 && !piece.subtitle.is_empty();
-        let name_w = if shows_composer { whole * 0.483 - 18.0 } else { whole };
-        ui.text(&ui.fonts.fit(&piece.title, 15.0, Weight::Semi, name_w), name_x, cy + 5.4, 15.0, Weight::Semi, 1.0);
+        let name_w = if shows_composer { whole * 0.56 - 12.0 } else { whole };
+        let title_w = ui.text(&ui.fonts.fit(&piece.title, 15.0, Weight::Semi, name_w - 24.0), name_x, cy + 5.4, 15.0, Weight::Semi, 1.0);
+        // the heart of a favourite, and under the mouse the outline of one
+        let heart = Rect::new(name_x + title_w + 3.0, cy - 13.0, 26.0, 26.0);
+        let (heart_x, over_heart) = (heart.x + 13.0, ui.hovering(heart));
+        if piece.favourite {
+            draw_heart(heart_x, cy, 13.0, theme().ink);
+        } else if hover > 0.0 {
+            draw_icon(Icon::Heart, heart_x, cy, 14.0, ui.ink(if over_heart { 1.0 } else { SOFT * hover }));
+        }
         if shows_composer {
-            let composer_x = name_x + whole * 0.483;
+            let composer_x = name_x + whole * 0.56;
             ui.text(&ui.fonts.fit(&piece.subtitle, 14.0, Weight::Regular, name_end - composer_x), composer_x, cy + 5.0, 14.0, Weight::Regular, SOFT);
         }
 
@@ -264,12 +285,27 @@ impl Landing {
         if w > 440.0 {
             ui.text_right(&fmt_duration(piece.duration), right - 50.0, cy + 4.7, 13.0, Weight::Regular, SOFT);
         }
+        let mut said = over_heart.then_some((if piece.favourite { "No longer a favourite" } else { "Add to favourites" }, heart_x, cy + 16.0));
+        // how hard it is: five steps, as many of them dark
+        if let Some(hard) = piece.level.filter(|_| shows_level) {
+            let (from, step) = (right - 124.0, level::step(hard));
+            for i in 0..level::WORDS.len() {
+                let h = 5.0 + 2.0 * i as f32;
+                fill(from + 5.0 * i as f32, cy + 6.5 - h, 3.0, h, 1.0, if i < step { ui.ink(0.85) } else { ui.ink(0.16) });
+            }
+            if ui.hovering(Rect::new(from - 6.0, cy - 14.0, 35.0, 28.0)) {
+                said = Some((level::word(hard), from + 11.5, cy + 16.0));
+            }
+        }
         let dots = Rect::new(right - 33.0, cy - 17.0, 34.0, 34.0);
         if ui.icon(right - 16.0, cy, Icon::More) {
             app.menu = Some(Menu::about_piece(app, piece, dots, false));
+        } else if ui.clicked(heart) {
+            app.toggle_favourite(&piece.id);
         } else if ui.clicked(row) {
             app.open_or_say(&piece.id);
         }
+        said
     }
 
     // ---- the side ----
@@ -284,7 +320,7 @@ impl Landing {
         draw_rectangle(w - 1.0, ceiling, 1.0, sh, theme().line);
         let words = smooth(0.55, 1.0, open);
         // everything in it begins at one edge, that of the coloured buttons
-        self.mark(EDGE + 9.0 + 3.0 * shut, name - MARK_H / 2.0);
+        app.mark.draw(EDGE + 9.0 + 3.0 * shut, name - MARK_H / 2.0, MARK_H);
         ui.text("Utakey", WORDS, name + 5.5, 15.0, Weight::Semi, words);
         let mut y = name + 25.0;
         // right behind the word, and in the middle once the word is gone
@@ -332,7 +368,7 @@ impl Landing {
         }
         let settings = settings.max(y);
         if place_line(ui, Icon::Tune, "Settings", Rect { w: w - 24.0 - beside, ..line(settings) }, false, open, words) {
-            pane.open(Tab::Look);
+            pane.open(Tab::General);
         }
         for page in pages {
             if y + 38.0 > settings {
@@ -350,9 +386,15 @@ impl Landing {
         // from the foot up: this week's practice, the small ones of
         // extensions, and your last pieces in what is left
         let mut foot = settings - 4.0;
-        if app.shows("week") && foot - WEEK_H > y {
-            foot -= WEEK_H;
+        // a day by itself is no row yet
+        let running = app.library.days_in_a_row(miniquad::date::now());
+        let tall = WEEK_H + if running > 1 { 22.0 } else { 0.0 };
+        if app.shows("week") && foot - tall > y {
+            foot -= tall;
             week(app, ui, Rect::new(EDGE, foot, w - EDGE * 2.0, WEEK_H), words);
+            if running > 1 {
+                ui.text(&format!("{running} days in a row"), EDGE, foot + WEEK_H + 5.0, 13.0, Weight::Regular, SOFT * words);
+            }
         }
         if open == 1.0 {
             foot = panels::at_the_side(app, ui, 12.0, w - 25.0, foot - 4.0, y + 12.0);
@@ -360,32 +402,6 @@ impl Landing {
         if app.shows("recent") {
             recent(app, ui, Rect::new(12.0, y, w - 24.0, foot - y), words);
         }
-    }
-
-    /// The mark of the app, `x` its middle. It is shrunk once, with care, to
-    /// the exact size it is shown at, which keeps the thin gaps in it sharp.
-    fn mark(&mut self, x: f32, y: f32) {
-        let tall = (MARK_H * screen_dpi_scale()).round().max(1.0) as u32;
-        let ink = theme().ink;
-        let ink = [ink.r, ink.g, ink.b].map(|v| (v * 255.0).round() as u8);
-        if self.mark.as_ref().is_none_or(|(made, _)| *made != (tall, ink)) {
-            let mark = ::image::load_from_memory(MARK).expect("the app's own mark").into_rgba8();
-            let wide = (mark.width() * tall + mark.height() / 2) / mark.height();
-            let mut small = ::image::imageops::resize(&mark, wide, tall, ::image::imageops::FilterType::Lanczos3);
-            // what is black in it is in the ink of the page; the lime stays
-            for pixel in small.pixels_mut().filter(|_| theme().ink != JET) {
-                let [r, g, b, _] = pixel.0;
-                let colourful = (r.max(g).max(b) - r.min(g).min(b)) as f32 / 255.0;
-                for (part, ink) in pixel.0.iter_mut().zip(ink) {
-                    *part = (*part as f32 + ink as f32 * (1.0 - colourful) * (1.0 - *part as f32 / 255.0)).min(255.0) as u8;
-                }
-            }
-            self.mark = Some(((tall, ink), Texture2D::from_rgba8(wide as u16, tall as u16, small.as_raw())));
-        }
-        let Some((_, mark)) = &self.mark else { return };
-        let w = MARK_H * mark.width() / mark.height();
-        let size = Some(vec2(w, MARK_H));
-        draw_texture_ex(mark, (x - w / 2.0).round(), y, WHITE, DrawTextureParams { dest_size: size, ..Default::default() });
     }
 }
 
@@ -424,6 +440,13 @@ fn place_line(ui: &mut Ui, icon: Icon, name: &str, line: Rect, here: bool, open:
 
 /// a piece you could have
 fn offered(app: &mut App, ui: &mut Ui, offer: &PieceOffer, row: Rect, x: f32, w: f32) {
+    if starter(ui, &offer.title, &offer.composer, "Add", row, x, w) {
+        app.add_offer(offer);
+    }
+}
+
+/// a line with something to begin with, and a button for it
+fn starter(ui: &mut Ui, title: &str, about: &str, does: &str, row: Rect, x: f32, w: f32) -> bool {
     let cy = row.y + ROW / 2.0;
     let hover = ui.hover(row);
     if hover > 0.0 {
@@ -431,17 +454,15 @@ fn offered(app: &mut App, ui: &mut Ui, offer: &PieceOffer, row: Rect, x: f32, w:
     }
     ring(x + 15.0, cy, 14.5, 1.0, ui.ink(0.2));
     draw_icon(Icon::Plus, x + 15.0, cy, 14.0, ui.ink(SOFT + (1.0 - SOFT) * hover));
-    let button = ui.button_width(None, "Add");
-    let whole = w - 48.0 - button - 20.0;
+    let button = ui.button_width(None, does);
+    // the same for every line, so that the words stand under each other
+    let whole = w - 48.0 - ui.button_width(None, "Choose") - 20.0;
     let name_w = if whole > 330.0 { whole * 0.483 - 18.0 } else { whole };
-    ui.text(&ui.fonts.fit(&offer.title, 15.0, Weight::Semi, name_w), x + 48.0, cy + 5.4, 15.0, Weight::Semi, 1.0);
+    ui.text(&ui.fonts.fit(title, 15.0, Weight::Semi, name_w), x + 48.0, cy + 5.4, 15.0, Weight::Semi, 1.0);
     if whole > 330.0 {
-        ui.text(&ui.fonts.fit(&offer.composer, 14.0, Weight::Regular, whole * 0.5), x + 48.0 + whole * 0.483, cy + 5.0, 14.0, Weight::Regular, SOFT);
+        ui.text(&ui.fonts.fit(about, 14.0, Weight::Regular, whole * 0.5), x + 48.0 + whole * 0.483, cy + 5.0, 14.0, Weight::Regular, SOFT);
     }
-    let add = ui.button(Rect::new(x + w - button, cy - 17.0, button, 34.0), None, "Add", Face::Plain);
-    if add || ui.clicked(row) {
-        app.add_offer(offer);
-    }
+    ui.button(Rect::new(x + w - button, cy - 17.0, button, 34.0), None, does, Face::Plain) || ui.clicked(row)
 }
 
 /// the pieces with `wanted` in their names, in the order you chose
@@ -449,8 +470,12 @@ fn listed(app: &App, wanted: &str) -> Vec<PieceEntry> {
     let has = |text: &str| text.to_lowercase().contains(wanted);
     let mut pieces: Vec<PieceEntry> = app.library.pieces.iter().filter(|p| has(&p.title) || has(&p.subtitle)).cloned().collect();
     pieces.sort_by(|a, b| {
-        let order = match app.order {
+        let order = match app.settings.order {
             Order::Title => std::cmp::Ordering::Equal,
+            Order::Added => b.added_at.total_cmp(&a.added_at),
+            Order::Favourites => b.favourite.cmp(&a.favourite),
+            // what hasn't been read yet comes last
+            Order::Easiest => a.level.unwrap_or(9.0).total_cmp(&b.level.unwrap_or(9.0)),
             Order::Length => b.duration.total_cmp(&a.duration),
             Order::Reached => reached(b).1.total_cmp(&reached(a).1),
             // what has just been added is what you are about to play
@@ -529,6 +554,8 @@ fn music(ui: &Ui, portrait: &Portrait, bar: usize, page: Rect) {
     let layout = SheetLayout::fit(area, sp, 46.0, &sheet.eng);
     let here = sheet.bar_place(&layout, bar);
     glow(Rect::new(here.x - sp * 3.0, here.y + tall * 0.1, here.w.min(page.w * 0.4) + sp * 2.0, tall * 0.78));
+    // the corners of the card are round, and those of what follows aren't
+    let page = Rect::new(page.x, page.y + 7.0, page.w, page.h - 7.0);
     clip_to(page, || sheet.draw(&layout, None, (true, true), &ui.fonts));
     let fade_w = 170f32.min(page.w * 0.3);
     let gone = alpha(theme().panel, 0.0);

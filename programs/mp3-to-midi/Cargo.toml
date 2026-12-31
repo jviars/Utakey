@@ -4,6 +4,7 @@ version = "1.0.0"
 edition = "2021"
 rust-version = "1.94"
 description = "Listens to a recording of a piano and writes down what is played"
+license = "AGPL-3.0-only"
 
 [dependencies]
 libc = "0.2"

@@ -65,9 +65,6 @@ Installed-Size: $(du -sk "$root/usr" | cut -f 1)
 Depends: $linked, libx11-6, libxi6, libxkbcommon0, libgl1, curl, libarchive-tools
 Recommends: python3, libgl1-mesa-dri, pipewire-alsa | libasound2-plugins, xdg-desktop-portal, zenity, xdg-utils
 Suggests: ffmpeg, python3-pil
-Conflicts: subarashi-player
-Replaces: subarashi-player
-Provides: subarashi-player
 Section: sound
 Priority: optional
 Homepage: https://github.com/jviars/Utakey

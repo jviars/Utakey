@@ -104,12 +104,33 @@ pub struct PassScore {
     pub extras: u32,
     /// signed seconds: negative is early, positive late
     pub timing_errs: Vec<f32>,
+    /// The same for every key that has a note of its own anywhere near, also
+    /// where it came too late to count: what is always as late as this isn't
+    /// the pianist but the way the keys take
+    pub leanings: Vec<f32>,
     /// signed seconds of key-release error on the notes you hit
     pub duration_errs: Vec<f32>,
     pub total_notes: u32,
+    /// how many you have right in a row, up to now and at best
+    pub run: u32,
+    pub longest_run: u32,
 }
 
 impl PassScore {
+    fn count(&mut self, verdict: Verdict) {
+        match verdict {
+            Verdict::Hit => (self.hits, self.run) = (self.hits + 1, self.run + 1),
+            Verdict::Miss => (self.misses, self.run) = (self.misses + 1, 0),
+            Verdict::Extra => (self.extras, self.run) = (self.extras + 1, 0),
+        }
+        self.longest_run = self.longest_run.max(self.run);
+    }
+
+    /// was it the piece, rather than a part of it?
+    pub fn whole(&self) -> bool {
+        self.total_notes > 0 && self.judged() * 10 >= self.total_notes * 9
+    }
+
     /// your notes that came and went, struck or not
     pub fn judged(&self) -> u32 {
         self.hits + self.misses
@@ -135,6 +156,21 @@ impl PassScore {
             return 0.0;
         }
         self.timing_errs.iter().map(|e| e.abs()).sum::<f32>() / self.timing_errs.len() as f32 * 1000.0
+    }
+
+    /// How late your keys come on the whole, in seconds of the song, once there
+    /// are enough of them and they agree with each other. Early is below 0.
+    pub fn leaning(&self) -> Option<f32> {
+        const ENOUGH: usize = 12;
+        const AGREE: f32 = 0.09;
+        let mut all = self.leanings.clone();
+        if all.len() < ENOUGH {
+            return None;
+        }
+        all.sort_by(f32::total_cmp);
+        let at = |share: f32| all[((all.len() - 1) as f32 * share).round() as usize];
+        // half of them are within this of each other
+        (at(0.75) - at(0.25) <= AGREE).then(|| at(0.5))
     }
 
     /// the letter a teacher would write at the top
@@ -167,6 +203,9 @@ pub fn timing_window(mode: PracticeMode) -> f32 {
         _ => 0.15,
     }
 }
+
+/// how far from its note a key may be and still say how late your keys come
+const LEANING: f32 = 0.45;
 
 /// chord tones closer together than this are one moment, not two —
 /// midi files often strum a chord across a few milliseconds
@@ -251,7 +290,7 @@ impl Practice {
             for o in self.onsets.iter_mut().filter(|o| !o.completed && !o.expired && o.t < to - 0.01) {
                 o.expired = true;
                 for _ in o.pitches.iter().filter(|p| p.hit_at.is_none()) {
-                    self.pass.misses += 1;
+                    self.pass.count(Verdict::Miss);
                     self.judged.push((o.t, Verdict::Miss));
                 }
             }
@@ -436,18 +475,22 @@ impl Practice {
                 if at >= onset.t - window {
                     if let Some(p) = onset.pitches.iter_mut().find(|p| p.pitch == pitch && p.hit_at.is_none()) {
                         p.hit_at = Some(at);
-                        self.pass.hits += 1;
+                        self.pass.count(Verdict::Hit);
                         self.judged.push((onset.t, Verdict::Hit));
                         return;
                     }
                 }
                 // a key nobody asked for right now
                 self.judged.push((onset.t, Verdict::Extra));
-                self.pass.extras += 1;
+                self.pass.count(Verdict::Extra);
                 self.loop_errors += 1;
             }
             PracticeMode::Rhythm | PracticeMode::Recital => {
                 let window = timing_window(self.mode);
+                let own = self.onsets.iter().filter(|o| o.pitches.iter().any(|p| p.pitch == pitch)).map(|o| at - o.t);
+                if let Some(lean) = own.min_by(|a, b| a.abs().total_cmp(&b.abs())).filter(|lean| lean.abs() <= LEANING) {
+                    self.pass.leanings.push(lean);
+                }
                 // the nearest unclaimed onset this pitch belongs to
                 let mut best: Option<(usize, f32)> = None;
                 for (i, o) in self.onsets.iter().enumerate() {
@@ -473,12 +516,12 @@ impl Practice {
                             p.hit_at = Some(at);
                         }
                         self.judged.push((o.t, Verdict::Hit));
-                        self.pass.hits += 1;
+                        self.pass.count(Verdict::Hit);
                         self.pass.timing_errs.push(dt);
                     }
                     None => {
                         self.judged.push((at, Verdict::Extra));
-                        self.pass.extras += 1;
+                        self.pass.count(Verdict::Extra);
                         self.loop_errors += 1;
                     }
                 }
@@ -563,7 +606,7 @@ impl Practice {
                 for p in &o.pitches {
                     if p.hit_at.is_none() {
                         self.judged.push((o.t, Verdict::Miss));
-                        self.pass.misses += 1;
+                        self.pass.count(Verdict::Miss);
                         self.loop_errors += 1;
                     }
                 }
@@ -675,6 +718,16 @@ mod tests {
         assert_eq!((practice.pass.hits, practice.pass.extras), (1, 0));
         practice.go_round(1.0);
         assert_eq!((practice.pass.hits, practice.pass.extras), (0, 0));
+    }
+
+    #[test]
+    fn a_wrong_key_ends_the_run_but_not_the_longest() {
+        let mut pass = PassScore { total_notes: 6, ..Default::default() };
+        [Verdict::Hit, Verdict::Hit, Verdict::Hit, Verdict::Extra, Verdict::Hit].map(|v| pass.count(v));
+        assert_eq!((pass.run, pass.longest_run, pass.hits, pass.extras), (1, 3, 4, 1));
+        assert!(!pass.whole());
+        [Verdict::Miss, Verdict::Hit].map(|v| pass.count(v));
+        assert!(pass.whole() && pass.run == 1);
     }
 
     #[test]
@@ -803,6 +856,31 @@ mod tests {
         // a strike with no note near it is an extra
         practice.handle_input(&[press(72, 3.0)]);
         assert_eq!(practice.pass.extras, 1);
+    }
+
+    #[test]
+    fn keys_that_are_all_late_say_by_how_much() {
+        let notes = |n: usize| (0..n).map(|i| (1.0 + i as f32, 0.5, 60 + (i % 5) as u8, Hand::R)).collect::<Vec<_>>();
+        let leaning = |n: usize, late: fn(usize) -> f32| {
+            let mut practice = Practice::new();
+            practice.mode = PracticeMode::Rhythm;
+            practice.assign(&score_with(notes(n)));
+            for i in 0..n {
+                let at = 1.0 + i as f32 + late(i);
+                practice.expire_passed(at);
+                practice.handle_input(&[press(60 + (i % 5) as u8, at)]);
+            }
+            (practice.pass.hits, practice.pass.leaning())
+        };
+        // too late for any of them to count, and told all the same
+        let (hits, late) = leaning(16, |i| 0.24 + (i % 3) as f32 * 0.01);
+        assert_eq!(hits, 0);
+        assert!((late.unwrap() - 0.25).abs() < 0.011, "{late:?}");
+        let (_, early) = leaning(16, |_| -0.04);
+        assert!((early.unwrap() + 0.04).abs() < 0.001);
+        // a few keys prove nothing, nor do some early and some late
+        assert_eq!(leaning(8, |_| 0.1).1, None);
+        assert_eq!(leaning(16, |i| if i % 2 == 0 { -0.12 } else { 0.12 }).1, None);
     }
 
     #[test]

@@ -17,7 +17,7 @@ pub enum LabelKind {
     ScaleDegree,
     /// C4 C5 on the octave's first key — a key-label only
     Octaves,
-    /// 1 thumb … 5 little finger, where the piece carries the hints
+    /// 1 thumb … 5 little finger, as the piece has it or as it is suggested
     FingerHints,
 }
 
@@ -30,7 +30,7 @@ impl LabelKind {
             LabelKind::MovableDo => "Movable do",
             LabelKind::ScaleDegree => "Scale numbers",
             LabelKind::Octaves => "Octaves",
-            LabelKind::FingerHints => "Finger hints",
+            LabelKind::FingerHints => "Fingering",
         }
     }
 

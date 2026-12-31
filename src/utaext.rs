@@ -1,4 +1,4 @@
-//! `.spext` files: an extension's folder in one file, for passing on. It is an
+//! `.utaext` files: an extension's folder in one file, for passing on. It is an
 //! ordinary zip file under another name, so any zip program can make one.
 //!
 //! These come from strangers. Whatever would write outside its own folder,
@@ -12,8 +12,11 @@ use flate2::write::DeflateEncoder;
 use flate2::{Compression, Crc};
 
 /// the file itself, and everything in it once unpacked
-const LARGEST: u64 = 512 * 1024 * 1024;
+pub const LARGEST: u64 = 512 * 1024 * 1024;
 const MOST_ENTRIES: usize = 4000;
+/// a zip file counts no further than this
+const MOST_IN_A_BACKUP: usize = u16::MAX as usize - 1;
+const DAMAGED: &str = "it is damaged or isn't a file of this kind";
 
 struct Entry {
     name: String,
@@ -25,8 +28,8 @@ struct Entry {
     mode: Option<u32>,
 }
 
-pub fn is_spext(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("spext")) && path.is_file()
+pub fn is_utaext(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("utaext")) && path.is_file()
 }
 
 /// Unpack into the empty folder `to`. Returns where in it the extension is:
@@ -40,9 +43,24 @@ pub fn unpack(file: &Path, to: &Path) -> Result<PathBuf, String> {
     unpack_data(&data, to, LARGEST)
 }
 
+/// Unpack any such file into the empty folder `to`, as carefully.
+pub fn unpack_all(data: &[u8], to: &Path) -> Result<(), String> {
+    open(data, to, LARGEST, MOST_IN_A_BACKUP)
+}
+
 fn unpack_data(data: &[u8], to: &Path, largest: u64) -> Result<PathBuf, String> {
-    let damaged = || "it is damaged or isn't an extension file".to_string();
-    let entries = entries(data).ok_or_else(damaged)??;
+    open(data, to, largest, MOST_ENTRIES)?;
+    let has_manifest = |folder: &Path| folder.join("extension.toml").is_file();
+    if has_manifest(to) {
+        return Ok(to.to_path_buf());
+    }
+    let mut folders = std::fs::read_dir(to).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| has_manifest(p));
+    folders.next().ok_or_else(|| "there is no extension.toml in it".to_string())
+}
+
+fn open(data: &[u8], to: &Path, largest: u64, most: usize) -> Result<(), String> {
+    let damaged = || DAMAGED.to_string();
+    let entries = entries(data, most).ok_or_else(damaged)??;
     let mut room = largest;
     for entry in &entries {
         let Some(place) = place(&entry.name)? else { continue };
@@ -65,17 +83,12 @@ fn unpack_data(data: &[u8], to: &Path, largest: u64) -> Result<PathBuf, String> 
             let_run(&target);
         }
     }
-    let has_manifest = |folder: &Path| folder.join("extension.toml").is_file();
-    if has_manifest(to) {
-        return Ok(to.to_path_buf());
-    }
-    let mut folders = std::fs::read_dir(to).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| has_manifest(p));
-    folders.next().ok_or_else(|| "there is no extension.toml in it".to_string())
+    Ok(())
 }
 
 /// what one entry holds, no more than `room`
 fn contents(entry: &Entry, raw: &[u8], room: u64) -> Result<Vec<u8>, String> {
-    let damaged = || "it is damaged or isn't an extension file".to_string();
+    let damaged = || DAMAGED.to_string();
     // what the file says about its own size is not to be believed
     let mut contents = Vec::new();
     let read = if entry.packed {
@@ -94,10 +107,15 @@ fn contents(entry: &Entry, raw: &[u8], room: u64) -> Result<Vec<u8>, String> {
 
 /// the first file with a name like that in a zip file, if there is one
 pub fn one_file(data: &[u8], largest: u64, wanted: impl Fn(&str) -> bool) -> Result<Option<Vec<u8>>, String> {
-    let entries = entries(data).ok_or("it is damaged")??;
+    let entries = entries(data, MOST_ENTRIES).ok_or("it is damaged")??;
     let Some(entry) = entries.iter().find(|e| wanted(&e.name)) else { return Ok(None) };
     let end = entry.from.checked_add(entry.length).ok_or("it is damaged")?;
     contents(entry, data.get(entry.from..end).ok_or("it is damaged")?, largest).map(Some)
+}
+
+/// is there a file of exactly this name in a zip file?
+pub fn holds(data: &[u8], name: &str) -> bool {
+    matches!(entries(data, MOST_IN_A_BACKUP), Some(Ok(all)) if all.iter().any(|e| e.name == name))
 }
 
 /// where a file belongs, `None` if it is of no use to us
@@ -120,7 +138,25 @@ fn place(name: &str) -> Result<Option<PathBuf>, String> {
 pub fn pack(folder: &Path, to: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     collect(folder, "", &mut files).map_err(|e| e.to_string())?;
-    if files.len() > MOST_ENTRIES {
+    pack_files(files, MOST_ENTRIES).and_then(|data| std::fs::write(to, data).map_err(|e| e.to_string()))
+}
+
+/// Pack those of these files and folders that there are in `folder`.
+pub fn pack_some(folder: &Path, names: &[&str]) -> Result<Vec<u8>, String> {
+    let mut files = Vec::new();
+    for name in names {
+        let path = folder.join(name);
+        if path.is_dir() {
+            collect(&path, &format!("{name}/"), &mut files).map_err(|e| e.to_string())?;
+        } else if path.is_file() {
+            files.push((name.to_string(), path));
+        }
+    }
+    pack_files(files, MOST_IN_A_BACKUP)
+}
+
+fn pack_files(files: Vec<(String, PathBuf)>, most: usize) -> Result<Vec<u8>, String> {
+    if files.len() > most {
         return Err("there are too many files in it".into());
     }
     let mut whole = 0;
@@ -135,7 +171,7 @@ pub fn pack(folder: &Path, to: &Path) -> Result<(), String> {
         let mode = if is_program(&file) { 0o100755 } else { 0o100644 };
         read.push((name, contents, mode));
     }
-    zip(&read).and_then(|data| std::fs::write(to, data)).map_err(|e| e.to_string())
+    zip(&read).map_err(|e| e.to_string())
 }
 
 /// a zip file of these names, contents and unix permissions
@@ -182,7 +218,7 @@ fn collect(folder: &Path, within: &str, files: &mut Vec<(String, PathBuf)>) -> s
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let kind = entry.file_type()?;
-        if name.starts_with('.') || name == "__pycache__" || name.ends_with(".pyc") || name.ends_with(".spext") || kind.is_symlink() {
+        if name.starts_with('.') || name == "__pycache__" || name.ends_with(".pyc") || name.ends_with(".utaext") || kind.is_symlink() {
             continue;
         }
         let path = format!("{within}{name}");
@@ -208,7 +244,7 @@ fn is_program(_: &Path) -> bool {
 }
 
 /// The list at the end of the file. `None` if there isn't a sensible one.
-fn entries(data: &[u8]) -> Option<Result<Vec<Entry>, String>> {
+fn entries(data: &[u8], most: usize) -> Option<Result<Vec<Entry>, String>> {
     let u16_at = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?));
     let u32_at = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
     // the end record is 22 bytes and may be followed by a remark
@@ -216,7 +252,7 @@ fn entries(data: &[u8]) -> Option<Result<Vec<Entry>, String>> {
     let end = (last.saturating_sub(u16::MAX as usize)..=last).rev().find(|&at| u32_at(at) == Some(0x0605_4B50))?;
     let count = u16_at(end + 10)? as usize;
     let mut at = u32_at(end + 16)? as usize;
-    if count > MOST_ENTRIES {
+    if count > most {
         return Some(Err("there are too many files in it".into()));
     }
     let mut out = Vec::with_capacity(count);
@@ -266,7 +302,7 @@ pub mod tests {
     }
 
     fn try_it(name: &str, data: &[u8], largest: u64) -> (Result<PathBuf, String>, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("utakey-spext-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("utakey-utaext-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("in")).unwrap();
         (unpack_data(data, &dir.join("in"), largest), dir)
@@ -315,7 +351,7 @@ pub mod tests {
     #[test]
     fn rubbish_is_refused_and_never_panics() {
         let good = zip(&[("extension.toml", b"hello hello hello", 0o100644), ("b", b"bbbb", 0o100644)]);
-        let dir = std::env::temp_dir().join(format!("utakey-spext-rubbish-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("utakey-utaext-rubbish-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(unpack_data(b"not a zip", &dir, LARGEST).is_err());
@@ -337,15 +373,15 @@ pub mod tests {
         std::fs::create_dir_all(from.join("sounds")).unwrap();
         std::fs::create_dir_all(from.join("__pycache__")).unwrap();
         std::fs::create_dir_all(&to).unwrap();
-        for (name, words) in [("extension.toml", "[extension]"), ("sounds/höher.txt", "la la la"), ("run.sh", "#!/bin/sh"), (".secret", "x"), ("__pycache__/a.pyc", "x"), ("old.spext", "x")] {
+        for (name, words) in [("extension.toml", "[extension]"), ("sounds/höher.txt", "la la la"), ("run.sh", "#!/bin/sh"), (".secret", "x"), ("__pycache__/a.pyc", "x"), ("old.utaext", "x")] {
             std::fs::write(from.join(name), words).unwrap();
         }
         let_run(&from.join("run.sh"));
-        let file = dir.join("it.spext");
+        let file = dir.join("it.utaext");
         pack(&from, &file).unwrap();
         assert_eq!(unpack(&file, &to).unwrap(), to);
         assert_eq!(std::fs::read_to_string(to.join("sounds/höher.txt")).unwrap(), "la la la");
-        assert!(!to.join(".secret").exists() && !to.join("__pycache__").exists() && !to.join("old.spext").exists());
+        assert!(!to.join(".secret").exists() && !to.join("__pycache__").exists() && !to.join("old.utaext").exists());
         #[cfg(unix)]
         assert!(is_program(&to.join("run.sh")) && !is_program(&to.join("extension.toml")));
         std::fs::remove_dir_all(dir).unwrap();

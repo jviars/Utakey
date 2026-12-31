@@ -49,7 +49,7 @@ pub const PIANOS: [Piano; 5] = [
     },
     Piano {
         name: "Kawai Upright",
-        about: "Acoustic upright piano",
+        about: "The built-in piano, in full",
         by: "Gonzalo and Roberto",
         licence: "CC0",
         page: "https://freepats.zenvoid.org/Piano/acoustic-grand-piano.html",

@@ -5,6 +5,8 @@
 
 mod extensions;
 mod gallery;
+mod general;
+mod seek;
 
 use macroquad::prelude::*;
 
@@ -28,8 +30,9 @@ use crate::render::sheet::SheetLayout;
 use crate::render::words::{Fonts, Weight};
 use crate::render::theme::{hex, theme, Colours, Theme};
 use crate::reverb::Room;
-use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Quality, Shading};
+use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Shading};
 use crate::ui::{draw_icon, Face, Icon, Lights, Scroll, Ui};
+use seek::Seek;
 
 pub use extensions::{add as add_extension, show as show_folder, View};
 pub use gallery::{Gallery, MOST_W as GALLERY_W};
@@ -38,7 +41,12 @@ const LAYER: u8 = 5;
 /// how wide it is beside the music
 const DOCKED: f32 = 400.0;
 /// the list of sections, when there is room for one
-const LIST: f32 = 208.0;
+const LIST: f32 = 216.0;
+/// the field to look for a setting with, and what it is known by
+const FIELD: f32 = 36.0;
+const SEEK: &str = "find-setting";
+/// how much of the pane beside the music the field and the sections take
+const TOP: f32 = 100.0;
 /// how tall the picture of the player is above the Look settings
 const PREVIEW: f32 = 250.0;
 /// points across the picture for every point it is shown at
@@ -46,39 +54,62 @@ const SHRUNK: f32 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
+    General,
     Practice,
     Look,
     Sound,
     Keyboard,
+    Shortcuts,
     Extensions,
+    Data,
+    About,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Practice, Tab::Look, Tab::Sound, Tab::Keyboard, Tab::Extensions];
+    pub const ALL: [Tab; 9] = [Tab::General, Tab::Practice, Tab::Look, Tab::Sound, Tab::Keyboard, Tab::Shortcuts, Tab::Extensions, Tab::Data, Tab::About];
 
     pub fn name(self) -> &'static str {
         match self {
+            Tab::General => "General",
             Tab::Practice => "Practice",
             Tab::Look => "Look",
             Tab::Sound => "Sound",
             Tab::Keyboard => "Keyboard",
+            Tab::Shortcuts => "Shortcuts",
             Tab::Extensions => "Extensions",
+            Tab::Data => "Your data",
+            Tab::About => "About",
         }
+    }
+
+    /// what an extension calls it, in one word
+    pub fn id(self) -> String {
+        format!("{self:?}").to_lowercase()
     }
 
     fn icon(self) -> Icon {
         match self {
+            Tab::General => Icon::Cog,
             Tab::Practice => Icon::Practice,
             Tab::Look => Icon::Look,
             Tab::Sound => Icon::Sound,
             Tab::Keyboard => Icon::Keys,
+            Tab::Shortcuts => Icon::Keyed,
             Tab::Extensions => Icon::Tiles,
+            Tab::Data => Icon::Archive,
+            Tab::About => Icon::About,
         }
     }
 
-    /// by its name in small letters
+    /// by that word
     pub fn called(name: &str) -> Option<Tab> {
-        Tab::ALL.into_iter().find(|tab| tab.name().eq_ignore_ascii_case(name))
+        Tab::ALL.into_iter().find(|tab| tab.id().eq_ignore_ascii_case(name))
+    }
+
+    /// Those that Settings has on Home: extensions have a page of their own
+    /// there.
+    fn on_home() -> impl Iterator<Item = Tab> {
+        Tab::ALL.into_iter().filter(|tab| *tab != Tab::Extensions)
     }
 }
 
@@ -96,7 +127,11 @@ pub struct Pane {
     shown: Option<Tab>,
     /// the section to come back to
     last: Tab,
-    scrolls: [Scroll; 5],
+    scrolls: [Scroll; 9],
+    /// what is being looked for, and what it was when its first results came
+    wanted: String,
+    sought: String,
+    found: Scroll,
     /// the page of the Extensions section that shows
     view: View,
     preview: Option<Preview>,
@@ -104,14 +139,28 @@ pub struct Pane {
     out: f32,
     /// how far a section just chosen has come in, 0..1
     turned: f32,
-    /// where the mark of the chosen section is, and how wide, on its way to
-    /// the next
-    mark: Option<(f32, f32)>,
+    /// where the mark of the chosen section is, on its way to the next
+    mark: Option<f32>,
+    /// how far each section beside the music has opened up to show its name
+    grown: [f32; 9],
 }
 
 impl Default for Pane {
     fn default() -> Self {
-        Pane { shown: None, last: Tab::Practice, scrolls: Default::default(), view: View::All, preview: None, out: 0.0, turned: 1.0, mark: None }
+        Pane {
+            shown: None,
+            last: Tab::Practice,
+            scrolls: Default::default(),
+            wanted: String::new(),
+            sought: String::new(),
+            found: Scroll::default(),
+            view: View::All,
+            preview: None,
+            out: 0.0,
+            turned: 1.0,
+            mark: None,
+            grown: [0.0; 9],
+        }
     }
 }
 
@@ -119,6 +168,19 @@ impl Pane {
     pub fn open(&mut self, tab: Tab) {
         self.shown = Some(tab);
         self.last = tab;
+        self.wanted.clear();
+    }
+
+    /// start typing what to look for, without a click
+    pub fn seek(&mut self, ui: &mut Ui) {
+        if self.shown.is_none() {
+            self.shown = Some(self.last);
+        }
+        ui.type_in(SEEK);
+    }
+
+    fn is_seeking(&self) -> bool {
+        !self.wanted.trim().is_empty()
     }
 
     /// the page about one extension, or the list of them all
@@ -140,7 +202,9 @@ impl Pane {
     }
 
     pub fn toggle(&mut self) {
-        self.shown = if self.shown.is_some() { None } else { Some(self.last) };
+        if !self.close() {
+            self.shown = Some(self.last);
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -149,7 +213,18 @@ impl Pane {
 
     /// false if it wasn't open
     pub fn close(&mut self) -> bool {
+        self.wanted.clear();
         self.shown.take().is_some()
+    }
+
+    /// What Escape does: first it is done with looking for something, then with
+    /// Settings. False if there was nothing to be done with.
+    pub fn step_back(&mut self) -> bool {
+        if self.is_open() && self.is_seeking() {
+            self.wanted.clear();
+            return true;
+        }
+        self.close()
     }
 
     /// On Home there is no section for extensions: what would open it, a key,
@@ -170,7 +245,7 @@ impl Pane {
         self.out = if docked { towards(self.out, to, step, SLIDES) } else { to };
         self.turned = (self.turned + step / 0.16).min(1.0);
         if self.out == 0.0 {
-            (self.mark, self.turned) = (None, 1.0);
+            (self.mark, self.turned, self.grown) = (None, 1.0, [0.0; 9]);
         }
     }
 
@@ -209,7 +284,7 @@ impl Pane {
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(&mut self, app: &mut App, fonts: &Fonts, clock: f32, dt: f32, step: f32, sw: f32, sh: f32) {
         self.lead_on(app);
-        if self.shown != Some(Tab::Look) || app.screen == Screen::Player {
+        if self.shown != Some(Tab::Look) || self.is_seeking() || app.screen == Screen::Player {
             return;
         }
         let w = self.preview_width(self.rect(app, sw, sh));
@@ -241,6 +316,7 @@ impl Pane {
             darken: blend.darken,
             look: &app.settings,
             score: &app.song.score,
+            fingers: app.song.fingers(&app.settings),
             bars: &bars,
             fonts,
             t: start + clock % LONG,
@@ -253,7 +329,7 @@ impl Pane {
         };
         let (scene, sheet) = (&mut preview.scene, &mut app.sheet);
         draw_into(&preview.target, scale, || {
-            let piano = PianoLayout::new(size.x, size.y);
+            let piano = PianoLayout::new(size.x, size.y, show.look.keys_for(show.score));
             let layout = show.look.sheet_music.then(|| SheetLayout::new(8.0, size.x, size.y, &sheet.eng));
             scene.draw(&show, &piano, layout.as_ref().map(|layout| (sheet, layout)));
         });
@@ -274,39 +350,47 @@ impl Pane {
         ui.on_layer(LAYER);
         let mut rect = self.rect(app, sw, sh);
         rect.y += ui.rise;
+        let before = tab;
+        let mut tip = None;
         let view = if docked {
             draw_rectangle(rect.x, rect.y, rect.w, rect.h, theme().page);
             draw_rectangle(rect.x, rect.y, 1.0, rect.h, theme().line);
-            self.tabs(ui, rect, &mut tab);
-            Rect::new(rect.x + 1.0, rect.y + 50.0, rect.w - 1.0, rect.h - 50.0)
+            tip = self.strip(ui, rect, &mut tab);
+            Rect::new(rect.x + 1.0, rect.y + TOP, rect.w - 1.0, rect.h - TOP)
         } else {
             ui.dim(sw, sh);
             if !rect.contains(ui.mouse) && ui.pressed(Rect::new(0.0, 0.0, sw, sh)) {
-                self.shown = None;
+                self.close();
             }
             ui.sheet(rect, 20.0);
             self.list(ui, rect, &mut tab)
         };
-        if self.shown.is_some() && self.shown != Some(tab) {
+        if self.shown.is_some() && tab != before {
             self.open(tab);
             // a frame with nothing in it would be a flicker
             self.turned = 0.25;
         }
 
-        // a section comes in from just below, out of the white
+        let pad = if docked { 22.0 } else { 28.0 };
+        if self.is_seeking() {
+            self.results(app, ui, view, pad);
+        } else {
+            self.section(app, ui, view, pad, tab, if docked { view.y } else { rect.y + 56.0 });
+        }
+        if let Some((name, x)) = tip {
+            ui.tip(name, x, rect.y + TOP - 6.0, sw);
+        }
+        ui.on_layer(0);
+        ui.asleep = false;
+    }
+
+    /// one section, coming in from just below, out of the white
+    fn section(&mut self, app: &mut App, ui: &mut Ui, view: Rect, pad: f32, tab: Tab, top_of_all: f32) {
         let missing = 1.0 - settle(self.turned);
         let mut scroll = std::mem::take(&mut self.scrolls[tab as usize]);
-        let pad = if docked { 22.0 } else { 28.0 };
         let top = scroll.begin(ui, view);
-        let mut page = Page { x: view.x + pad, y: top + 14.0 + (missing * 10.0).round(), w: view.w - pad * 2.0, ui };
-        let mut next = None;
-        match tab {
-            Tab::Practice => practice(app, &mut page),
-            Tab::Look => look(app, &mut page),
-            Tab::Sound => sound(app, &mut page),
-            Tab::Keyboard => keyboard(app, &mut page),
-            Tab::Extensions => next = extensions::draw(app, &mut page, &self.view),
-        }
+        let mut page = Page::new(ui, view.x + pad, top + 14.0 + (missing * 10.0).round(), view.w - pad * 2.0);
+        let next = draw_section(tab, app, &mut page, &self.view);
         let foot = page.y - (missing * 10.0).round();
         scroll.end(ui, view, foot + 16.0);
         self.scrolls[tab as usize] = scroll;
@@ -315,83 +399,157 @@ impl Pane {
         }
         if missing > 0.0 {
             // from under the name of the section, so over the picture as well
-            let top = if docked { view.y } else { rect.y + 56.0 };
-            draw_rectangle(view.x, top, view.w, view.y + view.h - top, alpha(theme().page, missing));
+            draw_rectangle(view.x, top_of_all, view.w, view.y + view.h - top_of_all, alpha(theme().page, missing));
         }
-        ui.on_layer(0);
-        ui.asleep = false;
     }
 
-    /// The mark of the chosen section, sliding there from the last one. Gives
-    /// where it is now, and how wide.
-    fn marked(&mut self, ui: &Ui, to: (f32, f32)) -> (f32, f32) {
-        let (at, wide) = self.mark.unwrap_or(to);
-        let mark = (towards(at, to.0, ui.step(), 22.0), towards(wide, to.1, ui.step(), 22.0));
-        self.mark = Some(mark);
-        mark
+    /// what fits the words being looked for, out of all the sections
+    fn results(&mut self, app: &mut App, ui: &mut Ui, view: Rect, pad: f32) {
+        if self.sought != self.wanted {
+            self.sought = self.wanted.clone();
+            self.found = Scroll::default();
+        }
+        let mut scroll = std::mem::take(&mut self.found);
+        let top = scroll.begin(ui, view);
+        let mut page = Page::new(ui, view.x + pad, top + 8.0, view.w - pad * 2.0);
+        page.seek = Seek::of(&self.wanted);
+        let mut extension = None;
+        for tab in Tab::ALL {
+            page.seek.enter(tab);
+            let (before, found) = (page.y, page.seek.found);
+            if tab == Tab::Extensions {
+                extension = extensions::found(app, &mut page);
+            } else {
+                draw_section(tab, app, &mut page, &self.view);
+            }
+            // the room around things that aren't there is none either
+            if page.seek.found == found {
+                page.y = before;
+            }
+        }
+        let (found, go) = (page.seek.found, page.seek.go);
+        if found == 0 && page.seek.is_on() {
+            let words = format!("Nothing here for “{}”.", self.wanted.trim());
+            page.y = page.ui.paragraph(&words, page.x, page.y + 6.0, page.w, 14.0, SOFT) + 6.0;
+        }
+        let foot = page.y;
+        scroll.end(ui, view, foot + 16.0);
+        self.found = scroll;
+        if let Some(id) = extension {
+            self.open_extension(Some(&id));
+        } else if let Some(tab) = go {
+            self.open(tab);
+            self.turned = 0.25;
+        }
     }
 
-    /// the sections side by side, above the narrow pane
-    fn tabs(&mut self, ui: &mut Ui, rect: Rect, tab: &mut Tab) {
-        let widths = Tab::ALL.map(|t| ui.fonts.width(t.name(), 14.0, Weight::Semi));
-        let (x, room) = (rect.x + 22.0, rect.w - 44.0);
-        let gap = (room - widths.iter().sum::<f32>()) / 4.0;
-        let on = *tab as usize;
-        // counted from the edge of the pane, which may be moving itself
-        let (from, wide) = self.marked(ui, (22.0 + widths[..on].iter().sum::<f32>() + gap * on as f32, widths[on]));
-        draw_rectangle((rect.x + from).round(), rect.y + 44.0, wide.round(), 2.0, ui.ink(1.0));
-        let mut left = x;
-        for (each, w) in Tab::ALL.into_iter().zip(widths) {
-            let cell = Rect::new(left - gap / 2.0, rect.y, w + gap, 46.0);
-            let on = each == *tab;
-            let strength = if on { 1.0 } else { SOFT + (1.0 - SOFT) * ui.hover(cell) };
-            let weight = if on { Weight::Semi } else { Weight::Medium };
-            ui.centred(each.name(), left + w / 2.0, rect.y + 24.0, 14.0, weight, strength);
+    /// The field above the sections.
+    fn field(&mut self, ui: &mut Ui, rect: Rect) {
+        let escapes = ui.types_in(SEEK) && crate::keys::pressed(KeyCode::Escape);
+        ui.search_field(SEEK, rect, &mut self.wanted, "Search");
+        if escapes {
+            self.step_back();
+        }
+    }
+
+    /// The field, and the sections side by side, above the narrow pane. The
+    /// one you are in opens up to show its name; the others say theirs when the
+    /// mouse is on them, which is given back with where to write it.
+    fn strip(&mut self, ui: &mut Ui, rect: Rect, tab: &mut Tab) -> Option<(&'static str, f32)> {
+        const EDGE: f32 = 12.0;
+        self.field(ui, Rect::new(rect.x + 16.0, rect.y + 12.0, rect.w - 32.0, FIELD));
+        let seeking = self.is_seeking();
+        for each in Tab::ALL {
+            let to = (each == *tab && !seeking) as u8 as f32;
+            // the first time it is simply so
+            let from = if self.mark.is_none() { to } else { self.grown[each as usize] };
+            self.grown[each as usize] = towards(from, to, ui.step(), 20.0);
+        }
+        self.mark = Some(0.0);
+        let wide = Tab::ALL.map(|each| ui.fonts.width(each.name(), 14.0, Weight::Semi) + 50.0);
+        let open: f32 = self.grown.iter().sum();
+        let taken: f32 = self.grown.iter().zip(wide).map(|(grown, wide)| grown * wide).sum();
+        let narrow = (rect.w - EDGE * 2.0 - taken) / (Tab::ALL.len() as f32 - open).max(1.0);
+        let (mut left, mut tip) = (rect.x + EDGE, None);
+        for (each, wide) in Tab::ALL.into_iter().zip(wide) {
+            let grown = self.grown[each as usize];
+            let cell = Rect::new(left, rect.y + 56.0, wide * grown + narrow * (1.0 - grown), 36.0);
+            left += cell.w;
+            let hover = ui.hover(cell);
+            let shape = Shape::new(Rect::new(cell.x.round() + 1.0, cell.y, cell.w.round() - 2.0, cell.h), 9.0);
+            if grown > 0.0 {
+                shape.fill(fade(theme().chosen, grown));
+            } else if hover > 0.0 {
+                shape.fill(ui.ink(0.05 * hover));
+            }
+            let strength = SOFT + (1.0 - SOFT) * grown.max(hover);
+            // in the middle of its cell, and at the start of it once there is a name
+            let middle = cell.x + cell.w / 2.0;
+            draw_icon(each.icon(), middle + (cell.x + 19.0 - middle) * grown, cell.y + 18.0, 18.0, ui.ink(strength));
+            if grown > 0.5 {
+                ui.text(each.name(), cell.x + 35.0, cell.y + 23.0, 14.0, Weight::Semi, (grown - 0.5) * 2.0);
+            } else if ui.hovering(cell) {
+                tip = Some((each.name(), middle));
+            }
             if ui.clicked(cell) {
                 *tab = each;
+                self.wanted.clear();
             }
-            left += w + gap;
         }
-        draw_rectangle(rect.x, rect.y + 46.0, rect.w, 1.0, theme().line);
+        draw_rectangle(rect.x, rect.y + TOP - 1.0, rect.w, 1.0, theme().line);
+        tip
     }
 
     /// The sections down the side and the name of the one you are in. Gives
     /// what is left for the settings.
     fn list(&mut self, ui: &mut Ui, rect: Rect, tab: &mut Tab) -> Rect {
+        const ROWS: f32 = 114.0;
         let side = side(rect.w);
         let words = side >= LIST;
         // only its left corners are round
         ui_side(rect, side);
         draw_rectangle(rect.x + side - 1.0, rect.y + 1.0, 1.0, rect.h - 2.0, theme().line);
         if words {
-            ui.text("Settings", rect.x + 22.0, rect.y + 38.0, 17.0, Weight::Semi, 1.0);
+            ui.text("Settings", rect.x + 22.0, rect.y + 41.0, 20.0, Weight::Semi, 1.0);
+            self.field(ui, Rect::new(rect.x + 14.0, rect.y + 62.0, side - 29.0, FIELD));
         }
-        let line = |i: f32| Rect::new(rect.x + 12.0, rect.y + 62.0 + i * 38.0, side - 24.0, 36.0);
-        let (marked, _) = self.marked(ui, (*tab as usize as f32, 0.0));
-        Shape::new(line(marked), 9.0).fill(theme().chosen);
-        for (i, each) in Tab::ALL.into_iter().filter(|t| *t != Tab::Extensions).enumerate() {
+        let seeking = self.is_seeking();
+        let line = |i: f32| Rect::new(rect.x + 12.0, rect.y + if words { ROWS } else { 62.0 } + i * 38.0, side - 25.0, 36.0);
+        let at = Tab::on_home().position(|each| each == *tab).unwrap_or(0) as f32;
+        let mark = towards(self.mark.unwrap_or(at), at, ui.step(), 22.0);
+        self.mark = Some(mark);
+        if !seeking {
+            Shape::new(line(mark), 9.0).fill(theme().chosen);
+        }
+        for (i, each) in Tab::on_home().enumerate() {
             let line = line(i as f32);
-            let on = each == *tab;
+            let on = each == *tab && !seeking;
             let hover = ui.hover(line);
             if !on && hover > 0.0 {
                 Shape::new(line, 9.0).fill(ui.ink(0.035 * hover));
             }
-            let strength = if on { 1.0 } else { 0.8 };
+            let strength = if on { 1.0 } else { SOFT + (1.0 - SOFT) * hover };
             draw_icon(each.icon(), line.x + if words { 18.0 } else { line.w / 2.0 }, line.y + 18.0, 18.0, ui.ink(strength));
             if words {
                 ui.text(each.name(), line.x + 37.0, line.y + 23.0, 14.0, if on { Weight::Semi } else { Weight::Medium }, strength);
             }
             if ui.clicked(line) {
                 *tab = each;
+                self.wanted.clear();
             }
         }
         let right = Rect::new(rect.x + side, rect.y, rect.w - side, rect.h);
-        ui.text(tab.name(), right.x + 28.0, rect.y + 38.0, 17.0, Weight::Semi, 1.0);
-        if ui.icon(rect.x + rect.w - 32.0, rect.y + 32.0, Icon::Close) {
-            self.shown = None;
+        ui.text(if seeking { "Found" } else { tab.name() }, right.x + 28.0, rect.y + 41.0, 20.0, Weight::Semi, 1.0);
+        if ui.icon(rect.x + rect.w - 32.0, rect.y + 34.0, Icon::Close) {
+            self.close();
         }
         let mut top = 62.0;
-        if let (Tab::Look, Some(preview)) = (*tab, &self.preview) {
+        if !words {
+            // the list has no room for it
+            self.field(ui, Rect::new(right.x + 24.0, rect.y + top, right.w - 48.0, FIELD));
+            top += FIELD + 10.0;
+        }
+        if let (Tab::Look, Some(preview), false) = (*tab, &self.preview, seeking) {
             let place = Rect::new(right.x + 28.0, rect.y + top, self.preview_width(rect), PREVIEW.min(rect.h * 0.36));
             // the whole width of it, and as much of its lower part as fits
             let (w, h) = (preview.target.texture.width(), preview.target.texture.height());
@@ -406,6 +564,23 @@ impl Pane {
         }
         Rect::new(right.x, rect.y + top, right.w - 1.0, rect.h - top - 12.0)
     }
+}
+
+/// Everything in a section. Gives the page of the extensions to go to, if one
+/// was asked for.
+fn draw_section(tab: Tab, app: &mut App, page: &mut Page, view: &View) -> Option<View> {
+    match tab {
+        Tab::General => general::general(app, page),
+        Tab::Practice => practice(app, page),
+        Tab::Look => look(app, page),
+        Tab::Sound => sound(app, page),
+        Tab::Keyboard => keyboard(app, page),
+        Tab::Shortcuts => general::shortcuts(app, page),
+        Tab::Extensions => return extensions::draw(app, page, view),
+        Tab::Data => general::data(app, page),
+        Tab::About => general::about(app, page),
+    }
+    None
 }
 
 fn side(w: f32) -> f32 {
@@ -427,28 +602,85 @@ struct Page<'a> {
     x: f32,
     y: f32,
     w: f32,
+    /// what is looked for, if only that is to be here
+    seek: Seek,
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
+    fn new(ui: &'a mut Ui, x: f32, y: f32, w: f32) -> Self {
+        Page { ui, x, y, w, seek: Seek::default() }
+    }
+
     fn wide(&self) -> bool {
         self.w >= 480.0
     }
 
+    /// Is something with these words here now? Everything is, until something
+    /// is looked for; then it comes with the names of its section and its group.
+    fn finds(&mut self, what: &[&str]) -> bool {
+        if !self.seek.is_on() {
+            return true;
+        }
+        let first = self.seek.found == 0;
+        let Some(names) = self.seek.look(what) else { return false };
+        if let Some(section) = names.section {
+            if !first {
+                self.y += 8.0;
+                draw_rectangle(self.x, self.y.round(), self.w, 1.0, theme().line);
+                self.y += 10.0;
+            }
+            // the way to the whole of it
+            let wide = self.ui.fonts.width(section.name(), 15.0, Weight::Semi) + 52.0;
+            let line = Rect::new(self.x - 8.0, self.y, wide + 8.0, 34.0);
+            let hover = self.ui.hover(line);
+            Shape::new(line, 9.0).fill(self.ui.ink(0.05 * hover));
+            draw_icon(section.icon(), self.x + 9.0, self.y + 17.0, 18.0, self.ui.ink(1.0));
+            self.ui.text(section.name(), self.x + 27.0, self.y + 22.5, 15.0, Weight::Semi, 1.0);
+            draw_icon(Icon::Forth, self.x + wide - 14.0, self.y + 17.0, 12.0, self.ui.ink(SOFT + (1.0 - SOFT) * hover));
+            if self.ui.clicked(line) {
+                self.seek.go = Some(section);
+            }
+            self.y += 42.0;
+        }
+        if let Some(heading) = names.heading {
+            self.ui.text(&heading, self.x, self.y + 13.0, 13.0, Weight::Medium, SOFT);
+            self.y += 26.0;
+        }
+        true
+    }
+
     /// a group of settings begins
     fn heading(&mut self, text: &str) {
+        if self.seek.is_on() {
+            return self.seek.under(text);
+        }
         self.y += 10.0;
         self.ui.text(text, self.x, self.y + 14.0, 15.0, Weight::Semi, 1.0);
         self.y += 32.0;
     }
 
     fn rule(&mut self) {
+        if self.seek.is_on() {
+            // what comes next has nothing to do with the heading before
+            return self.seek.under("");
+        }
         self.y += 6.0;
         draw_rectangle(self.x, self.y.round(), self.w, 1.0, theme().line);
         self.y += 12.0;
     }
 
+    /// a remark on what comes right before it
     fn note(&mut self, text: &str) {
-        self.y = self.ui.paragraph(text, self.x, self.y - 4.0, self.w, 13.0, SOFT) + 10.0;
+        if !self.seek.is_on() || self.seek.near {
+            self.y = self.ui.paragraph(text, self.x, self.y - 4.0, self.w, 13.0, SOFT) + 10.0;
+        }
+    }
+
+    /// something worth knowing by itself, which can be looked for
+    fn fact(&mut self, text: &str) {
+        if self.finds(&[text]) {
+            self.note(text);
+        }
     }
 
     /// Name a setting and make room for its control, `h` tall
@@ -475,6 +707,9 @@ impl Page<'_> {
     /// one of up to four, side by side; true if the choice changed
     fn pick<T: Copy + PartialEq>(&mut self, label: &str, hint: &str, options: &[(T, &str)], value: &mut T) -> bool {
         let names: Vec<&str> = options.iter().map(|o| o.1).collect();
+        if !self.finds(&[&[label, hint], &names[..]].concat()) {
+            return false;
+        }
         let current = options.iter().position(|o| o.0 == *value).unwrap_or(usize::MAX);
         let rect = self.place(label, hint, 38.0);
         let chosen = self.ui.segments(rect, &names, current);
@@ -486,6 +721,9 @@ impl Page<'_> {
 
     /// `value` is 0..1 and `words` what it means
     fn slider(&mut self, id: &'static str, label: &str, value: f32, words: &str) -> Option<f32> {
+        if !self.finds(&[label]) {
+            return None;
+        }
         if self.wide() {
             let rect = self.place(label, "", 38.0);
             self.ui.text_right(words, rect.x + rect.w, rect.y + 24.0, 14.0, Weight::Regular, SOFT);
@@ -499,6 +737,9 @@ impl Page<'_> {
 
     /// A number that goes up and down by one, with `words` for what it is now
     fn stepper(&mut self, label: &str, hint: &str, words: &str, value: i32, range: std::ops::RangeInclusive<i32>) -> Option<i32> {
+        if !self.finds(&[label, hint]) {
+            return None;
+        }
         let rect = self.place(label, hint, 38.0);
         let shape = Shape::new(rect, 10.0);
         shape.fill(theme().page);
@@ -524,6 +765,9 @@ impl Page<'_> {
 
     /// true if it was flipped, which it already is then
     fn switch(&mut self, label: &str, hint: &str, on: &mut bool) -> bool {
+        if !self.finds(&[label, hint]) {
+            return false;
+        }
         let row = Rect::new(self.x, self.y, self.w, 38.0);
         let flipped = self.ui.switch(row, label, *on);
         *on ^= flipped;
@@ -537,6 +781,9 @@ impl Page<'_> {
 
     /// buttons as wide as their words, on as many lines as they need
     fn buttons(&mut self, buttons: &[(Option<Icon>, &str)]) -> Option<usize> {
+        if !self.finds(&buttons.iter().map(|b| b.1).collect::<Vec<_>>()) {
+            return None;
+        }
         let (mut x, mut pressed) = (self.x, None);
         for (i, (icon, label)) in buttons.iter().enumerate() {
             let w = self.ui.button_width(*icon, label).min(self.w);
@@ -598,13 +845,13 @@ fn practice(app: &mut App, page: &mut Page) {
             None if app.settings.sheet_music => "Drag over bars in the sheet music, or use these.".into(),
             None => "Repeat a passage until it sits.".into(),
         };
-        page.note(&words);
+        page.fact(&words);
         let buttons = [(None, "Start here"), (None, "End here"), (None, "Clear")];
         if let Some(i) = page.buttons(&buttons[..if looped.is_some() { 3 } else { 2 }]) {
             loop_here(app, i);
         }
     } else {
-        page.note("Open a piece to choose the bars that repeat.");
+        page.fact("Open a piece to choose the bars that repeat.");
     }
     let hint = "Each time round that goes well is 5% faster, up to the speed you chose above.";
     if page.switch("Begin slowly and speed up", hint, &mut app.settings.trainer) {
@@ -630,7 +877,38 @@ fn practice(app: &mut App, page: &mut Page) {
         page.rule();
         bookmarks(app, page);
     }
+    page.rule();
+    timing(app, page);
     app.unsaved |= changed;
+}
+
+/// what is allowed for between a key and the app hearing of it
+fn timing(app: &mut App, page: &mut Page) {
+    page.heading("Timing");
+    let late = app.settings.key_delay;
+    if let Some(v) = page.slider("key-delay", "My keys arrive", (late + 0.1) / 0.4, &lateness(late)) {
+        // on time is easy to find again
+        let to = v * 0.4 - 0.1;
+        app.allow_for(if to.abs() < 0.008 { 0.0 } else { to });
+    }
+    page.note("Wireless headphones and some keyboards take a moment. Rhythm, Recital and your recordings allow for this much.");
+    // a hundredth of a second here or there is only human
+    if let Some(lean) = app.leaning.filter(|lean| (lean - late).abs() >= 0.015) {
+        let words = lateness(lean);
+        page.fact(&format!("In your last pass they came {}.", if words == "On time" { "on time" } else { &words }));
+        if page.buttons(&[(None, "Allow for that")]).is_some() {
+            app.allow_for(lean.clamp(-0.1, 0.3));
+        }
+    }
+}
+
+/// so many thousandths of a second, in words
+fn lateness(late: f32) -> String {
+    match (late * 200.0).round() as i32 * 5 {
+        0 => "On time".into(),
+        ms if ms > 0 => format!("{ms} ms late"),
+        ms => format!("{} ms early", -ms),
+    }
 }
 
 /// how much higher or lower than written the piece is played
@@ -669,6 +947,9 @@ fn bookmarks(app: &mut App, page: &mut Page) {
     let marks = app.library.piece(&id).map(|p| p.bookmarks.clone()).unwrap_or_default();
     let (x, w) = (page.x, page.w);
     for mark in marks {
+        if !page.finds(&[]) {
+            continue;
+        }
         let row = Rect::new(x - 12.0, page.y - 6.0, w + 24.0, 40.0);
         let ui = &mut *page.ui;
         let hover = ui.hover(row);
@@ -720,12 +1001,6 @@ fn look(app: &mut App, page: &mut Page) {
     themes(app, page);
     page.rule();
     let mut changed = page.switch("Sheet music", "The page above the falling notes.", &mut app.settings.sheet_music);
-    changed |= page.switch("Hide the top bar while playing", "It comes back when you move the mouse. In full screen it always hides.", &mut app.settings.focus);
-    let qualities = [(Quality::Best, "Best"), (Quality::Fast, "Fast")];
-    changed |= page.pick("Graphics", "Fast is for when the notes stutter: a plainer picture, without weather, sparks or shadows.", &qualities, &mut app.settings.quality);
-    if app.settings.quality != app.opened_with {
-        page.note("How sharp everything is changes when you next open the app.");
-    }
 
     page.rule();
     page.heading("Falling notes");
@@ -735,8 +1010,18 @@ fn look(app: &mut App, page: &mut Page) {
     changed |= hand_colours(app, page);
     let look = &mut app.settings;
     changed |= written(page, "Written on the notes", &LabelKind::note_choices(), &mut look.note_labels);
-    if look.note_labels == LabelKind::FingerHints && app.song.score.notes.iter().all(|n| n.finger.is_none()) {
-        page.note("This file has no fingering in it.");
+    if look.note_labels == LabelKind::FingerHints || page.seek.is_on() {
+        let bare = app.song.score.notes.iter().filter(|n| n.finger.is_none()).count();
+        let beyond = app.song.score.notes.iter().zip(&app.song.fingers).any(|(n, f)| n.finger.is_none() && *f == 0);
+        let words = match (bare, look.suggest_fingers) {
+            _ if app.screen != Screen::Player => "They fit most hands. What a file says comes first.",
+            (0, _) => "This file has all of its own fingering.",
+            (_, true) if beyond => "Not all of this can be played by two hands, and those notes get no finger.",
+            (n, true) if n == app.song.score.notes.len() => "This file has no fingering in it, so these are suggestions. They fit most hands, not every one.",
+            (n, false) if n == app.song.score.notes.len() => "This file has no fingering in it.",
+            _ => "This file has some fingering of its own, which comes first.",
+        };
+        changed |= page.switch("Suggest fingers", words, &mut look.suggest_fingers);
     }
     // as easy to double as to halve, with the usual speed in the middle
     if let Some(v) = page.slider("note-speed", "How fast they fall", look.note_speed.log2() / 2.0 + 0.5, &format!("{:.0}%", look.note_speed * 100.0)) {
@@ -774,15 +1059,18 @@ fn look(app: &mut App, page: &mut Page) {
     page.heading("Piano keys");
     let kinds = LabelKind::key_choices().map(|kind| (kind, kind.name()));
     changed |= page.pick("Written on the keys", "", &kinds, &mut look.key_labels);
+    changed |= page.switch("Only the keys the piece needs", "There are fewer of them, and they are wider.", &mut look.fitted_keys);
     if changed {
         app.look_changed();
     }
-    parts(app, page);
 }
 
 /// which words to write, out of more than fit side by side
 fn written(page: &mut Page, label: &str, kinds: &[LabelKind], value: &mut LabelKind) -> bool {
     let names: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
+    if !page.finds(&[&[label], &names[..]].concat()) {
+        return false;
+    }
     let current = kinds.iter().position(|kind| kind == value).unwrap_or(0);
     let rect = page.place(label, "", Ui::choices_height(kinds.len()));
     let chosen = page.ui.choices(rect.x, rect.y, rect.w, &names, current);
@@ -796,6 +1084,9 @@ fn hand_colours(app: &mut App, page: &mut Page) -> bool {
     const STEP: f32 = 46.0;
     let ground = app.ground();
     let pairs = app.registry.color_pairs.clone();
+    if !page.finds(&[&["Hand colours"], &pairs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()[..]].concat()) {
+        return false;
+    }
     let room = if page.wide() { (page.w * 0.54).round() } else { page.w };
     let columns = ((room + 8.0) / STEP) as usize;
     let name = pairs.iter().find(|p| p.id == app.settings.color_pair_id).map(|p| p.name.clone()).unwrap_or_default();
@@ -832,19 +1123,19 @@ const ACCENTS: [&str; 8] = ["#cdff0b", "#ffc02e", "#ff8f5c", "#ff7aa8", "#a78bfa
 /// what the page and its controls are made of
 fn themes(app: &mut App, page: &mut Page) {
     const GAP: f32 = 12.0;
-    let columns = if page.wide() { 5 } else { 3 };
-    let w = (page.w - GAP * (columns - 1) as f32) / columns as f32;
-    let (x, y) = (page.x, page.y + 2.0);
-    let own = app.settings.own_theme.as_ref().and_then(|own| own.theme().ok());
-    let mut all: Vec<(String, String, Option<Theme>)> = app.registry.themes.iter().map(|t| (t.id.clone(), t.name.clone(), Some(t.theme))).collect();
-    all.push((YOUR_THEME.into(), "Your own".into(), own));
-    for (i, (id, name, look)) in all.iter().enumerate() {
-        let rect = Rect::new(x + (i % columns) as f32 * (w + GAP), y + (i / columns) as f32 * 88.0, w, 76.0);
-        if theme_tile(page.ui, *look, rect, name, app.theme_id() == id) {
-            app.choose_theme(id);
+    let all = app.themes();
+    if page.finds(&[&["Theme"], &all.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()[..]].concat()) {
+        let columns = if page.wide() { 5 } else { 4 };
+        let w = (page.w - GAP * (columns - 1) as f32) / columns as f32;
+        let (x, y) = (page.x, page.y + 2.0);
+        for (i, each) in all.iter().enumerate() {
+            let rect = Rect::new(x + (i % columns) as f32 * (w + GAP), y + (i / columns) as f32 * 88.0, w, 76.0);
+            if theme_tile(page.ui, &each.looks, rect, &each.name, app.theme_id() == each.id) {
+                app.choose_theme(&each.id);
+            }
         }
+        page.y += all.len().div_ceil(columns) as f32 * 88.0 + 6.0;
     }
-    page.y += all.len().div_ceil(columns) as f32 * 88.0 + 6.0;
     if let (Some(by), _) = app.panels.changed_by() {
         page.note(&format!("{} changes the colours for now. Choose one here to have yours back.", app.host.name(by)));
     }
@@ -868,6 +1159,9 @@ fn themes(app: &mut App, page: &mut Page) {
 /// some colours to pick from, and a field for any other
 fn colour_row(page: &mut Page, label: &str, hint: &str, id: &str, some: &[&str], value: &mut String) -> bool {
     const STEP: f32 = 34.0;
+    if !page.finds(&[label, hint]) {
+        return false;
+    }
     let room = if page.wide() { (page.w * 0.54).round() } else { page.w };
     let columns = ((room / STEP) as usize).clamp(1, some.len());
     let rows = some.len().div_ceil(columns) as f32;
@@ -892,26 +1186,38 @@ fn colour_row(page: &mut Page, label: &str, hint: &str, id: &str, some: &[&str],
     *value != before
 }
 
-/// the app in small: its page, a card, two lines of words and the moment
-fn theme_tile(ui: &mut Ui, look: Option<Theme>, rect: Rect, name: &str, chosen: bool) -> bool {
+/// The app in small: its page, a card, two lines of words and the moment. With
+/// two looks each has half of it, and with none it is empty.
+fn theme_tile(ui: &mut Ui, looks: &[Theme], rect: Rect, name: &str, chosen: bool) -> bool {
     let face = Shape::new(Rect { h: rect.h - 24.0, ..rect }, 10.0);
     let r = face.rect;
-    match look {
-        None => {
-            face.fill(theme().panel);
-            draw_icon(Icon::Plus, r.x + r.w / 2.0, r.y + r.h / 2.0, 18.0, ui.ink(1.0));
-        }
-        Some(look) => {
-            face.fill(look.page);
-            let x = r.x + 12.0;
-            fill(x, r.y + 13.0, r.w * 0.42, 6.0, 3.0, look.ink);
-            fill(x, r.y + 24.0, r.w * 0.3, 5.0, 2.5, look.idle);
-            fill(x, r.y + 34.0, r.w * 0.36, 5.0, 2.5, look.idle);
-            let last = r.x + r.w - 12.0;
-            fill(last - 24.0, r.y + 13.0, 8.0, 26.0, 3.0, look.accent);
-            fill(last - 11.0, r.y + 21.0, 8.0, 18.0, 3.0, look.ink);
-        }
+    let Some(look) = looks.first() else {
+        face.fill(theme().panel);
+        draw_icon(Icon::Plus, r.x + r.w / 2.0, r.y + r.h / 2.0, 18.0, ui.ink(1.0));
+        return chosen_tile(ui, rect, face, name, chosen);
+    };
+    let other = looks.last().unwrap_or(look);
+    face.fill(other.page);
+    if looks.len() > 1 {
+        // round where the tile is, straight where the two meet
+        let half = (r.w / 2.0).round();
+        Shape::new(Rect { w: half, ..r }, 10.0).fill(look.page);
+        draw_rectangle(r.x + half - 11.0, r.y, 11.0, r.h, look.page);
     }
+    let x = r.x + 12.0;
+    let words = |w: f32| if looks.len() > 1 { w.min(r.w / 2.0 - 16.0) } else { w };
+    fill(x, r.y + 13.0, words(r.w * 0.42), 6.0, 3.0, look.ink);
+    fill(x, r.y + 24.0, words(r.w * 0.3), 5.0, 2.5, look.idle);
+    fill(x, r.y + 34.0, words(r.w * 0.36), 5.0, 2.5, look.idle);
+    let last = r.x + r.w - 12.0;
+    fill(last - 24.0, r.y + 13.0, 8.0, 26.0, 3.0, other.accent);
+    fill(last - 11.0, r.y + 21.0, 8.0, 18.0, 3.0, other.ink);
+    chosen_tile(ui, rect, face, name, chosen)
+}
+
+/// the frame of a tile and its name beneath; true if it was clicked
+fn chosen_tile(ui: &mut Ui, rect: Rect, face: Shape, name: &str, chosen: bool) -> bool {
+    let r = face.rect;
     let hover = ui.hover(rect);
     face.outline(1.0, ui.ink(0.14 + 0.26 * hover));
     let ringed = ui.glow(rect, Lights::Playing, chosen);
@@ -925,7 +1231,7 @@ fn theme_tile(ui: &mut Ui, look: Option<Theme>, rect: Rect, name: &str, chosen: 
 
 /// what there is to see on Home and in the player's top row
 fn parts(app: &mut App, page: &mut Page) {
-    for (heading, home) in [("What Home shows", true), ("What the player's top row shows", false)] {
+    for (heading, home) in [("What Home shows", true), ("What the player shows", false)] {
         page.rule();
         page.heading(heading);
         for part in PARTS.iter().filter(|p| p.home == home) {
@@ -965,16 +1271,7 @@ fn wallpaper_tile(app: &mut App, ui: &mut Ui, def: Option<&WallpaperDef>, rect: 
             draw_icon(Icon::Plus, face.rect.x + face.rect.w / 2.0, face.rect.y + face.rect.h / 2.0, 18.0, ui.ink(1.0));
         }
     }
-    let r = face.rect;
-    let hover = ui.hover(rect);
-    face.outline(1.0, ui.ink(0.14 + 0.26 * hover));
-    let ringed = ui.glow(rect, Lights::Playing, chosen);
-    if ringed > 0.0 {
-        Shape::new(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), 13.0).outline(2.0, ui.ink(ringed));
-    }
-    let name = ui.fonts.fit(name, 13.0, Weight::Regular, rect.w + 6.0);
-    ui.centred(&name, rect.x + rect.w / 2.0, rect.y + rect.h - 7.0, 13.0, Weight::Regular, if chosen { 1.0 } else { SOFT });
-    ui.clicked(rect)
+    chosen_tile(ui, rect, face, name, chosen)
 }
 
 /// all the wallpapers and a place for your own
@@ -985,6 +1282,9 @@ fn wallpapers(app: &mut App, page: &mut Page) {
     let (x, y) = (page.x, page.y + 2.0);
     let place = |i: usize| Rect::new(x + (i % columns) as f32 * (w + GAP), y + (i / columns) as f32 * 88.0, w, 76.0);
     let defs = app.registry.wallpapers.clone();
+    if !page.finds(&[&["Wallpaper", "Your picture"], &defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>()[..]].concat()) {
+        return;
+    }
     let mut choose = false;
     let mut count = defs.len();
     for (i, def) in defs.iter().enumerate() {
@@ -1048,6 +1348,8 @@ fn sound(app: &mut App, page: &mut Page) {
         changed = true;
     }
     page.rule();
+    outside(app, page);
+    page.rule();
     page.heading("Piano");
     sounds(app, page);
     page.rule();
@@ -1083,7 +1385,7 @@ fn sound(app: &mut App, page: &mut Page) {
         changed = true;
     }
     changed |= page.switch("My pedal is the wrong way round", "For one that holds the notes while your foot is off it.", &mut app.settings.contrary_pedal);
-    page.note("All three pedals of a MIDI piano work. On the typing keys, hold Tab for the sustain pedal.");
+    page.fact("All three pedals of a MIDI piano work. On the typing keys, hold Tab for the sustain pedal.");
     page.rule();
     page.heading("Keeping time");
     if page.switch("Metronome", "", &mut app.settings.metronome) {
@@ -1109,7 +1411,11 @@ fn sounds(app: &mut App, page: &mut Page) {
         let yours = sound.origin == "user";
         let from = app.extensions.iter().find(|e| e.id == sound.origin).map(|e| e.name.clone());
         let credit = piano_of(&sound).map(Piano::credit).unwrap_or_default();
-        let row = Rect::new(page.x, page.y, page.w, row_height(&credit));
+        if !page.finds(&[&sound.name, &credit]) {
+            continue;
+        }
+        let keep = if yours { 34.0 } else { 0.0 };
+        let row = Rect::new(page.x, page.y, page.w, row_height(page, &credit, keep));
         let bin = Rect::new(row.x + row.w - 42.0, row.y + row.h / 2.0 - 19.0, 38.0, 38.0);
         // taken first: it lies on the row
         let gone = yours && page.ui.clicked(bin);
@@ -1119,7 +1425,7 @@ fn sounds(app: &mut App, page: &mut Page) {
             _ => "",
         };
         let said = from.filter(|_| state.is_empty()).unwrap_or(state.to_string());
-        let pressed = tall_row(page, &sound.name, &credit, &said, chosen, if yours { 34.0 } else { 0.0 });
+        let pressed = tall_row(page, &sound.name, &credit, &said, chosen, keep);
         if yours {
             let hover = page.ui.hover(bin);
             draw_icon(Icon::Bin, bin.x + 19.0, bin.y + 19.0, 16.0, page.ui.ink(SOFT + (1.0 - SOFT) * hover));
@@ -1134,7 +1440,6 @@ fn sounds(app: &mut App, page: &mut Page) {
     if page.buttons(&[(Some(Icon::Plus), "Add a SoundFont")]).is_some() {
         add_sound(app);
     }
-    page.y -= 4.0;
     page.note("Any .sf2 file with a piano in it. The app keeps a copy.");
     more_pianos(app, page);
 }
@@ -1156,24 +1461,27 @@ fn more_pianos(app: &mut App, page: &mut Page) {
     page.heading("More pianos");
     page.note("Free, recorded by others and shared for everyone. Each is downloaded only if you want it.");
     for piano in &offers {
-        let row = Rect::new(page.x, page.y, page.w, row_height("credit"));
+        if !page.finds(&[piano.name, &piano.credit()]) {
+            continue;
+        }
+        let row = Rect::new(page.x, page.y, page.w, row_height(page, &piano.credit(), 34.0));
         let button = Rect::new(row.x + row.w - 42.0, row.y + row.h / 2.0 - 19.0, 38.0, 38.0);
         let coming = app.downloading(piano).map(|d| d.progress());
         // taken first: it lies on the row
         let stop = coming.is_some() && page.ui.clicked(button);
-        let (said, credit) = match coming {
-            None => (piano.megabytes(), piano.credit()),
-            Some(Some(part)) => (format!("{:.0}%", (part * 100.0).floor()), String::new()),
-            Some(None) => ("Unpacking".into(), String::new()),
+        let said = match coming {
+            None => piano.megabytes(),
+            Some(Some(part)) => format!("{:.0}%", (part * 100.0).floor()),
+            Some(None) => "Unpacking".into(),
         };
-        let pressed = tall_row(page, piano.name, if coming.is_some() { " " } else { &credit }, &said, false, 34.0);
+        let pressed = tall_row(page, piano.name, &piano.credit(), &said, false, 34.0);
         let icon = if coming.is_some() { Icon::Close } else { Icon::Fetch };
         let hover = page.ui.hover(if coming.is_some() { button } else { row });
         draw_icon(icon, button.x + 19.0, button.y + 19.0, 16.0, page.ui.ink(SOFT + (1.0 - SOFT) * hover));
         if let Some(part) = coming {
-            let track = Rect::new(row.x + 14.0, row.y + 41.0, row.w - 150.0, 4.0);
+            let track = Rect::new(row.x + 14.0, row.y + row.h - 7.0, row.w - 28.0, 3.0);
             Shape::new(track, 2.0).fill(theme().edge);
-            Shape::new(Rect::new(track.x, track.y, (track.w * part.unwrap_or(1.0)).max(4.0), 4.0), 2.0).fill(page.ui.ink(1.0));
+            Shape::new(Rect::new(track.x, track.y, (track.w * part.unwrap_or(1.0)).max(4.0), 3.0), 2.0).fill(page.ui.ink(1.0));
         }
         if stop {
             app.stop_downloading(piano);
@@ -1188,6 +1496,37 @@ fn more_pianos(app: &mut App, page: &mut Page) {
 
 // ---- what you play on ----
 
+/// where the music comes from: this computer, or a piano with a sound of its own
+fn outside(app: &mut App, page: &mut Page) {
+    app.find_devices();
+    page.heading("Play through");
+    let chosen = app.settings.sound_device.clone();
+    let mut names: Vec<String> = app.devices.lights.iter().map(|d| d.name.clone()).collect();
+    // one that is switched off stays chosen
+    names.extend(chosen.clone().filter(|name| !names.contains(name)));
+    if names.is_empty() {
+        page.fact("Connect a digital piano over USB or Bluetooth, and it can play the music with its own sound.");
+        return;
+    }
+    if choice_row(page, "This computer", if chosen.is_none() { "In use" } else { "" }, chosen.is_none(), 0.0) {
+        app.play_through(None);
+    }
+    for name in names {
+        let picked = chosen.as_ref() == Some(&name);
+        let said = match picked {
+            false => "",
+            true if app.outside.as_ref() == Some(&name) => "In use",
+            true => "Not there",
+        };
+        if choice_row(page, &name, said, picked, 0.0) && !picked && !app.play_through(Some(name.clone())) {
+            app.say(format!("“{name}” didn't answer. Another app may be using it"));
+        }
+    }
+    if chosen.is_some() {
+        page.note("It plays with its own sound, as loud as you set it there. What you choose below is for this computer, and the metronome clicks here.");
+    }
+}
+
 fn keyboard(app: &mut App, page: &mut Page) {
     // the lower row; the upper one is where the octave counts from
     let octave = app.base_octave - 1;
@@ -1198,7 +1537,7 @@ fn keyboard(app: &mut App, page: &mut Page) {
     page.rule();
     page.heading("Piano");
     if app.devices.pianos.is_empty() {
-        page.note("None found. Plug one in and it works at once.");
+        page.fact("None found. Plug one in and it works at once.");
     }
     let one = app.settings.input_device.clone();
     // with only one there is nothing to choose, unless another was chosen
@@ -1221,18 +1560,12 @@ fn keyboard(app: &mut App, page: &mut Page) {
     page.rule();
     page.heading("Light up the keys on");
     if app.devices.lights.is_empty() {
-        page.note("No keyboard with lights found.");
+        page.fact("No keyboard with lights found.");
     }
     for device in app.devices.lights.clone() {
         let connected = app.lights.connected_name.as_deref() == Some(device.name.as_str());
-        if device_row(page, &device.name, connected) {
-            match app.lights.connect(if connected { None } else { Some(device.index) }) {
-                Ok(name) => {
-                    app.settings.output_device = name;
-                    app.unsaved = true;
-                }
-                Err(_) => app.say(format!("“{}” didn't answer. Another app may be using it", device.name)),
-            }
+        if device_row(page, &device.name, connected) && !app.light_up((!connected).then(|| device.name.clone())) {
+            app.say(format!("“{}” didn't answer. Another app may be using it", device.name));
         }
     }
 }
@@ -1242,12 +1575,15 @@ fn keyboard(app: &mut App, page: &mut Page) {
 fn controls(app: &mut App, page: &mut Page) {
     let moved = app.input.moved();
     let Some(Moved { control, value }) = moved else {
-        page.note("Sustain, middle, soft and swell pedals work by themselves, half way down as well. To have something else do a job, move it now and it shows up here.");
+        page.fact("Sustain, middle, soft and swell pedals work by themselves, half way down as well. To have something else do a job, move it now and it shows up here.");
         changed_controls(app, page, None);
         return;
     };
     let now = app.settings.controls.get(&control).copied().unwrap_or(Role::usual(control));
-    page.note(&format!("You moved control {control}, which is at {:.0}%. It does this:", value as f32 / 1.27));
+    page.fact(&format!("You moved control {control}, which is at {:.0}%. It does this:", value as f32 / 1.27));
+    if !page.finds(&Role::ALL.map(Role::name)) {
+        return;
+    }
     let chosen = page.ui.choices(page.x, page.y, page.w, &Role::ALL.map(Role::name), Role::ALL.iter().position(|r| *r == now).unwrap_or(0));
     page.y += Ui::choices_height(Role::ALL.len()) + 18.0;
     if let Some(i) = chosen {
@@ -1268,10 +1604,14 @@ fn give_role(app: &mut App, control: u8, role: Role) {
 /// those you gave another job, but for the one that shows already
 fn changed_controls(app: &mut App, page: &mut Page, but: Option<u8>) {
     for (control, role) in app.settings.controls.clone() {
-        if Some(control) != but && choice_row(page, &format!("Control {control}"), role.name(), false, 26.0) {
+        let name = format!("Control {control}");
+        if Some(control) == but || !page.finds(&[&name, role.name()]) {
+            continue;
+        }
+        let gone = tall_row(page, &name, "", role.name(), false, 26.0);
+        draw_icon(Icon::Close, page.x + page.w - 21.0, page.y - 30.0, 14.0, page.ui.ink(SOFT));
+        if gone {
             give_role(app, control, Role::usual(control));
-        } else if Some(control) != but {
-            draw_icon(Icon::Close, page.x + page.w - 21.0, page.y - 30.0, 14.0, page.ui.ink(SOFT));
         }
     }
 }
@@ -1283,16 +1623,38 @@ fn device_row(page: &mut Page, name: &str, connected: bool) -> bool {
 /// one of several to choose from, with a word at its end and `keep` free
 /// beyond that
 fn choice_row(page: &mut Page, name: &str, said: &str, chosen: bool, keep: f32) -> bool {
-    tall_row(page, name, "", said, chosen, keep)
+    page.finds(&[name]) && tall_row(page, name, "", said, chosen, keep)
 }
 
-fn row_height(under: &str) -> f32 {
-    if under.is_empty() { 44.0 } else { 60.0 }
+/// room at the end of a row for a word like “Connected” or “310 MB”
+const SAID: f32 = 84.0;
+/// from one line under a name to the next
+const UNDER: f32 = 18.0;
+
+/// What is under the name of a row, on as many lines as it takes: who to thank
+/// for something is never cut short.
+fn lines_under(page: &Page, under: &str, end: f32) -> Vec<String> {
+    if under.is_empty() { Vec::new() } else { page.ui.fonts.wrap(under, 13.0, Weight::Regular, page.w - 28.0 - end) }
 }
 
-/// the same with a second line under its name
+/// how tall such a row is, with a word at its end and `keep` free beyond that
+fn row_height(page: &Page, under: &str, keep: f32) -> f32 {
+    height_under(page, under, keep + SAID)
+}
+
+fn height_under(page: &Page, under: &str, end: f32) -> f32 {
+    match lines_under(page, under, end).len() {
+        0 => 44.0,
+        lines => 42.0 + lines as f32 * UNDER,
+    }
+}
+
+/// the same with more under its name
 fn tall_row(page: &mut Page, name: &str, under: &str, said: &str, chosen: bool, keep: f32) -> bool {
-    let row = Rect::new(page.x, page.y, page.w, row_height(under));
+    // a row that keeps nothing free and says nothing has all of it for words
+    let end = if keep == 0.0 && said.is_empty() { 0.0 } else { keep + SAID };
+    let lines = lines_under(page, under, end);
+    let row = Rect::new(page.x, page.y, page.w, height_under(page, under, end));
     page.y += row.h + 8.0;
     let ui = &mut *page.ui;
     let shape = Shape::new(row, 11.0);
@@ -1301,8 +1663,10 @@ fn tall_row(page: &mut Page, name: &str, under: &str, said: &str, chosen: bool, 
     let said = ui.fonts.fit(said, 13.0, Weight::Regular, row.w * 0.4);
     let taken = ui.fonts.width(&said, 13.0, Weight::Regular);
     let room = row.w - 28.0 - keep - if taken > 0.0 { taken + 14.0 } else { 0.0 };
-    ui.text(&ui.fonts.fit(name, 14.0, Weight::Medium, room), row.x + 14.0, row.y + if under.is_empty() { 27.0 } else { 25.0 }, 14.0, Weight::Medium, 1.0);
-    ui.text(&ui.fonts.fit(under, 13.0, Weight::Regular, room), row.x + 14.0, row.y + 45.0, 13.0, Weight::Regular, SOFT);
+    ui.text(&ui.fonts.fit(name, 14.0, Weight::Medium, room), row.x + 14.0, row.y + if lines.is_empty() { 27.0 } else { 25.0 }, 14.0, Weight::Medium, 1.0);
+    for (i, line) in lines.iter().enumerate() {
+        ui.text(line, row.x + 14.0, row.y + 45.0 + i as f32 * UNDER, 13.0, Weight::Regular, SOFT);
+    }
     ui.text_right(&said, row.x + row.w - 14.0 - keep, row.y + row.h / 2.0 + 5.0, 13.0, Weight::Regular, SOFT);
     ui.clicked(row)
 }
@@ -1329,7 +1693,7 @@ mod tests {
     #[test]
     fn sections_are_found_by_name() {
         assert_eq!(Tab::called("keyboard"), Some(Tab::Keyboard));
-        assert_eq!(Tab::called("mirror"), None);
+        assert_eq!((Tab::called("mirror"), Tab::called("Data")), (None, Some(Tab::Data)));
         // the scroll positions are kept in this order
         assert!(Tab::ALL.iter().enumerate().all(|(i, tab)| *tab as usize == i));
     }
@@ -1344,5 +1708,21 @@ mod tests {
         pane.step(f32::MAX, true);
         assert_eq!((pane.music_width(1440.0), pane.music_width(800.0)), (1040.0, 800.0));
         assert!(pane.close() && !pane.close());
+    }
+
+    #[test]
+    fn escape_is_done_with_the_search_first() {
+        let mut pane = Pane::default();
+        assert!(!pane.step_back());
+        pane.open(Tab::Sound);
+        pane.wanted = "tempo".into();
+        assert!(pane.step_back() && pane.is_open() && !pane.is_seeking());
+        assert!(pane.step_back() && !pane.is_open());
+        // and another time it opens where you were, without what was looked for
+        pane.wanted = "tempo".into();
+        pane.toggle();
+        assert!(pane.shown == Some(Tab::Sound));
+        pane.toggle();
+        assert!(!pane.is_open() && !pane.is_seeking());
     }
 }
