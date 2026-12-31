@@ -1,0 +1,11 @@
+name: An idea
+description: Something Utakey could do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do at the piano that you can't now?
+      description: What you want it for matters more than how it should look.
+    validations:
+      required: true

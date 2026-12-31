@@ -1,0 +1,29 @@
+name: Something is wrong
+description: It crashes, sounds or looks wrong, or doesn't do what it says
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you got. A picture helps.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Which computer?
+      options: [Mac, Windows, Debian, Another Linux]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Which version of Utakey?
+      description: It is in Settings, under About.
+    validations:
+      required: true
+  - type: input
+    id: keyboard
+    attributes:
+      label: Which MIDI keyboard, if it has to do with one?
