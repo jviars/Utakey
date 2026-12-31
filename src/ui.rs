@@ -30,7 +30,8 @@ pub struct Pointer {
 
 impl Pointer {
     pub fn real() -> Self {
-        Pointer { at: mouse_position().into(), down: is_mouse_button_down(MouseButton::Left), wheel: mouse_wheel().1, aside: mouse_wheel().0 }
+        let busy = crate::window::has_hold();
+        Pointer { at: mouse_position().into(), down: is_mouse_button_down(MouseButton::Left) && !busy, wheel: mouse_wheel().1, aside: mouse_wheel().0 }
     }
 }
 

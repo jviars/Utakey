@@ -1,9 +1,11 @@
 //! The window itself, beyond what macroquad gives. The app draws right up to
 //! the top edge, and there is no title bar. On a Mac the three coloured buttons
-//! are in line with its own, and there is a menu bar; on Windows it draws three
-//! quiet buttons itself. On Linux the system's frame is left as it is.
+//! are in line with its own, and there is a menu bar; on Windows and Linux it
+//! draws three quiet buttons itself.
 
 mod buttons;
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+mod edges;
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -19,6 +21,8 @@ use windows as system;
 mod other;
 #[cfg(not(any(target_os = "macos", windows)))]
 use other as system;
+#[cfg(not(any(target_os = "macos", windows)))]
+mod x11;
 
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -85,6 +89,22 @@ pub fn keep(top: f32, held: bool, shown: f32) {
     if !crate::harness::is_running() {
         system::keep(top, held, shown);
     }
+}
+
+/// Was the mouse pressed on something of the window itself, a button or an
+/// edge? Then it is not for the page.
+pub fn has_hold() -> bool {
+    !crate::harness::is_running() && system::has_hold()
+}
+
+/// what the mouse looks like where it is, if that is an edge to pull at
+pub fn edge() -> Option<macroquad::miniquad::CursorIcon> {
+    if crate::harness::is_running() { None } else { system::edge() }
+}
+
+/// does the window need a line around it, since the system draws nothing there?
+pub fn outlined() -> bool {
+    !crate::harness::is_running() && system::outlined()
 }
 
 /// how large it is, as the system counts when it makes the next one

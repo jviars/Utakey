@@ -7,16 +7,23 @@ name: Packages
 
 on:
   workflow_dispatch:
+    inputs:
+      system:
+        description: For which system
+        type: choice
+        options: [both, windows, debian]
+        default: both
 
 permissions:
   contents: read
 
 concurrency:
-  group: packages-${{ github.ref }}
+  group: packages-${{ github.ref }}-${{ inputs.system }}
   cancel-in-progress: true
 
 jobs:
   windows:
+    if: inputs.system != 'debian'
     runs-on: windows-latest
     timeout-minutes: 40
     defaults:
@@ -57,6 +64,7 @@ jobs:
           path: pictures
 
   debian:
+    if: inputs.system != 'windows'
     runs-on: ubuntu-latest
     container: debian:12
     timeout-minutes: 40
@@ -96,6 +104,11 @@ jobs:
         with:
           path: source
       - run: xvfb-run -a -s "-screen 0 1600x1000x24" bash source/packaging/look.sh utakey pictures
+      # two desktops of very different kinds
+      - run: apt-get install -y --no-install-recommends xfwm4 mutter dbus-x11 xdotool x11-utils imagemagick
+      - run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/look_at_window.sh utakey pictures/window-xfwm4.png xfwm4 --compositor=off
+      - if: always()
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/look_at_window.sh utakey pictures/window-mutter.png mutter --x11
       - uses: actions/upload-artifact@v7
         if: always()
         with:

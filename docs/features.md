@@ -145,9 +145,9 @@ chords and have the piano play them, and save the song as MIDI or as sound.
 - Note effects: ripples, petals, dust — and weather: mist, rain, snow
 - Light, dark, whichever the computer is, or in colours of your own, and most of
   what is on Home and in the player's top row can be put away
-- Full screen, where the top bar steps aside while you play. On a Mac and on Windows
-  there is no title bar: the page reaches the top edge, with the buttons of the window
-  in line with its own. A Mac also has a menu bar with everything in it
+- Full screen, where the top bar steps aside while you play. There is no title bar:
+  the page reaches the top edge, with the buttons of the window in line with its own.
+  A Mac also has a menu bar with everything in it
 - Made for a steady 60 frames a second. On a slower computer, choose Fast under
   Settings → General → Graphics; the player offers it when it falls behind
 

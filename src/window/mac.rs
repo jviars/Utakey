@@ -245,6 +245,19 @@ fn move_by_the_top() {
     std::mem::forget(watching);
 }
 
+/// the system does all that is done before the page hears of it
+pub fn has_hold() -> bool {
+    false
+}
+
+pub fn edge() -> Option<macroquad::miniquad::CursorIcon> {
+    None
+}
+
+pub fn outlined() -> bool {
+    false
+}
+
 pub fn buttons() -> Option<super::Buttons> {
     None
 }

@@ -22,7 +22,7 @@ use utakey::motion::{Beat, Float, Motion};
 use utakey::pane::{Pane, View};
 use utakey::panels;
 use utakey::recordings;
-use utakey::render::gfx::let_go;
+use utakey::render::gfx::{let_go, Shape};
 use utakey::render::piano::{is_black, PianoLayout};
 use utakey::render::scene::{Scene, Show, Yours};
 use utakey::render::sheet::SheetLayout;
@@ -361,9 +361,15 @@ async fn main() {
         motion.float(&mut ui, Float::Card, cards::which(&app), |ui| cards::update_and_draw(&mut app, ui, sw, sh));
         let shown = if screen == Screen::Player { chrome.shown() } else { 1.0 };
         window_buttons(&mut ui, sw, shown);
+        if window::outlined() {
+            Shape::new(Rect::new(0.0, 0.0, sw, sh), 0.0).outline(1.0, ui.ink(0.16));
+        }
         // the free part of the top row moves the window
         let closes = app.menu.is_some() || pane.is_open();
         window::keep(HEADER, ui.on_something() || closes, shown);
+        if let Some(cursor) = window::edge() {
+            ui.point(cursor);
+        }
         ui.end();
 
         // The frame is a whole picture now. What closes something, or leads to

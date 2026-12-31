@@ -349,6 +349,19 @@ pub fn keep(top: f32, held: bool, shown: f32) {
     SHOWN.set(shown);
 }
 
+/// the system does all that is done before the page hears of it
+pub fn has_hold() -> bool {
+    false
+}
+
+pub fn edge() -> Option<miniquad::CursorIcon> {
+    None
+}
+
+pub fn outlined() -> bool {
+    false
+}
+
 /// not asked, since a window behind others isn't slowed down there
 pub fn in_front() -> bool {
     true
