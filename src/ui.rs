@@ -871,6 +871,11 @@ impl Scroll {
         view.y - self.at
     }
 
+    /// from the next time on, what was drawn here is in the middle of the view
+    pub fn bring(&mut self, view: Rect, what: Rect) {
+        self.at += what.y + what.h / 2.0 - view.y - view.h / 2.0;
+    }
+
     /// `foot` is where the contents ended
     pub fn end(&mut self, ui: &mut Ui, view: Rect, foot: f32) {
         self.height = foot - (view.y - self.at);

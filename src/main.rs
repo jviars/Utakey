@@ -6,7 +6,7 @@ use std::sync::Arc;
 use macroquad::prelude::*;
 
 use utakey::app::recording::Heard;
-use utakey::app::{App, Screen};
+use utakey::app::{App, Reply, Screen};
 use utakey::audio::AudioEngine;
 use utakey::cards;
 use utakey::chrome::{window_buttons, Chrome, HEADER, ROW};
@@ -240,7 +240,7 @@ async fn main() {
         let leaves = free && app.menu.is_none() && !ui.typing() && keys::pressed(KeyCode::Escape);
         pane.prepare(&mut app, &ui.fonts, ui.time, dt, motion.step(), sw, sh);
 
-        let mut dropped: Vec<_> = get_dropped_files().into_iter().filter_map(|f| f.path).collect();
+        let mut dropped = window::dropped();
         dropped.extend(harness.dropped());
         match screen {
             Screen::Library => {
@@ -355,6 +355,9 @@ async fn main() {
             let answered = ui.toast(told.text, told.reply.name(), told.when, sw / 2.0, foot, sw);
             ui.on_layer(0);
             if answered {
+                if told.reply == Reply::Open {
+                    pane.close();
+                }
                 app.answer_notice();
             }
         }
@@ -375,8 +378,9 @@ async fn main() {
         // The frame is a whole picture now. What closes something, or leads to
         // another screen, comes only here, so that this can fade away.
         app.serve_extensions(&mut pane, &mut ui);
-        if !dropped.is_empty() && matches!(app.card, Some(Card::NewSong)) {
-            app.card = None;
+        if !dropped.is_empty() {
+            app.menu = None;
+            app.card.take_if(|card| matches!(card, Card::NewSong));
         }
         cards::take(&mut app, dropped);
         let back = chrome.leaves();

@@ -5,17 +5,18 @@
 //! the new size while it is still drawing. That waits for `later`.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, Sel};
-use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyObject, Bool, Imp, NSObject, Sel};
+use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSImage, NSMenu,
-    NSMenuItem, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSMenuItem, NSPasteboard, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{ns_string, NSArray, NSBundle, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSUserDefaults};
+use objc2_foundation::{ns_string, NSArray, NSBundle, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSUserDefaults, NSURL};
 
 use crate::menubar::{Command, Entry, Key, Menu, System};
 
@@ -43,6 +44,8 @@ thread_local! {
     /// what each line of the menus does; its tag is its place in here
     static DOES: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
     static MENUS: RefCell<Vec<Menu>> = const { RefCell::new(Vec::new()) };
+    /// what was let go over the window, until somebody asks
+    static DROPPED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
 define_class!(
@@ -104,7 +107,44 @@ fn later(what: Sel) {
 pub fn dress(row: f32) {
     ROW.set(row as f64);
     later(sel!(dress:));
+    take_drops();
 }
+
+// ---- what is dropped ----
+
+/// The view of the graphics library takes files, but reads each one from end
+/// to end, a gigabyte of piano as well, and leaves out folders. This does it in its place.
+fn take_drops() {
+    let view = macroquad::miniquad::window::apple_view() as *mut AnyObject;
+    // SAFETY: miniquad keeps its view for as long as the app runs
+    let Some(takes) = (unsafe { view.as_ref() }).and_then(|view| view.class().instance_method(sel!(performDragOperation:))) else { return };
+    let ours: extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> Bool = let_go;
+    // SAFETY: that is what a function of this name takes and gives
+    unsafe { takes.set_implementation(std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> Bool, Imp>(ours)) };
+}
+
+extern "C-unwind" fn let_go(_: &AnyObject, _: Sel, hand: &AnyObject) -> Bool {
+    // SAFETY: whatever is dragged comes with a pasteboard
+    let board: Retained<NSPasteboard> = unsafe { msg_send![hand, draggingPasteboard] };
+    let files = files_on(&board);
+    let any = !files.is_empty();
+    DROPPED.with_borrow_mut(|dropped| dropped.extend(files));
+    Bool::new(any)
+}
+
+/// the files and folders on a pasteboard
+fn files_on(board: &NSPasteboard) -> Vec<PathBuf> {
+    // SAFETY: it is asked for addresses, and those are what it gives
+    let found = unsafe { board.readObjectsForClasses_options(&NSArray::from_slice(&[NSURL::class()]), None) };
+    let path = |found: Retained<AnyObject>| found.downcast::<NSURL>().ok().filter(|url| url.isFileURL())?.path();
+    found.iter().flatten().filter_map(path).map(|path| path.to_string().into()).collect()
+}
+
+pub fn dropped() -> Vec<PathBuf> {
+    DROPPED.take()
+}
+
+// ---- how the window looks ----
 
 fn put_on(window: &NSWindow) {
     let size = window.contentView().map_or(window.frame().size, |v| v.frame().size);
@@ -474,4 +514,28 @@ extern "C" fn sched_yield() -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_and_folders_come_off_a_pasteboard() {
+        let there = std::env::temp_dir().canonicalize().unwrap().join(format!("utakey board {}", std::process::id()));
+        std::fs::create_dir_all(&there).unwrap();
+        let file = there.join("50% off.mid");
+        std::fs::write(&file, "").unwrap();
+        let address = |path: &std::path::Path| NSURL::fileURLWithPath(&NSString::from_str(path.to_str().unwrap()));
+        let web = NSURL::URLWithString(ns_string!("https://example.org/a.mid")).unwrap();
+        // one of its own, not the one you copy to
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        board.clearContents();
+        let written: bool = unsafe { msg_send![&*board, writeObjects: &*NSArray::from_retained_slice(&[address(&file), web, address(&there)])] };
+        let found = files_on(&board);
+        let () = unsafe { msg_send![&*board, releaseGlobally] };
+        std::fs::remove_dir_all(&there).unwrap();
+        assert!(written);
+        assert_eq!(found, [file, there]);
+    }
 }

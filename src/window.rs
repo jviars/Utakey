@@ -23,7 +23,12 @@ mod other;
 use other as system;
 #[cfg(not(any(target_os = "macos", windows)))]
 mod x11;
+#[cfg(not(any(target_os = "macos", windows)))]
+mod drops;
+#[cfg(any(all(test, unix), not(any(target_os = "macos", windows))))]
+mod addresses;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crate::menubar::{Command, Menu};
@@ -149,6 +154,14 @@ pub fn stay_awake(on: bool) {
     if !crate::harness::is_running() && IS_ON.swap(on, Relaxed) != on {
         system::stay_awake(on);
     }
+}
+
+/// The files and folders that were let go over the window since the last
+/// frame. The graphics library has a way to hear of them as well, but on Windows
+/// it never says so, on Linux few file managers speak its words, and nowhere does
+/// it know what to do with a folder.
+pub fn dropped() -> Vec<PathBuf> {
+    if crate::harness::is_running() { Vec::new() } else { system::dropped() }
 }
 
 /// what was picked in the menu bar since the last frame

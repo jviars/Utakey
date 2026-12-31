@@ -11,8 +11,10 @@ mod seek;
 
 use macroquad::prelude::*;
 
+use crate::app::incoming::{Arrived, PICTURES};
 use crate::app::looks::PARTS;
 use crate::app::{piano_of, App, Screen};
+use crate::cards;
 use crate::cover::Leaves;
 use crate::film::opaque;
 use crate::labels::LabelKind;
@@ -124,6 +126,16 @@ struct Preview {
     page: Open,
 }
 
+/// something that has just come, with a ring around it for a while
+struct New {
+    /// the sound or the wallpaper it is
+    id: String,
+    /// how long yet, in seconds
+    left: f32,
+    /// has it been brought into view?
+    seen: bool,
+}
+
 pub struct Pane {
     shown: Option<Tab>,
     /// the section to come back to
@@ -140,6 +152,7 @@ pub struct Pane {
     turned: f32,
     /// where the mark of the chosen section is, on its way to the next
     mark: Option<f32>,
+    new: Option<New>,
 }
 
 impl Default for Pane {
@@ -155,6 +168,7 @@ impl Default for Pane {
             preview: None,
             turned: 1.0,
             mark: None,
+            new: None,
         }
     }
 }
@@ -233,11 +247,30 @@ impl Pane {
         }
     }
 
+    /// Something was added: here it is
+    fn welcome(&mut self, app: &mut App) {
+        const RINGED: f32 = 3.0;
+        let (tab, id) = match app.arrived.take() {
+            None => return,
+            Some(Arrived::Extension(id)) => return self.open_extension(id.as_deref()),
+            Some(Arrived::Sound) => (Tab::Sound, app.settings.sound_id.clone()),
+            Some(Arrived::Picture) => (Tab::Look, YOUR_PICTURE.into()),
+        };
+        if self.shown != Some(tab) {
+            self.turned = 0.25;
+        }
+        self.open(tab);
+        self.new = Some(New { id, left: RINGED, seen: false });
+    }
+
     /// move on by `step` seconds
     pub fn step(&mut self, step: f32) {
         self.turned = (self.turned + step / 0.16).min(1.0);
+        if let Some(new) = &mut self.new {
+            new.left -= step;
+        }
         if !self.is_open() {
-            (self.mark, self.turned) = (None, 1.0);
+            (self.mark, self.turned, self.new) = (None, 1.0, None);
         }
     }
 
@@ -257,6 +290,7 @@ impl Pane {
     /// only one of the two can be drawn on at a time.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(&mut self, app: &mut App, fonts: &Fonts, clock: f32, dt: f32, step: f32, sw: f32, sh: f32) {
+        self.welcome(app);
         self.lead_on(app);
         if self.shown != Some(Tab::Look) || self.is_seeking() {
             return;
@@ -351,9 +385,14 @@ impl Pane {
         let mut scroll = std::mem::take(&mut self.scrolls[tab as usize]);
         let top = scroll.begin(ui, view);
         let mut page = Page::new(ui, view.x + PAD, top + 14.0 + (missing * 10.0).round(), view.w - PAD * 2.0);
+        page.new = self.new.as_ref().map(|new| (new.id.clone(), new.left.clamp(0.0, 1.0)));
         let next = draw_section(tab, app, &mut page, &self.view);
-        let foot = page.y - (missing * 10.0).round();
+        let (foot, place) = (page.y - (missing * 10.0).round(), page.new_at);
         scroll.end(ui, view, foot + 16.0);
+        if let Some((new, place)) = self.new.as_mut().filter(|new| !new.seen).zip(place) {
+            scroll.bring(view, place);
+            new.seen = true;
+        }
         self.scrolls[tab as usize] = scroll;
         if let Some(view) = next {
             self.turn_to(view);
@@ -521,11 +560,23 @@ struct Page<'a> {
     w: f32,
     /// what is looked for, if only that is to be here
     seek: Seek,
+    /// what has just come, how strong the ring around it is, and where it was drawn
+    new: Option<(String, f32)>,
+    new_at: Option<Rect>,
 }
 
 impl<'a> Page<'a> {
     fn new(ui: &'a mut Ui, x: f32, y: f32, w: f32) -> Self {
-        Page { ui, x, y, w, seek: Seek::default() }
+        Page { ui, x, y, w, seek: Seek::default(), new: None, new_at: None }
+    }
+
+    /// This was drawn just now, in a shape with such corners. If it is what has
+    /// just come, that shows
+    fn mark(&mut self, id: &str, row: Rect, radius: f32) {
+        if let Some((_, strength)) = self.new.as_ref().filter(|(new, _)| new == id) {
+            Shape::new(Rect::new(row.x - 3.0, row.y - 3.0, row.w + 6.0, row.h + 6.0), radius + 3.0).outline(2.0, self.ui.ink(*strength));
+            self.new_at = Some(row);
+        }
     }
 
     fn wide(&self) -> bool {
@@ -1213,6 +1264,7 @@ fn wallpapers(app: &mut App, page: &mut Page) {
                 app.choose_wallpaper(&def.id);
             }
         }
+        page.mark(&def.id, Rect { h: 52.0, ..place(i) }, 10.0);
     }
     let has_own = defs.iter().any(|d| d.id == YOUR_PICTURE);
     if !has_own {
@@ -1230,8 +1282,8 @@ fn wallpapers(app: &mut App, page: &mut Page) {
 
 /// a wallpaper of your own
 pub fn add_picture(app: &mut App) {
-    if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg"]).pick_file() {
-        app.or_say(|app| app.choose_picture(&path));
+    if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &PICTURES).pick_file() {
+        cards::take(app, vec![path]);
     }
 }
 
@@ -1409,6 +1461,7 @@ fn sounds(app: &mut App, page: &mut Page) {
         };
         let said = from.filter(|_| state.is_empty()).unwrap_or(state.to_string());
         let pressed = tall_row(page, &sound.name, &credit, &said, chosen, keep);
+        page.mark(&sound.id, row, 11.0);
         if yours {
             let hover = page.ui.hover(bin);
             draw_icon(Icon::Bin, bin.x + 19.0, bin.y + 19.0, 16.0, page.ui.ink(SOFT + (1.0 - SOFT) * hover));
@@ -1430,7 +1483,7 @@ fn sounds(app: &mut App, page: &mut Page) {
 /// a piano of your own
 pub fn add_sound(app: &mut App) {
     if let Some(file) = rfd::FileDialog::new().add_filter("SoundFonts", &["sf2"]).pick_file() {
-        app.or_say(|app| app.add_sound(&file));
+        cards::take(app, vec![file]);
     }
 }
 

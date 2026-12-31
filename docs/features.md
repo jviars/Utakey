@@ -50,6 +50,9 @@ chords and have the piano play them, and save the song as MIDI or as sound.
 
 ## Music and your library
 
+- Drop anything on the window and it goes where it belongs: music into your library,
+  a SoundFont (`.sf2`) among the pianos, an extension (`.utaext`) onto its page, a
+  picture behind the notes, a backup to be restored. What is new opens in front of you
 - Add music by dropping a file or a whole folder anywhere, or choosing one — it is
   copied into the library, so moving the original breaks nothing. MIDI files (`.mid`,
   `.midi`, `.kar`), and MusicXML

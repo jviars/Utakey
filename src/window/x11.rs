@@ -11,21 +11,24 @@ use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
 /// an open line to the desktop
-type Line = *mut c_void;
+pub type Line = *mut c_void;
 /// the number of a window, a word, a cursor
-type Id = c_ulong;
+pub type Id = c_ulong;
+/// turns what came over the line into a message; 0 if there is none to be heard
+pub type MessageMaker = unsafe extern "C" fn(Line, *mut c_void, *mut c_void) -> c_int;
+type Complaint = unsafe extern "C" fn(Line, *mut c_void) -> c_int;
 
 /// The functions of a library, looked up by their names. It is there already,
 /// or there would be no window.
 macro_rules! library {
     ($($name:ident($($given:ty),*) -> $back:ty;)*) => {
         #[allow(non_snake_case)]
-        struct X11 {
-            $($name: unsafe extern "C" fn($($given),*) -> $back,)*
+        pub struct X11 {
+            $(pub $name: unsafe extern "C" fn($($given),*) -> $back,)*
         }
 
         impl X11 {
-            fn open() -> Option<X11> {
+            pub fn open() -> Option<X11> {
                 Some(X11 {
                     // SAFETY: that is what the functions of this name take and give
                     $($name: unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($given),*) -> $back>(find(c"libX11.so.6", concat!(stringify!($name), "\0"))?) },)*
@@ -50,6 +53,10 @@ library! {
     XQueryTree(Line, Id, *mut Id, *mut Id, *mut *mut Id, *mut c_uint) -> c_int;
     XResizeWindow(Line, Id, c_uint, c_uint) -> c_int;
     XMapWindow(Line, Id) -> c_int;
+    XESetWireToEvent(Line, c_int, MessageMaker) -> MessageMaker;
+    XConvertSelection(Line, Id, Id, Id, Id, c_ulong) -> c_int;
+    XSetErrorHandler(Option<Complaint>) -> Option<Complaint>;
+    XSync(Line, c_int) -> c_int;
     XFree(*mut c_void) -> c_int;
     XFlush(Line) -> c_int;
 }
@@ -67,7 +74,7 @@ fn find(library: &CStr, name: &str) -> Option<*mut c_void> {
 // numbers that X11 has for some words
 /// how long a desktop may take to let go of a window
 const LETS_GO: Duration = Duration::from_secs(1);
-const ATOM: Id = 4;
+pub const ATOM: Id = 4;
 const WINDOW: Id = 33;
 const NORMAL_HINTS: Id = 40;
 const SIZE_HINTS: Id = 41;
@@ -78,16 +85,26 @@ const TO_THE_DESKTOP: c_long = 1 << 19 | 1 << 20;
 
 /// a message, as X11 lays it out. The room for one is that of the largest.
 #[repr(C)]
-struct Message {
-    kind: c_int,
+#[derive(Clone, Copy)]
+pub struct Message {
+    pub kind: c_int,
     serial: c_ulong,
     sent: c_int,
     line: Line,
-    window: Id,
-    about: Id,
+    pub window: Id,
+    pub about: Id,
     format: c_int,
-    words: [c_long; 5],
+    pub words: [c_long; 5],
     rest: [c_long; 12],
+}
+
+// SAFETY: the line in it is only a number to whoever reads a message
+unsafe impl Send for Message {}
+
+impl Message {
+    pub fn new(line: Line, window: Id, about: Id, words: [c_long; 5]) -> Message {
+        Message { kind: 33, serial: 0, sent: 1, line, window, about, format: 32, words, rest: [0; 12] }
+    }
 }
 
 /// a button of the mouse that came up
@@ -136,25 +153,53 @@ pub struct Desktop {
     knows: Vec<Id>,
 }
 
+/// the line of the graphics library, which the driver that draws knows
+pub fn line() -> Option<Line> {
+    // SAFETY: that is what it takes and gives
+    let current: unsafe extern "C" fn() -> Line = unsafe { std::mem::transmute(find(c"libGL.so.1", "glXGetCurrentDisplay\0")?) };
+    // SAFETY: it is asked by the thread that draws
+    let line = unsafe { current() };
+    (!line.is_null()).then_some(line)
+}
+
+/// What is written on a window under this name, if it is of this kind, or of any
+/// if that is 0, and if it is made of things as large as these: bytes, or
+/// numbers like an Id. It can be taken off the window by that.
+///
+/// Asking about a window that is gone ends the app, so that must be told not
+/// to, or the window be ours or the root.
+pub fn read<T: Copy>(x11: &X11, line: Line, (window, name): (Id, Id), kind: Id, take: bool) -> Vec<T> {
+    // counted in fours of bytes
+    const MOST: c_long = 1 << 22;
+    let (mut found, mut format, mut count, mut left, mut data) = (0, 0, 0, 0, null_mut());
+    let wanted = if size_of::<T>() == size_of::<Id>() { 32 } else { size_of::<T>() as c_int * 8 };
+    // SAFETY: what it gives is `count` things, as large as an Id if the format
+    // is 32 and as it says otherwise, and ours to free
+    unsafe {
+        (x11.XGetWindowProperty)(line, window, name, 0, MOST, take as c_int, kind, &mut found, &mut format, &mut count, &mut left, &mut data);
+        if data.is_null() {
+            return Vec::new();
+        }
+        let fits = format == wanted && (kind == 0 || found == kind);
+        let read = if fits { std::slice::from_raw_parts(data.cast::<T>(), count as usize).to_vec() } else { Vec::new() };
+        (x11.XFree)(data.cast());
+        read
+    }
+}
+
 impl Desktop {
     /// The desktop and the window of this app on it. None where the desktop
     /// can't move a window for us, and for a moment at the beginning, until it
     /// has taken the window in.
     pub fn find() -> Option<Desktop> {
-        let x11 = X11::open()?;
-        // SAFETY: that is what it takes and gives
-        let current: unsafe extern "C" fn() -> Line = unsafe { std::mem::transmute(find(c"libGL.so.1", "glXGetCurrentDisplay\0")?) };
+        let (x11, line) = (X11::open()?, line()?);
         // SAFETY: the line is open for as long as the app runs, and all this
         // is done by the thread that draws
-        let (line, root, ours) = unsafe {
-            let line = current();
-            if line.is_null() {
-                return None;
-            }
+        let (root, ours) = unsafe {
             // any number that is given to us tells which ones are ours
             let cursor = (x11.XCreateFontCursor)(line, 68);
             (x11.XFreeCursor)(line, cursor);
-            (line, (x11.XDefaultRootWindow)(line), cursor)
+            ((x11.XDefaultRootWindow)(line), cursor)
         };
         let mut desktop = Desktop { x11, line, root, window: 0, knows: Vec::new() };
         desktop.window = desktop.read(root, desktop.word(c"_NET_CLIENT_LIST"), WINDOW).into_iter().find(|id| (id ^ ours) >> 18 == 0)?;
@@ -175,18 +220,7 @@ impl Desktop {
     /// what is written on a window under this name, if it is of this kind.
     /// Only on ours and the root: asking about one that is gone ends the app.
     fn read(&self, window: Id, name: Id, kind: Id) -> Vec<Id> {
-        let (mut found, mut format, mut count, mut left, mut data) = (0, 0, 0, 0, null_mut());
-        // SAFETY: what it gives is `count` numbers, as large as an Id if the
-        // format is 32, and ours to free
-        unsafe {
-            (self.x11.XGetWindowProperty)(self.line, window, name, 0, 4096, 0, kind, &mut found, &mut format, &mut count, &mut left, &mut data);
-            if data.is_null() {
-                return Vec::new();
-            }
-            let read = if found == kind && format == 32 { std::slice::from_raw_parts(data.cast::<Id>(), count as usize).to_vec() } else { Vec::new() };
-            (self.x11.XFree)(data.cast());
-            read
-        }
+        read(&self.x11, self.line, (window, name), kind, false)
     }
 
     fn write(&self, name: Id, kind: Id, words: &[Id]) {
@@ -196,7 +230,7 @@ impl Desktop {
     }
 
     fn tell(&self, whom: Id, mask: c_long, about: Id, words: [c_long; 5]) {
-        let mut message = Message { kind: 33, serial: 0, sent: 1, line: self.line, window: self.window, about, format: 32, words, rest: [0; 12] };
+        let mut message = Message::new(self.line, self.window, about, words);
         // SAFETY: it has the layout of a message, and the size of the largest
         unsafe {
             (self.x11.XSendEvent)(self.line, whom, 0, mask, (&raw mut message).cast());

@@ -6,7 +6,6 @@ use macroquad::prelude::*;
 
 use crate::app::{App, Place};
 use crate::cards::Card;
-use crate::extension::is_extension;
 use crate::library::{fmt_duration, fmt_hours_minutes, PieceEntry};
 use crate::chrome::{HEADER, ROW as TOP_ROW};
 use crate::level;
@@ -661,19 +660,6 @@ fn week(app: &App, ui: &mut Ui, rect: Rect, words: f32) {
         let tone = if !some { theme().edge } else if faint { theme().idle } else { theme().ink };
         fill(rect.x + i as f32 * step, foot - h, step - gap, h, 3.0, fade(tone, words));
     }
-}
-
-/// a dropped or chosen file
-pub fn add_file(app: &mut App, path: &std::path::Path) {
-    if is_extension(path) {
-        return app.or_say(|app| app.add_extension(path));
-    }
-    app.or_say(|app| {
-        let id = app.import_music(path)?;
-        let title = app.library.piece(&id).map(|p| p.title.clone()).unwrap_or_default();
-        app.say(format!("“{title}” is in your library"));
-        Ok(())
-    });
 }
 
 /// how far into a piece you have got, in words and 0..1

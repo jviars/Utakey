@@ -6,15 +6,14 @@ use std::path::PathBuf;
 use macroquad::prelude::*;
 use serde_json::Value;
 
-use crate::app::backup::is_backup;
-use crate::app::incoming::{is_music, music_in};
+use crate::app::incoming::{is_music, kind_of, music_in, of_no_use, Arrived, FileKind};
 use crate::app::{file_name, in_a_row, App, Screen};
 use crate::exercises::{Exercise, Family};
 use crate::extension::{is_extension, Action, Extension, Source};
 use crate::fields::{self, Kind};
 use crate::keys;
 use crate::labels::LabelKind;
-use crate::landing::{add_file, reached};
+use crate::landing::reached;
 use crate::level;
 use crate::menu::choose_music;
 use crate::practice::HandChoice;
@@ -98,8 +97,10 @@ pub fn which(app: &App) -> u8 {
     }
 }
 
-/// Files you chose or dropped. On Home music goes into the library, over a
-/// piece it opens. What only an extension has a use for comes on its card.
+/// Files you chose or dropped, whatever they are. On Home music goes into the
+/// library, over a piece it opens. A sound, a wallpaper or an extension is added
+/// and shown where it belongs. What only an extension has a use for comes on
+/// its card.
 pub fn take(app: &mut App, files: Vec<PathBuf>) {
     let opens = app.screen == Screen::Player;
     take_in(app, files, opens);
@@ -123,19 +124,40 @@ fn take_in(app: &mut App, files: Vec<PathBuf>, opens: bool) {
         app.bring_in(inside.into_iter().chain(music).collect());
         files = others;
     }
+    let mut arrived = None;
     for file in files {
-        if is_backup(&file) {
-            app.card = Some(Card::Restore(file));
-            continue;
-        }
-        if let Some((extension, action)) = app.taker(&file) {
-            app.hand_over(&extension, &action, file);
-        } else if is_extension(&file) || !opens {
-            add_file(app, &file);
-        } else {
-            app.import_and_open(&file);
-        }
+        let done = match kind_of(&file) {
+            Some(FileKind::Music) => app.add_music(&file, opens),
+            Some(FileKind::Sound) => app.add_sound(&file).map(|()| arrived = Some(Arrived::Sound)),
+            Some(FileKind::Picture) => app.choose_picture(&file).map(|()| arrived = Some(Arrived::Picture)),
+            Some(FileKind::Extension) => app.add_extension(&file).map(|id| {
+                // several are shown as a list
+                let first = !matches!(arrived, Some(Arrived::Extension(_)));
+                arrived = Some(Arrived::Extension(first.then_some(id)));
+            }),
+            Some(FileKind::Backup) => {
+                app.card = Some(Card::Restore(file));
+                Ok(())
+            }
+            None => match app.taker(&file) {
+                Some((extension, action)) => {
+                    app.hand_over(&extension, &action, file);
+                    Ok(())
+                }
+                // it may be music under a name that doesn't say so
+                None if could_be_music(&file) => app.add_music(&file, opens).map_err(|_| of_no_use(&file)),
+                None => Err(of_no_use(&file)),
+            },
+        };
+        app.or_say(|_| done);
     }
+    app.arrived = arrived.or(app.arrived.take());
+}
+
+/// nobody writes music as long as a film
+fn could_be_music(file: &std::path::Path) -> bool {
+    const LONGEST: u64 = 16 * 1024 * 1024;
+    std::fs::metadata(file).is_ok_and(|about| about.len() <= LONGEST)
 }
 
 /// before anything answers the mouse

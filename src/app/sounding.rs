@@ -1,7 +1,7 @@
 //! What the piano sounds like: the sound that comes with the app, one an
 //! extension brought, or a SoundFont of your own.
 
-use std::io::BufReader;
+use std::io::{BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -56,6 +56,12 @@ pub fn is_sound(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sf2"))
 }
 
+/// Does a file say in its first words that it is a SoundFont?
+fn begins_as_sound(path: &Path) -> bool {
+    let mut words = [0; 12];
+    std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut words)).is_ok() && words.starts_with(b"RIFF") && words.ends_with(b"sfbk")
+}
+
 /// the SoundFonts you added before
 pub(super) fn find_yours(registry: &mut Registry) {
     pianos::sweep(&yours());
@@ -75,6 +81,10 @@ impl App {
         let name = file_name(from);
         if !is_sound(from) {
             return Err(format!("“{name}” isn't a SoundFont. Those end in .sf2"));
+        }
+        // a web page saved under that name is not kept
+        if !begins_as_sound(from) {
+            return Err(format!("“{name}” is damaged, or isn't a SoundFont"));
         }
         let to = yours().join(&name);
         let kept = std::fs::create_dir_all(yours()).and_then(|()| if from == to { Ok(0) } else { std::fs::copy(from, &to) });
@@ -183,5 +193,17 @@ impl App {
                 self.unsaved = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_soundfont_says_what_it_is() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        assert!(begins_as_sound(&assets.join("upright-piano.sf2")));
+        assert!(!begins_as_sound(&assets.join("ATTRIBUTION.md")) && !begins_as_sound(&assets.join("nothing.sf2")));
     }
 }

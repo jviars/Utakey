@@ -7,7 +7,7 @@ use macroquad::prelude::*;
 
 use super::Page;
 use crate::app::{App, Screen};
-use crate::cards::Card;
+use crate::cards::{self, Card};
 use crate::extension::{Action, Extension, Source};
 use crate::fields;
 use crate::panels::draw_badge;
@@ -144,7 +144,7 @@ pub(super) fn flip(app: &mut App, extension: &Extension, on: bool) {
 
 pub fn add(app: &mut App) {
     if let Some(file) = rfd::FileDialog::new().add_filter("Extensions", &["utaext"]).pick_file() {
-        app.or_say(|app| app.add_extension(&file));
+        cards::take(app, vec![file]);
     }
 }
 

@@ -285,13 +285,13 @@ impl App {
     }
 
     /// copy an extension in and start using it at once
-    pub fn add_extension(&mut self, from: &Path) -> Result<(), String> {
+    pub fn add_extension(&mut self, from: &Path) -> Result<String, String> {
         let id = extension::install(from)?;
         // what you agreed to was the program it had before
         self.turn_off_extension(&id);
         self.reload_extensions(&id);
         self.introduce(&id);
-        Ok(())
+        Ok(id)
     }
 
     /// a new one is there: say what is wrong with it, what it brought, or ask

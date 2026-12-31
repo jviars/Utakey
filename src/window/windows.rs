@@ -9,7 +9,10 @@
 //! must not be done within one, so that is posted, which is a note to be read
 //! afterwards.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 
 use macroquad::miniquad;
@@ -18,7 +21,7 @@ use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSI
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MonitorFromWindow, ScreenToClient, WindowFromDC, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::Graphics::OpenGL::wglGetCurrentDC;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, GetKeyState, ReleaseCapture, VK_LBUTTON};
-use windows_sys::Win32::UI::Shell::{SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA};
+use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, SHAppBarMessage, HDROP, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::{Button, Buttons};
@@ -53,6 +56,8 @@ thread_local! {
     /// when and where the free part of the row was last pressed
     static LAST: Cell<Option<(i32, i32, i32)>> = const { Cell::new(None) };
     static DARK: Cell<Option<bool>> = const { Cell::new(None) };
+    /// what was let go over the window, until somebody asks
+    static DROPPED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn dress(_row: f32) {
@@ -194,6 +199,13 @@ unsafe extern "system" fn hear(window: HWND, what: u32, w: WPARAM, l: LPARAM) ->
             show_menu(window, at);
             return 0;
         }
+        // Not passed on: the library would read every file from end to end, tell
+        // nobody, and fall over a folder.
+        WM_DROPFILES => {
+            let files = let_go(w as HDROP);
+            DROPPED.with_borrow_mut(|dropped| dropped.extend(files));
+            return 0;
+        }
         WM_GETMINMAXINFO if bare() => {
             let said = DefWindowProcW(window, what, w, l);
             let (mut whole, mut page) = (RECT::default(), RECT::default());
@@ -207,6 +219,25 @@ unsafe extern "system" fn hear(window: HWND, what: u32, w: WPARAM, l: LPARAM) ->
         _ => {}
     }
     CallWindowProcW(NEXT.get(), window, what, w, l)
+}
+
+/// what somebody dragged here, however long its path is
+unsafe fn let_go(hand: HDROP) -> Vec<PathBuf> {
+    const HOW_MANY: u32 = u32::MAX;
+    let path = |i| {
+        let long = DragQueryFileW(hand, i, null_mut(), 0) as usize;
+        // it writes a 0 behind it
+        let mut path = vec![0; long + 1];
+        let long = DragQueryFileW(hand, i, path.as_mut_ptr(), path.len() as u32) as usize;
+        PathBuf::from(OsString::from_wide(&path[..long]))
+    };
+    let files = (0..DragQueryFileW(hand, HOW_MANY, null_mut(), 0)).map(path).filter(|path| !path.as_os_str().is_empty()).collect();
+    DragFinish(hand);
+    files
+}
+
+pub fn dropped() -> Vec<PathBuf> {
+    DROPPED.take()
 }
 
 /// what Windows calls the place of a button

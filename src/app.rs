@@ -22,6 +22,7 @@ use rustysynth::SoundFont;
 
 use crate::audio::{AudioEngine, Lead};
 use crate::events::{AppEvent, EventBus};
+use incoming::Arrived;
 use crate::cards::Card;
 use crate::menu::Menu;
 use crate::portrait::{colours_of, Portrait, Portraits};
@@ -122,6 +123,8 @@ pub enum Reply {
     UndoReset,
     /// play what was just recorded
     Listen,
+    /// go to the piece that was just added
+    Open,
     /// draw something plainer, in time
     Faster,
 }
@@ -132,6 +135,7 @@ impl Reply {
             Reply::None => "",
             Reply::Undo | Reply::UndoSong | Reply::UndoReset => "Undo",
             Reply::Listen => "Listen",
+            Reply::Open => "Open",
             Reply::Faster => "Use faster graphics",
         }
     }
@@ -219,6 +223,10 @@ pub struct App {
     pub studio: Studio,
     /// the song that was removed last, while you can still have it back
     removed_song: Option<String>,
+    /// the piece that was added last, to go to it
+    added: Option<String>,
+    /// something new that waits to be shown
+    pub arrived: Option<Arrived>,
     /// a sound file on its way to disk, and what it will be called
     rendering: Option<studio::Rendering>,
     /// when an extension last changed something
@@ -371,6 +379,8 @@ impl App {
             place: None,
             studio: Studio::default(),
             removed_song: None,
+            added: None,
+            arrived: None,
             rendering: None,
             card: None,
             menu: None,
@@ -448,6 +458,11 @@ impl App {
             Some(Reply::UndoSong) => self.bring_song_back(),
             Some(Reply::UndoReset) => self.undo_reset(),
             Some(Reply::Listen) if self.screen == Screen::Player => self.listen_to_last(),
+            Some(Reply::Open) => {
+                if let Some(piece) = self.added.take() {
+                    self.open_or_say(&piece);
+                }
+            }
             Some(Reply::Faster) => {
                 self.settings.quality = Quality::Fast;
                 self.unsaved = true;
@@ -1219,16 +1234,19 @@ impl App {
         }
     }
 
-    /// add a file and start playing it, for when a piece is already open
-    pub fn import_and_open(&mut self, path: &Path) {
-        match self.import_music(path) {
-            Ok(id) if id == self.song.piece_id => {}
-            Ok(id) => {
-                self.leave_piece();
-                self.open_or_say(&id);
-            }
-            Err(why) => self.say(why),
+    /// Add a file of music, and open it if that is what is wanted. Otherwise it
+    /// says so, with a way to go there.
+    pub fn add_music(&mut self, path: &Path, opens: bool) -> Result<(), String> {
+        let id = self.import_music(path)?;
+        if !opens {
+            let title = self.library.piece(&id).map(|p| p.title.clone()).unwrap_or_default();
+            self.added = Some(id);
+            self.tell(format!("“{title}” is in your library"), Reply::Open);
+        } else if id != self.song.piece_id {
+            self.leave_piece();
+            self.open_or_say(&id);
         }
+        Ok(())
     }
 
     /// practise time accrues while the music plays; written out in sips

@@ -4,10 +4,12 @@
 //! doesn't know how to help with that, it keeps its frame, and all of this is idle.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 
 use macroquad::miniquad::{self, CursorIcon};
 use macroquad::prelude::{get_time, is_mouse_button_down, is_mouse_button_pressed, is_mouse_button_released, mouse_position, screen_height, screen_width, vec2, MouseButton, Vec2};
 
+use super::drops::Drops;
 use super::edges::Edge;
 use super::x11::{Desktop, State};
 use super::{Button, Buttons};
@@ -37,6 +39,7 @@ enum Hold {
 
 thread_local! {
     static DESKTOP: RefCell<Option<Desktop>> = const { RefCell::new(None) };
+    static DROPS: RefCell<Option<Drops>> = const { RefCell::new(None) };
     /// how many times it may still be looked for
     static LEFT: Cell<u32> = const { Cell::new(0) };
     static STATE: Cell<State> = const { Cell::new(State { large: false, full: false }) };
@@ -67,6 +70,11 @@ fn bare() -> bool {
 pub fn dress(_row: f32) {
     OPENED.set(vec2(screen_width(), screen_height()));
     LEFT.set(PATIENCE);
+    DROPS.set(Drops::listen());
+}
+
+pub fn dropped() -> Vec<PathBuf> {
+    DROPS.with_borrow_mut(|drops| drops.as_mut().map(Drops::take)).unwrap_or_default()
 }
 
 fn look_for_desktop() {

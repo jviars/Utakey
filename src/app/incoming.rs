@@ -1,11 +1,15 @@
-//! Many files at once, or a folder full of them. They come into the library a
-//! few each frame, so that the window goes on answering.
+//! What comes in from outside: what a file is to the app, and how many at once,
+//! or a folder full of them, get into the library. That is done a few each
+//! frame, so that the window goes on answering.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::App;
+use super::backup::is_backup;
+use super::sounding::is_sound;
+use super::{file_name, App};
+use crate::extension::is_extension;
 
 /// what is read as music without anybody's help
 pub const MUSIC: [&str; 6] = ["mid", "midi", "kar", "musicxml", "mxl", "xml"];
@@ -24,8 +28,69 @@ pub(super) struct Incoming {
     before: usize,
 }
 
+/// what is taken for a wallpaper
+pub const PICTURES: [&str; 3] = ["png", "jpg", "jpeg"];
+
+/// what the app itself has a use for
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FileKind {
+    Music,
+    /// a SoundFont
+    Sound,
+    Extension,
+    /// a wallpaper to be
+    Picture,
+    Backup,
+}
+
+/// Something new that is to be shown where it belongs
+#[derive(Clone, PartialEq, Debug)]
+pub enum Arrived {
+    /// the sound that is chosen now
+    Sound,
+    /// the wallpaper that is chosen now
+    Picture,
+    /// one by its id, or more than one
+    Extension(Option<String>),
+}
+
+/// how its name ends, in small letters
+fn ending(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
 pub fn is_music(path: &Path) -> bool {
-    path.extension().is_some_and(|e| MUSIC.iter().any(|m| e.eq_ignore_ascii_case(m)))
+    MUSIC.contains(&ending(path).as_str())
+}
+
+pub fn is_picture(path: &Path) -> bool {
+    PICTURES.contains(&ending(path).as_str())
+}
+
+/// What a file is, by its name and, where that says little, by what is in it.
+/// None is for an extension to know, or nobody.
+pub fn kind_of(path: &Path) -> Option<FileKind> {
+    if is_extension(path) {
+        Some(FileKind::Extension)
+    } else if is_sound(path) {
+        Some(FileKind::Sound)
+    } else if is_picture(path) {
+        Some(FileKind::Picture)
+    } else if is_backup(path) {
+        Some(FileKind::Backup)
+    } else {
+        is_music(path).then_some(FileKind::Music)
+    }
+}
+
+/// what to say of a file that nobody has a use for
+pub fn of_no_use(path: &Path) -> String {
+    let name = file_name(path);
+    match ending(path).as_str() {
+        "sf3" | "sfz" | "sfark" | "gig" | "dls" => format!("“{name}” can't be read. SoundFonts that end in .sf2 can"),
+        "webp" | "gif" | "heic" | "avif" | "bmp" | "tif" | "tiff" => format!("“{name}” can't be read. PNG and JPEG pictures can"),
+        _ => format!("The app has no use for “{name}”. It takes music, SoundFonts (.sf2), extensions (.utaext), pictures and its own backups"),
+    }
 }
 
 /// the music in a folder and in those inside it, by name
@@ -120,6 +185,28 @@ mod tests {
         let found: Vec<_> = music_in(&dir).iter().map(|p| p.strip_prefix(&dir).unwrap().to_path_buf()).collect();
         assert_eq!(found, [PathBuf::from("Bach/a.kar"), PathBuf::from("b.MID")]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_known_by_how_it_ends() {
+        let dir = std::env::temp_dir().join(format!("utakey-kinds-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("mine")).unwrap();
+        for file in ["a.UTAEXT", "a.zip", "mine/extension.toml"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        let kind = |name: &str| kind_of(&dir.join(name));
+        assert_eq!([kind("Waltz.MID"), kind("waltz.mxl"), kind("Grand.SF2")], [Some(FileKind::Music), Some(FileKind::Music), Some(FileKind::Sound)]);
+        assert_eq!([kind("sea.JPG"), kind("a.UTAEXT"), kind("mine")], [Some(FileKind::Picture), Some(FileKind::Extension), Some(FileKind::Extension)]);
+        // a zip file is only a backup if there is one in it
+        assert_eq!([kind("a.zip"), kind("talk.mp3"), kind("notes"), kind("sea.webp")], [None; 4]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_of_no_use_is_told_what_would_be() {
+        assert!(of_no_use(Path::new("/a/Grand.SF3")).ends_with("SoundFonts that end in .sf2 can"));
+        assert!(of_no_use(Path::new("sea.webp")).contains("PNG and JPEG"));
+        assert!(of_no_use(Path::new("/a/tax.pdf")).starts_with("The app has no use for “tax.pdf”"));
     }
 
     #[test]

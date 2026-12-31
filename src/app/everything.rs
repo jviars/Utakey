@@ -11,12 +11,12 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use macroquad::prelude::*;
 use serde_json::{json, Map, Value};
 
+use super::incoming::{kind_of, FileKind};
 use super::recording::{keep, takes_of, Heard};
-use super::sounding::is_sound;
 use super::{App, Reply, Screen};
 use crate::pianos::{Piano, PIANOS};
 use crate::cards::{self, Card, Wish};
-use crate::extension::{data_dir, is_extension, kept_as};
+use crate::extension::{data_dir, kept_as};
 use crate::fields::{Field, Kind};
 use crate::hand::Asker;
 use crate::host::{Request, TakeUse, Topic};
@@ -573,19 +573,21 @@ impl App {
         if !path.exists() {
             return Err(format!("there is nothing at {}", path.display()));
         }
-        let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if is_extension(path) {
-            self.add_extension(path)?;
-            let waits = cards::asks_you(self);
-            return Ok(json!({ "event": "done", "kind": "extension", "waits_for_the_person": waits }));
-        }
-        if is_sound(path) {
-            self.add_sound(path)?;
-            return Ok(json!({ "event": "done", "kind": "sound", "sound": self.settings.sound_id }));
-        }
-        if ["png", "jpg", "jpeg"].contains(&ending.as_str()) {
-            self.choose_picture(path)?;
-            return Ok(json!({ "event": "done", "kind": "wallpaper" }));
+        match kind_of(path) {
+            Some(FileKind::Extension) => {
+                self.add_extension(path)?;
+                let waits = cards::asks_you(self);
+                return Ok(json!({ "event": "done", "kind": "extension", "waits_for_the_person": waits }));
+            }
+            Some(FileKind::Sound) => {
+                self.add_sound(path)?;
+                return Ok(json!({ "event": "done", "kind": "sound", "sound": self.settings.sound_id }));
+            }
+            Some(FileKind::Picture) => {
+                self.choose_picture(path)?;
+                return Ok(json!({ "event": "done", "kind": "wallpaper" }));
+            }
+            Some(FileKind::Music | FileKind::Backup) | None => {}
         }
         if let Some((extension, action)) = self.taker(path) {
             // the way it was set last, as long as it may run
