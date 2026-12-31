@@ -78,10 +78,10 @@ const ALSO: &[(&str, &str)] = &[
 const SPELT: [(&str, &str); 8] =
     [("colour", "color"), ("grey", "gray"), ("centre", "center"), ("practise", "practice"), ("licence", "license"), ("equaliser", "equalizer"), ("normalise", "normalize"), ("humanise", "humanize")];
 
-/// The words of a text in small letters and without accents, each in every
-/// way it is spelled.
-fn words(text: &str) -> Vec<String> {
-    let plain = |c: char| match c {
+/// A text in small letters and without accents, to look for things in. An accent
+/// may be a letter of its own: that is how a Mac writes the names of files.
+pub fn plain(text: &str) -> String {
+    let letter = |c: char| match c {
         'à'..='å' => 'a',
         'è'..='ë' => 'e',
         'ì'..='ï' => 'i',
@@ -91,7 +91,12 @@ fn words(text: &str) -> Vec<String> {
         'ñ' => 'n',
         c => c,
     };
-    let text: String = text.to_lowercase().chars().map(plain).collect();
+    text.to_lowercase().chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(letter).collect()
+}
+
+/// the words of a text made plain, each in every way it is spelled
+fn words(text: &str) -> Vec<String> {
+    let text = plain(text);
     let mut all = Vec::new();
     for word in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
         for (here, there) in SPELT {
@@ -184,6 +189,11 @@ mod tests {
         seek.enter(section);
         seek.under(heading);
         seek.look(what).is_some()
+    }
+
+    #[test]
+    fn accents_make_no_difference_however_they_are_written() {
+        assert_eq!([plain("Élégie für Zoë"), plain("E\u{301}le\u{301}gie fu\u{308}r Zoe\u{308}")], ["elegie fur zoe", "elegie fur zoe"]);
     }
 
     #[test]

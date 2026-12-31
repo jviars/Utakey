@@ -81,6 +81,8 @@ give() {
 	kill -0 $from 2> /dev/null && echo "it still waits for an answer" && kill $from
 	echo "$1 arrives: $there ($(grep '^let go' "$home/from.txt"))"
 	grep -q '^begins' "$home/from.txt" || echo "::error::the drag of $1 never began, from $FROM_X, $FROM_Y"
+	# it may arrive, and whoever gave it be told that it was not wanted
+	grep -q '^refused' "$home/from.txt" && echo "::error::$1 was refused" && wrong=1
 	[ $there = yes ] || { echo "::error::$1 was dropped and did not arrive"; cat "$home/from.txt"; wrong=1; }
 	kill -0 $app 2> /dev/null || { echo "::error::the app is gone after $1"; cat "$home/app.txt"; exit 1; }
 	import -window "$window" "$pictures/drop-gtk$version-$desk-${1##*.}.png"

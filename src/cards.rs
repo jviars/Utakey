@@ -115,9 +115,8 @@ fn take_in(app: &mut App, files: Vec<PathBuf>, opens: bool) {
     // a folder is all the music in it, but for one with an extension in it
     let (folders, mut files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.is_dir() && !is_extension(f));
     let inside: Vec<PathBuf> = folders.iter().flat_map(|f| music_in(f)).collect();
-    if inside.is_empty() && !folders.is_empty() {
-        app.say(format!("There is no music in “{}”", file_name(&folders[0])));
-    }
+    // what could not be used is said last, or good news would cover it up
+    let mut refused = (inside.is_empty() && !folders.is_empty()).then(|| format!("There is no music in “{}”", file_name(&folders[0])));
     // many are added quietly, one after the other
     if !inside.is_empty() || files.iter().filter(|f| is_music(f)).count() > 1 {
         let (music, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| is_music(f));
@@ -149,7 +148,10 @@ fn take_in(app: &mut App, files: Vec<PathBuf>, opens: bool) {
                 None => Err(of_no_use(&file)),
             },
         };
-        app.or_say(|_| done);
+        refused = done.err().or(refused);
+    }
+    if let Some(why) = refused {
+        app.refuse(why);
     }
     app.arrived = arrived.or(app.arrived.take());
 }

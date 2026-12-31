@@ -5,7 +5,7 @@
 use macroquad::prelude::*;
 
 use super::extensions::{actions, add, brings, flip, made_by, making, may, place, said, settings, tinted, View};
-use super::Page;
+use super::{plain, Page};
 use crate::app::App;
 use crate::chrome::ROW as TOP_ROW;
 use crate::extension::{Extension, Source};
@@ -100,7 +100,7 @@ impl Gallery {
     fn all(&mut self, app: &mut App, page: &mut Page, window: Rect) -> Option<View> {
         let mut next = None;
         let mut all = app.extensions.clone();
-        let wanted = self.search.trim().to_lowercase();
+        let wanted = plain(self.search.trim());
         if wanted.is_empty() {
             if let Some(extension) = of_today(&all, days_since_epoch(miniquad::date::now()) as usize) {
                 if spotlight(app, page, extension) {
@@ -108,7 +108,7 @@ impl Gallery {
                 }
             }
         } else {
-            all.retain(|e| [&e.name, &e.description, &e.author, &e.brings].iter().any(|text| text.to_lowercase().contains(&wanted)));
+            all.retain(|e| [&e.name, &e.description, &e.author, &e.brings].iter().any(|text| plain(text).contains(&wanted)));
             if all.is_empty() {
                 page.ui.text(&format!("No extension here has “{}” in its name or description", self.search.trim()), page.x, page.y + 20.0, 14.0, Weight::Regular, SOFT);
                 page.y += 40.0;

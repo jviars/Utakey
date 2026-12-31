@@ -26,6 +26,8 @@ pub(super) struct Incoming {
     failed: usize,
     /// how many pieces there were before
     before: usize,
+    /// why another file that came with them was of no use
+    refused: Option<String>,
 }
 
 /// what is taken for a wallpaper
@@ -145,6 +147,14 @@ impl App {
         }
     }
 
+    /// say why a file was of no use, along with what became of the others
+    pub fn refuse(&mut self, why: String) {
+        match &mut self.incoming {
+            Some(incoming) => incoming.refused = Some(why),
+            None => self.say(why),
+        }
+    }
+
     /// are there files that still have to be looked at?
     pub fn is_adding(&self) -> bool {
         self.incoming.is_some()
@@ -156,10 +166,11 @@ impl App {
             let Some(incoming) = &mut self.incoming else { return };
             let Some(file) = incoming.files.pop_front() else {
                 let Incoming { all, failed, before, .. } = *incoming;
+                let refused = incoming.refused.take().map(|why| format!(". {why}")).unwrap_or_default();
                 self.incoming = None;
                 self.library.save();
                 let added = self.library.pieces.len().saturating_sub(before);
-                return self.say(summary(added, (all - failed).saturating_sub(added), failed));
+                return self.say(summary(added, (all - failed).saturating_sub(added), failed) + &refused);
             };
             if self.import_music(&file).is_err() {
                 if let Some(incoming) = &mut self.incoming {

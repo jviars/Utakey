@@ -36,6 +36,7 @@ use crate::render::theme::{hex, theme, Colours, Theme};
 use crate::reverb::{Answer, Room};
 use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Settings, Shading};
 use crate::ui::{draw_icon, Face, Icon, Lights, Scroll, Ui};
+pub use seek::plain;
 use seek::Seek;
 
 pub use extensions::{add as add_extension, show as show_folder, visit, View};

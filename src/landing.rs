@@ -11,7 +11,7 @@ use crate::chrome::{HEADER, ROW as TOP_ROW};
 use crate::level;
 use crate::menu::{Deed, Item, Menu, Order};
 use crate::motion::towards;
-use crate::pane::{visit, Gallery, Pane, Tab, View, GALLERY_W};
+use crate::pane::{plain, visit, Gallery, Pane, Tab, View, GALLERY_W};
 use crate::panels::{self, Page};
 use crate::piano_room::PianoRoom;
 use crate::portrait::{draw_orb, Portrait};
@@ -188,7 +188,7 @@ impl Landing {
             }
         }
 
-        let wanted = self.search.trim().to_lowercase();
+        let wanted = plain(self.search.trim());
         let mut y = y + 34.0;
         let pieces = listed(app, &wanted);
         if pieces.is_empty() {
@@ -491,7 +491,7 @@ fn starter(ui: &mut Ui, title: &str, about: &str, does: &str, row: Rect, x: f32,
 
 /// the pieces with `wanted` in their names, in the order you chose
 fn listed(app: &App, wanted: &str) -> Vec<PieceEntry> {
-    let has = |text: &str| text.to_lowercase().contains(wanted);
+    let has = |text: &str| plain(text).contains(wanted);
     let mut pieces: Vec<PieceEntry> = app.library.pieces.iter().filter(|p| has(&p.title) || has(&p.subtitle)).cloned().collect();
     pieces.sort_by(|a, b| {
         let order = match app.settings.order {
