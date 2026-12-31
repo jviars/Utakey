@@ -39,6 +39,13 @@ near() {
 }
 is() { xprop -id "$window" "$1" 2> /dev/null | grep -q "$2" && echo yes || echo no; }
 measure() { eval "$(xdotool getwindowgeometry --shell "$window" | grep -E '^(X|Y|WIDTH|HEIGHT)=')"; }
+# How tall it is on the screen, whatever it says: the page is light at its left
+# edge, and the desktop behind it is dark.
+seen() {
+	import -window root "$home/seen.png"
+	convert "$home/seen.png" -crop "1x1000+$((X + 6))+0" +repage -colorspace Gray -depth 8 txt:- | sed -n 's/^0,\([0-9]*\): *(\([0-9]*\).*/\1 \2/p' |
+		awk -v top="$Y" '$1 > top + 2 && $2 < 128 { print $1 - top; found = 1; exit } END { if (!found) print 1000 - top }'
+}
 # the mouse, counted from the corner of the window
 go() { xdotool mousemove $((X + $1)) $((Y + $2)); sleep 0.2; }
 click() { go "$1" "$2"; xdotool mousedown 1; sleep 0.15; xdotool mouseup 1; sleep 1.2; }
@@ -76,7 +83,12 @@ above="$(xwininfo -id "$around" | sed -n 's/.*Absolute upper-left Y: *//p')"
 xwininfo -root | grep -q "$around" && above="$Y"
 same "height of a title bar" $((Y - above)) 0
 xdotool mousemove 1590 990
-sleep 0.5
+for after in 0.5 1 2 4; do
+	sleep "$after"
+	echo "$after s later it is $(seen) tall on the screen, and $(xwininfo -id "$around" | sed -n 's/.*Height: *//p') with what is around it"
+	cp "$home/seen.png" "${picture%.png}-after-$after.png"
+done
+near "as tall on the screen as it says" "0,$(seen)" "0,$HEIGHT"
 import -window root "$picture"
 
 read -r x y wide tall <<< "$X $Y $WIDTH $HEIGHT"
