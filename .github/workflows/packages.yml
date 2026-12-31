@@ -130,6 +130,17 @@ jobs:
       - run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/look_at_window.sh utakey pictures/window-xfwm4.png xfwm4 --compositor=off
       - if: always()
         run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/look_at_window.sh utakey pictures/window-mutter.png mutter --x11
+      # as somebody new sees it, on a small screen and a usual one
+      - if: always()
+        env:
+          FIRST_START: 1
+        run: |
+          failed=0
+          for screen in 1600x1000 1920x1080; do
+            xvfb-run -a -s "-screen 0 ${screen}x24" dbus-run-session -- bash source/packaging/look_at_window.sh utakey pictures/first-mutter-$screen.png mutter --x11 || failed=1
+            xvfb-run -a -s "-screen 0 ${screen}x24" dbus-run-session -- bash source/packaging/look_at_window.sh utakey pictures/first-xfwm4-$screen.png xfwm4 --compositor=off || failed=1
+          done
+          exit $failed
       - uses: actions/upload-artifact@v7
         if: always()
         with:

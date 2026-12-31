@@ -16,7 +16,8 @@ wrong=0
 
 # small enough to have some room around it
 mkdir "$home/Utakey"
-echo '{ "window": [1100, 700] }' > "$home/Utakey/settings.json"
+[ -n "$FIRST_START" ] || echo '{ "window": [1100, 700] }' > "$home/Utakey/settings.json"
+read -r across down <<< "$(xdotool getdisplaygeometry)"
 
 "$@" > "$home/desktop.txt" 2>&1 &
 desktop=$!
@@ -43,8 +44,8 @@ measure() { eval "$(xdotool getwindowgeometry --shell "$window" | grep -E '^(X|Y
 # edge, and the desktop behind it is dark.
 seen() {
 	import -window root "$home/seen.png"
-	convert "$home/seen.png" -crop "1x1000+$((X + 6))+0" +repage -colorspace Gray -depth 8 txt:- | sed -n 's/^0,\([0-9]*\): *(\([0-9]*\).*/\1 \2/p' |
-		awk -v top="$Y" '$1 > top + 2 && $2 < 128 { print $1 - top; found = 1; exit } END { if (!found) print 1000 - top }'
+	convert "$home/seen.png" -crop "1x$down+$((X + 6))+0" +repage -colorspace Gray -depth 8 txt:- | sed -n 's/^0,\([0-9]*\): *(\([0-9]*\).*/\1 \2/p' |
+		awk -v top="$Y" -v down="$down" '$1 > top + 2 && $2 < 128 { print $1 - top; found = 1; exit } END { if (!found) print down - top }'
 }
 on_screen() { near "as tall on the screen as it says, $1" "0,$(seen)" "0,$HEIGHT"; }
 # the mouse, counted from the corner of the window
@@ -77,6 +78,25 @@ if [ -z "$window" ]; then
 fi
 measure
 echo "a window of $WIDTH by $HEIGHT at $X, $Y"
+# the first time ever, a desktop may find it large enough to give it everything
+if [ -n "$FIRST_START" ]; then
+	xdotool mousemove $((across - 10)) $((down - 10))
+	sleep 1
+	echo "large: $(is _NET_WM_STATE _NET_WM_STATE_MAXIMIZED_VERT)"
+	on_screen "the first time"
+	import -window root "$picture"
+	for time in 1 2; do
+		twice $((WIDTH * 62 / 100)) 20
+		measure
+		echo "after a double click, large: $(is _NET_WM_STATE _NET_WM_STATE_MAXIMIZED_VERT), $WIDTH by $HEIGHT at $X, $Y"
+		on_screen "after a double click"
+		import -window root "${picture%.png}-$time.png"
+	done
+	click $((WIDTH - 31)) 32
+	sleep 2
+	same "still open after the close button" "$(kill -0 $app 2> /dev/null && echo yes || echo no)" no
+	exit $wrong
+fi
 same "as large as it was the last time" "$WIDTH,$HEIGHT" "1100,700"
 # a desktop puts its bar and the window into one of its own
 around="$(xwininfo -id "$window" -tree | sed -n 's/.*Parent window id: \(0x[0-9a-f]*\).*/\1/p')"
