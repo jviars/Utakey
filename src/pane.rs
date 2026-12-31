@@ -36,7 +36,7 @@ use crate::settings::{AirEffect, NoteEffect, NoteShape, NoteStyle, Settings, Sha
 use crate::ui::{draw_icon, Face, Icon, Lights, Scroll, Ui};
 use seek::Seek;
 
-pub use extensions::{add as add_extension, show as show_folder, View};
+pub use extensions::{add as add_extension, show as show_folder, visit, View};
 pub use gallery::{Gallery, MOST_W as GALLERY_W};
 
 const LAYER: u8 = 5;

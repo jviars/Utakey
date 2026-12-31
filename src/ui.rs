@@ -94,6 +94,7 @@ pub enum Lights {
     Hover,
     Held,
     Playing,
+    Warm,
 }
 
 /// what is laid over the window behind a card

@@ -150,6 +150,8 @@ chords and have the piano play them, and save the song as MIDI or as sound.
   A Mac also has a menu bar with everything in it
 - Made for a steady 60 frames a second. On a slower computer, choose Fast under
   Settings → General → Graphics; the player offers it when it falls behind
+- **Support**, with a heart at the foot of Home's side, opens the
+  [page](https://utakey.com/support/) with the ways to help the app along
 
 ## Extensions
 

@@ -12,7 +12,7 @@ use crate::chrome::{HEADER, ROW as TOP_ROW};
 use crate::level;
 use crate::menu::{Deed, Item, Menu, Order};
 use crate::motion::towards;
-use crate::pane::{Gallery, Pane, Tab, View, GALLERY_W};
+use crate::pane::{visit, Gallery, Pane, Tab, View, GALLERY_W};
 use crate::panels::{self, Page};
 use crate::piano_room::PianoRoom;
 use crate::portrait::{draw_orb, Portrait};
@@ -24,7 +24,7 @@ use crate::render::sheet::SheetLayout;
 use crate::render::words::Weight;
 use crate::render::theme::theme;
 use crate::studio::page::StudioPage;
-use crate::ui::{draw_heart, draw_icon, Face, Icon, Scroll, Ui};
+use crate::ui::{draw_heart, draw_icon, Face, Icon, Lights, Scroll, Ui};
 use crate::window;
 
 /// the bar at the side, and what is left of it in a narrow window
@@ -46,6 +46,10 @@ const FEW: usize = 5;
 /// the mark alone, cut out of the logo, and how tall it is shown: just as wide
 /// as the icons beneath it
 const MARK_H: f32 = 22.0;
+/// the app is free, and here is how to help it along
+const SUPPORT: &str = "https://utakey.com/support/";
+/// the heart that leads there, with the mouse on it
+const ROSE: Color = rgb(0xF0476C);
 
 #[derive(Default)]
 pub struct Landing {
@@ -373,8 +377,12 @@ impl Landing {
         if place_line(ui, Icon::Tune, "Settings", Rect { w: w - 24.0 - beside, ..line(settings) }, false, open, words) {
             pane.open(Tab::General);
         }
+        let support = settings - 38.0;
+        if support >= y && support_line(ui, line(support), open, words) {
+            visit(app, SUPPORT);
+        }
         for page in pages {
-            if y + 38.0 > settings {
+            if y + 38.0 > support {
                 break;
             }
             let here = app.page.as_ref().is_some_and(|(by, id)| (by, id) == (&page.by, &page.id));
@@ -388,7 +396,7 @@ impl Landing {
         }
         // from the foot up: this week's practice, the small ones of
         // extensions, and your last pieces in what is left
-        let mut foot = settings - 4.0;
+        let mut foot = support - 4.0;
         // a day by itself is no row yet
         let running = app.library.days_in_a_row(miniquad::date::now());
         let tall = WEEK_H + if running > 1 { 22.0 } else { 0.0 };
@@ -439,6 +447,20 @@ fn place_line(ui: &mut Ui, icon: Icon, name: &str, line: Rect, here: bool, open:
         ui.text(&ui.fonts.fit(name, 14.0, weight, line.x + line.w - 8.0 - WORDS), WORDS, line.y + 23.0, 14.0, weight, strength * words);
     }
     ui.clicked(line)
+}
+
+/// The way to give something back. A line like the others until the mouse is
+/// on it: then its heart fills.
+fn support_line(ui: &mut Ui, line: Rect, open: f32, words: f32) -> bool {
+    let clicked = place_line(ui, Icon::Heart, "Support", line, false, open, words);
+    let on = ui.hovering(line);
+    let warm = ui.glow(line, Lights::Warm, on);
+    if warm > 0.0 {
+        let (x, y) = (EDGE + 8.0 + (1.0 - open) * 4.0, line.y + 18.0);
+        draw_heart(x, y, 18.0, fade(ROSE, warm));
+        draw_icon(Icon::Heart, x, y, 18.0, fade(ROSE, warm));
+    }
+    clicked
 }
 
 /// a piece you could have
