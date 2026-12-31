@@ -46,6 +46,7 @@ seen() {
 	convert "$home/seen.png" -crop "1x1000+$((X + 6))+0" +repage -colorspace Gray -depth 8 txt:- | sed -n 's/^0,\([0-9]*\): *(\([0-9]*\).*/\1 \2/p' |
 		awk -v top="$Y" '$1 > top + 2 && $2 < 128 { print $1 - top; found = 1; exit } END { if (!found) print 1000 - top }'
 }
+on_screen() { near "as tall on the screen as it says, $1" "0,$(seen)" "0,$HEIGHT"; }
 # the mouse, counted from the corner of the window
 go() { xdotool mousemove $((X + $1)) $((Y + $2)); sleep 0.2; }
 click() { go "$1" "$2"; xdotool mousedown 1; sleep 0.15; xdotool mouseup 1; sleep 1.2; }
@@ -63,14 +64,10 @@ drag() {
 }
 
 window=
-for _ in $(seq 300); do
+for _ in $(seq 60); do
 	window="$(xprop -root _NET_CLIENT_LIST 2> /dev/null | grep -o '0x[0-9a-f]*' | tail -n 1)"
-	# from here on, whatever the desktop tells it about its size
-	if [ -n "$window" ] && [ ! -e "$home/told.txt" ]; then
-		stdbuf -oL xev -id "$window" -event structure > "$home/told.txt" 2>&1 &
-	fi
 	[ -n "$window" ] && [ "$(is _MOTIF_WM_HINTS '0x2, 0x0, 0x0')" = yes ] && break
-	sleep 0.1
+	sleep 0.5
 done
 sleep 3
 if [ -z "$window" ]; then
@@ -87,20 +84,9 @@ above="$(xwininfo -id "$around" | sed -n 's/.*Absolute upper-left Y: *//p')"
 xwininfo -root | grep -q "$around" && above="$Y"
 same "height of a title bar" $((Y - above)) 0
 xdotool mousemove 1590 990
-for after in 0.5 1 2 4; do
-	sleep "$after"
-	echo "$after s later it is $(seen) tall on the screen, and $(xwininfo -id "$around" | sed -n 's/.*Height: *//p') with what is around it"
-	cp "$home/seen.png" "${picture%.png}-after-$after.png"
-done
-near "as tall on the screen as it says" "0,$(seen)" "0,$HEIGHT"
-grep -A 3 "^[A-Z]" "$home/told.txt" | grep -v "^--"
-xprop -id "$window" WM_NORMAL_HINTS _MOTIF_WM_HINTS _NET_WM_STATE
-for tall in 700 701 700 720 700; do
-	xdotool windowsize "$window" 1100 "$tall"
-	sleep 1
-	measure
-	echo "asked for $tall: it says $HEIGHT and is $(seen) tall on the screen"
-done
+sleep 1
+on_screen "as it opens"
+same "the keys go to it" "$(xprop -root _NET_ACTIVE_WINDOW | grep -qi "$window" && echo yes || echo no)" yes
 import -window root "$picture"
 
 read -r x y wide tall <<< "$X $Y $WIDTH $HEIGHT"
@@ -112,6 +98,7 @@ read -r x y <<< "$X $Y"
 drag 650 20 60 40
 measure
 near "moved by its top row" "$((X - x)),$((Y - y))" "60,40"
+on_screen "moved"
 drag 650 20 -60 -40
 measure
 near "and back" "$((X - x)),$((Y - y))" "0,0"
@@ -130,6 +117,7 @@ click $((WIDTH - 73)) 32
 same "as it was after its button" "$(is _NET_WM_STATE MAXIMIZED_VERT)" no
 measure
 same "as large as before" "$WIDTH,$HEIGHT" "$wide,$tall"
+on_screen "as large as before"
 
 drag $((WIDTH - 2)) 400 -100 0
 measure
@@ -137,6 +125,7 @@ same "narrower, pulled at its right edge" "$WIDTH,$HEIGHT" "$((wide - 100)),$tal
 drag 700 $((HEIGHT - 2)) 0 -50
 measure
 same "lower, pulled at its bottom edge" "$WIDTH,$HEIGHT" "$((wide - 100)),$((tall - 50))"
+on_screen "lower"
 drag $((WIDTH - 2)) 400 -900 0
 measure
 same "never too narrow" "$WIDTH" 760

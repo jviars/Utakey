@@ -127,8 +127,6 @@ jobs:
       - run: xvfb-run -a -s "-screen 0 1600x1000x24" bash source/packaging/look.sh utakey pictures
       # two desktops of very different kinds
       - run: apt-get install -y --no-install-recommends xfwm4 mutter dbus-x11 xdotool x11-utils imagemagick
-      - run: apt-get install -y --no-install-recommends x11-apps && xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/try_gnome.sh
-        if: always()
       - run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/look_at_window.sh utakey pictures/window-xfwm4.png xfwm4 --compositor=off
       - if: always()
         run: xvfb-run -a -s "-screen 0 1600x1000x24" dbus-run-session -- bash source/packaging/look_at_window.sh utakey pictures/window-mutter.png mutter --x11

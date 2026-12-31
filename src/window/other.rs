@@ -17,10 +17,6 @@ use crate::menubar::{Command, Menu};
 const LEAST: (f32, f32) = (760.0, 520.0);
 /// for this many frames the desktop may still be taking the window in
 const PATIENCE: u32 = 600;
-/// the tallest title bar there is, in points, and for how many seconds after it
-/// is gone the window may still become taller by it
-const BAR: f32 = 80.0;
-const GROWS: f64 = 2.0;
 /// how long, in seconds, until the state of the window is looked up again, and
 /// until it is what was asked for
 const LOOK: f64 = 0.25;
@@ -46,8 +42,8 @@ thread_local! {
     static STATE: Cell<State> = const { Cell::new(State { large: false, full: false }) };
     /// when that was looked up, and how large the window was
     static LOOKED: Cell<(f64, f32, f32)> = const { Cell::new((-1.0, 0.0, 0.0)) };
-    /// how large the page was before the title bar was taken off, and when
-    static WAS: Cell<Option<(Vec2, f64)>> = const { Cell::new(None) };
+    /// how large the page was to be, before the desktop had a say in it
+    static OPENED: Cell<Vec2> = const { Cell::new(Vec2::ZERO) };
     /// full screen or not, as it was asked for, and when
     static ASKED: Cell<Option<(bool, f64)>> = const { Cell::new(None) };
     /// how tall the top row is, and how much of it there is to see
@@ -69,6 +65,7 @@ fn bare() -> bool {
 }
 
 pub fn dress(_row: f32) {
+    OPENED.set(vec2(screen_width(), screen_height()));
     LEFT.set(PATIENCE);
 }
 
@@ -80,9 +77,9 @@ fn look_for_desktop() {
     if let Some(desktop) = Desktop::find() {
         LEFT.set(0);
         let scale = miniquad::window::dpi_scale();
-        desktop.take_frame_off();
         desktop.keep_larger_than((LEAST.0 * scale) as i32, (LEAST.1 * scale) as i32);
-        WAS.set(Some((vec2(screen_width(), screen_height()), get_time())));
+        let whole = OPENED.get().max(LEAST.into()) * scale;
+        desktop.take_frame_off(whole.x.round() as u32, whole.y.round() as u32);
         DESKTOP.set(Some(desktop));
     }
 }
@@ -94,24 +91,6 @@ fn look_at_window() {
         LOOKED.set((now, size.0, size.1));
         STATE.set(with(Desktop::state).unwrap_or_default());
     }
-    // Some desktops give the room of the bar to the page. It is as large as
-    // before, or it would be a bar taller every time the app is opened.
-    if let Some((was, when)) = WAS.get().filter(|_| !is_whole()) {
-        let more = vec2(size.0, size.1) - was;
-        if more.y > 0.5 && more.y < BAR && more.x.abs() < BAR / 2.0 {
-            let whole = was * miniquad::window::dpi_scale();
-            with(|desktop| desktop.resize(whole.x.round() as u32, whole.y.round() as u32));
-            WAS.set(None);
-        } else if now - when > GROWS {
-            WAS.set(None);
-        }
-    }
-}
-
-/// does it take up the screen, one way or the other?
-fn is_whole() -> bool {
-    let State { large, full } = STATE.get();
-    large || full
 }
 
 /// Is the mouse busy with the window itself, and nothing for the page? Asked

@@ -8,6 +8,7 @@
 
 use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr};
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 
 /// an open line to the desktop
 type Line = *mut c_void;
@@ -44,7 +45,11 @@ library! {
     XSendEvent(Line, Id, c_int, c_long, *mut c_void) -> c_int;
     XQueryPointer(Line, Id, *mut Id, *mut Id, *mut c_int, *mut c_int, *mut c_int, *mut c_int, *mut c_uint) -> c_int;
     XUngrabPointer(Line, c_ulong) -> c_int;
+    XDefaultScreen(Line) -> c_int;
+    XWithdrawWindow(Line, Id, c_int) -> c_int;
+    XQueryTree(Line, Id, *mut Id, *mut Id, *mut *mut Id, *mut c_uint) -> c_int;
     XResizeWindow(Line, Id, c_uint, c_uint) -> c_int;
+    XMapWindow(Line, Id) -> c_int;
     XFree(*mut c_void) -> c_int;
     XFlush(Line) -> c_int;
 }
@@ -60,6 +65,8 @@ fn find(library: &CStr, name: &str) -> Option<*mut c_void> {
 }
 
 // numbers that X11 has for some words
+/// how long a desktop may take to let go of a window
+const LETS_GO: Duration = Duration::from_secs(1);
 const ATOM: Id = 4;
 const WINDOW: Id = 33;
 const NORMAL_HINTS: Id = 40;
@@ -201,11 +208,40 @@ impl Desktop {
         self.tell(self.root, TO_THE_DESKTOP, self.word(about), words);
     }
 
-    /// no title bar, and nothing around the window
-    pub fn take_frame_off(&self) {
+    /// No title bar, and nothing around the window, which is this large, in
+    /// pixels. A desktop that takes the bar off a window it shows may give its
+    /// room to the page, or go on showing what was there before. So the window is
+    /// taken back for a moment, and comes as one that never had a bar.
+    pub fn take_frame_off(&self, wide: u32, tall: u32) {
         const ABOUT_THE_FRAME: Id = 2;
         let hints = self.word(c"_MOTIF_WM_HINTS");
+        // SAFETY: it is told about our own window
+        unsafe { (self.x11.XWithdrawWindow)(self.line, self.window, (self.x11.XDefaultScreen)(self.line)) };
         self.write(hints, hints, &[ABOUT_THE_FRAME, 0, 0, 0, 0]);
+        // shown while the desktop still has it, it would never be taken in again
+        let since = Instant::now();
+        while !self.is_let_go() && since.elapsed() < LETS_GO {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        // SAFETY: as before
+        unsafe {
+            (self.x11.XResizeWindow)(self.line, self.window, wide, tall);
+            (self.x11.XMapWindow)(self.line, self.window);
+            (self.x11.XFlush)(self.line);
+        }
+    }
+
+    /// has the desktop let go of our window, and taken it out of its frame?
+    fn is_let_go(&self) -> bool {
+        let (mut root, mut around, mut inside, mut count) = (0, 0, null_mut(), 0);
+        // SAFETY: the window is ours, and so is the list of what is inside, to free
+        unsafe {
+            (self.x11.XQueryTree)(self.line, self.window, &mut root, &mut around, &mut inside, &mut count);
+            if !inside.is_null() {
+                (self.x11.XFree)(inside.cast());
+            }
+        }
+        around == self.root && !self.read(self.root, self.word(c"_NET_CLIENT_LIST"), WINDOW).contains(&self.window)
     }
 
     /// it can't be made smaller than this, in pixels
@@ -216,12 +252,6 @@ impl Desktop {
         let mut hints = [0; 18];
         (hints[0], hints[5], hints[6], hints[17]) = (LEAST | GRAVITY, wide as Id, tall as Id, STAYS);
         self.write(NORMAL_HINTS, SIZE_HINTS, &hints);
-    }
-
-    /// in pixels
-    pub fn resize(&self, wide: u32, tall: u32) {
-        // SAFETY: it is told about our own window
-        unsafe { (self.x11.XResizeWindow)(self.line, self.window, wide, tall) };
     }
 
     pub fn state(&self) -> State {
