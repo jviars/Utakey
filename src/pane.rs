@@ -1009,7 +1009,7 @@ fn look(app: &mut App, page: &mut Page) {
     changed |= page.pick(say("Finish"), "", &[(NoteStyle::Solid, say("Solid")), (NoteStyle::Shaded, say("Shaded")), (NoteStyle::Glass, say("Glass"))], &mut look.note_style);
     changed |= hand_colours(app, page);
     let look = &mut app.settings;
-    changed |= written(page, say("Written on the notes"), &LabelKind::note_choices(), &mut look.note_labels);
+    changed |= written(page, say("Written on the notes"), &with_chosen(LabelKind::note_choices(), look.note_labels), &mut look.note_labels);
     if look.note_labels == LabelKind::FingerHints || page.seek.is_on() {
         let bare = app.song.score.notes.iter().filter(|n| n.finger.is_none()).count();
         let beyond = app.song.score.notes.iter().zip(&app.song.fingers).any(|(n, f)| n.finger.is_none() && *f == 0);
@@ -1057,12 +1057,20 @@ fn look(app: &mut App, page: &mut Page) {
 
     page.rule();
     page.heading(say("Piano keys"));
-    let kinds: Vec<_> = LabelKind::key_choices().into_iter().map(|kind| (kind, kind.name())).collect();
+    let kinds: Vec<_> = with_chosen(LabelKind::key_choices(), look.key_labels).into_iter().map(|kind| (kind, kind.name())).collect();
     changed |= page.pick(say("Written on the keys"), "", &kinds, &mut look.key_labels);
     changed |= page.switch(say("Only the keys the piece needs"), say("There are fewer of them, and they are wider."), &mut look.fitted_keys);
     if changed {
         app.look_changed();
     }
+}
+
+/// what this language offers, and what was chosen in another one
+fn with_chosen(mut kinds: Vec<LabelKind>, chosen: LabelKind) -> Vec<LabelKind> {
+    if !kinds.contains(&chosen) {
+        kinds.push(chosen);
+    }
+    kinds
 }
 
 /// which words to write, out of more than fit side by side

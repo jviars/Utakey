@@ -41,8 +41,9 @@ impl LanguageChoice {
     pub fn name(self) -> &'static str {
         match self {
             LanguageChoice::System => say("System"),
-            LanguageChoice::English => say("English"),
-            LanguageChoice::Japanese => say("Japanese"),
+            // each by its own name, to be found by somebody lost in the other
+            LanguageChoice::English => "English",
+            LanguageChoice::Japanese => "日本語",
         }
     }
 }
@@ -389,7 +390,39 @@ pub fn compare_tables() -> Vec<String> {
 
 /// turn a search string into the form compared with titles and names
 pub fn search_fold(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).map(katakana).map(width).filter_map(plain).collect()
+    composed(text).chars().flat_map(char::to_lowercase).map(katakana).map(width).filter_map(plain).collect()
+}
+
+/// A Mac can write が in a file's name as か and then its two dots. Make them
+/// one letter again, as a keyboard types it.
+fn composed(text: &str) -> String {
+    let mut all = String::with_capacity(text.len());
+    for c in text.chars() {
+        let joined = all.chars().next_back().and_then(|before| with_mark(before, c));
+        match joined {
+            Some(joined) => {
+                all.pop();
+                all.push(joined);
+            }
+            None => all.push(c),
+        }
+    }
+    all
+}
+
+/// the one letter for a kana followed by two dots or a small circle
+fn with_mark(kana: char, mark: char) -> Option<char> {
+    // katakana stand 0x60 after hiragana, with the same letters in the same order
+    let code = kana as u32;
+    let shift = if (0x30a1..=0x30fe).contains(&code) { 0x60 } else { 0 };
+    let plain = char::from_u32(code - shift)?;
+    let up = match mark {
+        '\u{3099}' if "かきくけこさしすせそたちつてとはひふへほゝ".contains(plain) => 1,
+        '\u{309a}' if "はひふへほ".contains(plain) => 2,
+        '\u{3099}' if kana == 'う' || kana == 'ウ' => return char::from_u32(if shift == 0 { 0x3094 } else { 0x30f4 }),
+        _ => return None,
+    };
+    char::from_u32(code + up)
 }
 
 /// hiragana and katakana are the same letters in a search
@@ -537,6 +570,15 @@ macro_rules! say_ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dots_written_apart_are_still_found() {
+        // as a Mac writes ピアノ, が and ヴ in the name of a file
+        assert_eq!(search_fold("ヒ\u{309a}アノ"), search_fold("ぴあの"));
+        assert_eq!(search_fold("か\u{3099}っこう"), search_fold("がっこう"));
+        assert_eq!(search_fold("ウ\u{3099}"), search_fold("ヴ"));
+        assert_ne!(search_fold("か\u{3099}"), search_fold("か"));
+    }
 
     #[cfg(test)]
     fn macro_body(source: &str, open: usize) -> Option<(&str, usize)> {

@@ -368,7 +368,7 @@ impl App {
             let score = score.cut_before(from);
             let notes: Vec<Struck> = take.moved(entry.transpose).into_iter().map(|n| Struck { t: (n.t - start).max(0.0), ..n }).collect();
             let data = write_midi(&take.as_score(&notes, &fits, &score, take.to - start));
-            let title = crate::say!("{title}, as I played it", title = entry.title);
+            let title = crate::say!("{title}, as I played it", title = entry.display_title());
             self.import_bytes(&data, &title, title.clone())
         });
         match made {

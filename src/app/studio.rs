@@ -183,7 +183,7 @@ impl App {
     /// a copy of one of your pieces, to work on
     pub fn piece_to_song(&mut self, piece: &str) -> Result<String, String> {
         let (entry, score) = self.read_piece(piece)?;
-        let mut song = Song::of_score(&score, &entry.title, &self.settings.manner(&score, true).lift);
+        let mut song = Song::of_score(&score, &entry.display_title(), &self.settings.manner(&score, true).lift);
         song.from = Some(piece.into());
         Ok(self.add_song(song))
     }

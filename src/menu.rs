@@ -155,7 +155,7 @@ impl Menu {
             }
         }
         items.push(item(Icon::Roll, say("Open in Studio"), Deed::ToStudio(id.clone())));
-        items.push(item(Icon::Pencil, say("Rename"), Deed::Show(Card::Rename { piece: id.clone(), title: piece.title.clone(), composer: piece.subtitle.clone() })));
+        items.push(item(Icon::Pencil, say("Rename"), Deed::Show(Card::Rename { piece: id.clone(), title: piece.display_title(), composer: piece.display_subtitle().to_string() })));
         if in_player {
             items.insert(0, item(Icon::Record, if app.is_recording() { say("Stop recording") } else { say("Record yourself") }, Deed::Record));
         }

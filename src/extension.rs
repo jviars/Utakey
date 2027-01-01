@@ -487,7 +487,12 @@ pub fn make(folder: &Path) -> Result<(), String> {
     }
     let id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let id = id.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
-    let id = if id.is_empty() { "my-extension".to_string() } else { id };
+    let mut id = if id.is_empty() { "my-extension".to_string() } else { id };
+    // Letters an id can't have would leave unlike names alike
+    if name.chars().any(|c| !c.is_ascii() && c.is_alphanumeric()) {
+        let mark = name.bytes().fold(0x811c_9dc5_u32, |mark, byte| (mark ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+        id = format!("{id}-{mark:08x}");
+    }
     let failed = |e: std::io::Error| crate::say!("“{name}” couldn't be made: {error}", name = name, error = e);
     std::fs::create_dir_all(folder).map_err(failed)?;
     for (file, text) in STARTER {

@@ -651,7 +651,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
         }
         Command::Rename => {
             if let Some(piece) = app.library.piece(&here) {
-                app.card = Some(Card::Rename { piece: here, title: piece.title.clone(), composer: piece.subtitle.clone() });
+                app.card = Some(Card::Rename { piece: here, title: piece.display_title(), composer: piece.display_subtitle().to_string() });
                 ui.type_in("rename-title");
             }
         }

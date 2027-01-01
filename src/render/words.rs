@@ -102,11 +102,13 @@ impl Borrowed {
         if is_accidental(ch) {
             return Source::Music;
         }
-        if is_japanese(ch) {
-            return Source::Japanese;
-        }
         if let Some(known) = self.known.get(&ch) {
             return *known;
+        }
+        // Chinese has letters that the Japanese font lacks
+        if is_japanese(ch) && ttf_parser::Face::parse(JP_REGULAR, 0).is_ok_and(|face| face.glyph_index(ch).is_some()) {
+            self.known.insert(ch, Source::Japanese);
+            return Source::Japanese;
         }
         let ours = ttf_parser::Face::parse(REGULAR, 0).is_ok_and(|face| face.glyph_index(ch).is_some());
         let mut theirs = || {
@@ -413,6 +415,13 @@ mod tests {
                 assert!(face.glyph_index(ch).is_some(), "the font has no {ch}");
                 assert_eq!(Borrowed::default().source(ch), Source::Japanese);
             }
+        }
+    }
+
+    #[test]
+    fn simplified_chinese_is_not_left_to_the_japanese_font() {
+        for ch in "们这说爱欢乐钢华东".chars() {
+            assert_ne!(Borrowed::default().source(ch), Source::Japanese, "{ch}");
         }
     }
 

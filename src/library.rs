@@ -245,10 +245,11 @@ impl Library {
     pub fn rename(&mut self, id: &str, title: Option<&str>, composer: Option<&str>) {
         let tidy = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect::<String>();
         if let Some(p) = self.piece_mut(id) {
-            if let Some(title) = title.map(tidy).filter(|t| !t.is_empty()) {
+            // a shipped name left as it reads keeps following the language
+            if let Some(title) = title.map(tidy).filter(|t| !t.is_empty() && *t != p.display_title()) {
                 p.title = title;
             }
-            if let Some(composer) = composer.map(tidy) {
+            if let Some(composer) = composer.map(tidy).filter(|c| c != p.display_subtitle()) {
                 p.subtitle = composer;
             }
         }
