@@ -11,6 +11,7 @@ use macroquad::miniquad::date::now;
 
 use super::{fall_back, file_name, patterns, your_picture, App, Screen};
 use crate::extension::config_dir;
+use crate::i18n::say;
 use crate::library::{day_key, Library};
 use crate::registry::YOUR_PICTURE;
 use crate::settings::Settings;
@@ -65,10 +66,10 @@ fn unpack(data: &[u8], base: &Path) -> Result<(), String> {
 /// is what was unpacked here a backup that can be read?
 fn is_whole(folder: &Path) -> Result<(), String> {
     let read = |name: &str| std::fs::read_to_string(folder.join(name));
-    let library = read(LIBRARY).map_err(|_| "it isn't a backup of Utakey".to_string())?;
-    serde_json::from_str::<Library>(&library).map_err(|_| "the library in it can't be read".to_string())?;
+    let library = read(LIBRARY).map_err(|_| say("it isn't a backup of Utakey").to_string())?;
+    serde_json::from_str::<Library>(&library).map_err(|_| say("the library in it can't be read").to_string())?;
     if let Ok(settings) = read(SETTINGS) {
-        serde_json::from_str::<Settings>(&settings).map_err(|_| "the settings in it can't be read".to_string())?;
+        serde_json::from_str::<Settings>(&settings).map_err(|_| say("the settings in it can't be read").to_string())?;
     }
     Ok(())
 }
@@ -83,8 +84,8 @@ impl App {
     /// ask where the backup should go, and make it
     pub fn back_up(&mut self) {
         let name = format!("Utakey {}.zip", day_key(now()));
-        let ask = rfd::FileDialog::new().add_filter("Backup", &["zip"]).set_file_name(name);
-        if let Some(to) = ask.set_title("Where should the backup go?").save_file() {
+        let ask = rfd::FileDialog::new().add_filter(say("Backup"), &["zip"]).set_file_name(name);
+        if let Some(to) = ask.set_title(say("Where should the backup go?")).save_file() {
             self.or_say(|app| app.back_up_to(&to));
         }
     }
@@ -93,14 +94,14 @@ impl App {
         self.keep_song();
         self.flush();
         let made = pack(&config_dir()).and_then(|data| std::fs::write(to, data).map_err(|e| e.to_string()));
-        made.map_err(|why| format!("The backup couldn't be made: {why}"))?;
-        self.say(format!("Everything of yours is in “{}”", file_name(to)));
+        made.map_err(|why| crate::say!("The backup couldn't be made: {why}", why = why))?;
+        self.say(crate::say!("Everything of yours is in “{file}”", file = file_name(to)));
         Ok(())
     }
 
     /// ask which backup it is; the card that comes next asks whether you mean it
     pub fn choose_backup(&mut self) {
-        if let Some(from) = rfd::FileDialog::new().add_filter("Backup", &["zip"]).set_title("Which backup?").pick_file() {
+        if let Some(from) = rfd::FileDialog::new().add_filter(say("Backup"), &["zip"]).set_title(say("Which backup?")).pick_file() {
             self.card = Some(crate::cards::Card::Restore(from));
         }
     }
@@ -108,10 +109,10 @@ impl App {
     /// Everything is as it was in a backup. What there is now is backed up
     /// itself first, so that nothing is lost by it.
     pub fn restore(&mut self, from: &Path) -> Result<(), String> {
-        let failed = |why: String| format!("“{}” can't be restored: {why}", file_name(from));
+        let failed = |why: String| crate::say!("“{file}” can't be restored: {why}", file = file_name(from), why = why);
         let size = std::fs::metadata(from).map_err(|e| failed(e.to_string()))?.len();
         if size > utaext::LARGEST {
-            return Err(failed("it is too large".into()));
+            return Err(failed(say("it is too large").into()));
         }
         let data = std::fs::read(from).map_err(|e| failed(e.to_string()))?;
         // nothing may be open that would write itself down again afterwards
@@ -120,10 +121,10 @@ impl App {
         }
         self.show_pieces();
         self.flush();
-        self.keep_backup().map_err(|why| failed(format!("what is here now couldn't be backed up first: {why}")))?;
+        self.keep_backup().map_err(|why| failed(crate::say!("what is here now couldn't be backed up first: {why}", why = why)))?;
         unpack(&data, &config_dir()).map_err(failed)?;
         self.read_again();
-        self.say("Your backup is restored");
+        self.say(say("Your backup is restored"));
         Ok(())
     }
 
@@ -151,6 +152,13 @@ impl App {
         new.input_device.clone_from(&before.input_device);
         new.output_device.clone_from(&before.output_device);
         new.window = before.window;
+
+        // The restored language counts at once. Reading extensions again here
+        // keeps their problem words in it too, before what is yours below is
+        // added back to the registry.
+        if self.settings.language != before.language {
+            self.language_changed();
+        }
 
         self.registry.patterns.retain(|p| p.origin != "user");
         patterns::yours().into_iter().for_each(|p| self.registry.add_pattern(p));

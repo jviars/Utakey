@@ -9,6 +9,7 @@ use std::sync::Arc;
 use rustysynth::SoundFont;
 
 use super::{file_name, title_from_filename, App};
+use crate::i18n::say;
 use crate::extension::config_dir;
 use crate::pianos::{self, Download, Piano};
 use crate::registry::{Registry, SoundDef, SoundSource, OWN_SOUND};
@@ -80,15 +81,15 @@ impl App {
     pub fn add_sound(&mut self, from: &Path) -> Result<(), String> {
         let name = file_name(from);
         if !is_sound(from) {
-            return Err(format!("“{name}” isn't a SoundFont. Those end in .sf2"));
+            return Err(crate::say!("“{name}” isn't a SoundFont. Those end in .sf2", name = name));
         }
         // a web page saved under that name is not kept
         if !begins_as_sound(from) {
-            return Err(format!("“{name}” is damaged, or isn't a SoundFont"));
+            return Err(crate::say!("“{name}” is damaged, or isn't a SoundFont", name = name));
         }
         let to = yours().join(&name);
         let kept = std::fs::create_dir_all(yours()).and_then(|()| if from == to { Ok(0) } else { std::fs::copy(from, &to) });
-        kept.map_err(|why| format!("“{name}” couldn't be copied: {why}"))?;
+        kept.map_err(|why| crate::say!("“{name}” couldn't be copied: {why}", name = name, why = why))?;
         let sound = your_sound(to);
         self.settings.sound_id = sound.id.clone();
         // the same name may stand for another file now
@@ -105,7 +106,7 @@ impl App {
             return;
         }
         if let Err(why) = std::fs::remove_file(path) {
-            return self.say(format!("It couldn't be deleted: {why}"));
+            return self.say(crate::say!("It couldn't be deleted: {why}", why = why));
         }
         self.registry.sounds.retain(|s| s.id != id);
         if self.settings.sound_id == id {
@@ -145,9 +146,9 @@ impl App {
                     self.sounds.now_id.clear();
                     self.registry.add_sound(sound);
                     self.unsaved = true;
-                    self.say(format!("“{}” is your piano now", piano.name));
+                    self.say(crate::say!("“{name}” is your piano now", name = piano.display_name()));
                 }
-                Err(why) => self.say(format!("“{}” couldn't be downloaded: {why}", piano.name)),
+                Err(why) => self.say(crate::say!("“{name}” couldn't be downloaded: {why}", name = piano.display_name(), why = why)),
             }
         }
     }
@@ -168,7 +169,7 @@ impl App {
         let read = match &self.sounds.coming {
             Some((id, coming)) if *id == wanted => match coming.try_recv() {
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Err("it couldn't be read".into()),
+                Err(TryRecvError::Disconnected) => Err(say("it couldn't be read").into()),
                 Ok(read) => read,
             },
             _ => match self.registry.sound(&wanted).map(|s| s.source.clone()) {
@@ -186,7 +187,7 @@ impl App {
             Ok(sound) => (self.sounds.now, self.sounds.now_id) = (sound, wanted),
             Err(why) => {
                 eprintln!("could not use the sound {wanted}: {why}");
-                self.say("That sound can't be played. The app reads plain .sf2 SoundFonts");
+                self.say(say("That sound can't be played. The app reads plain .sf2 SoundFonts"));
                 // back to what plays now, which is there for certain
                 let now = self.sounds.now_id.clone();
                 self.settings.sound_id = if self.registry.sound(&now).is_some() { now } else { OWN_SOUND.into() };

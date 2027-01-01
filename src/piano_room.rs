@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use macroquad::prelude::*;
 
+use crate::i18n::say;
 use crate::app::{piano_of, App};
 use crate::chords::{name_held, MIXED};
 use crate::chrome::ROW;
@@ -19,7 +20,7 @@ use crate::render::piano::{draw_keyboard, KeyLight, KeyWords, PianoLayout};
 use crate::render::theme::theme;
 use crate::render::words::Weight;
 use crate::reverb::Room;
-use crate::studio::page::KEEP;
+use crate::studio::page::keep_label;
 use crate::ui::{draw_icon, Face, Icon, Lights, Ui};
 
 /// how fast notes rise, in points a second
@@ -82,12 +83,12 @@ impl PianoRoom {
     pub fn head(&self, app: &mut App, pane: &mut Pane, ui: &mut Ui, x: f32, end: f32) {
         let listening: Vec<&str> = app.input.listening().collect();
         let (dot, said) = match listening.as_slice() {
-            [] => (theme().idle, "No MIDI keyboard found. Plug one in and it works at once".to_string()),
-            [one] => (theme().accent, format!("“{one}” is connected")),
-            many => (theme().accent, format!("{} keyboards are connected", many.len())),
+            [] => (theme().idle, say("No MIDI keyboard found. Plug one in and it works at once").to_string()),
+            [one] => (theme().accent, crate::say!("“{name}” is connected", name = one)),
+            many => (theme().accent, crate::say!("{n} keyboards are connected", n = many.len())),
         };
-        ui.text("Piano", x, ROW + 2.0, 24.0, Weight::Semi, 1.0);
-        let keep_w = ui.button_width(None, KEEP);
+        ui.text(say("Piano"), x, ROW + 2.0, 24.0, Weight::Semi, 1.0);
+        let keep_w = ui.button_width(None, keep_label());
         let keeps = app.memory.has_music() && end - x > 640.0;
         let room = end - x - 60.0 - if keeps { keep_w + 20.0 } else { 0.0 };
         let said = ui.fonts.fit(&said, 13.0, Weight::Regular, room);
@@ -101,7 +102,7 @@ impl PianoRoom {
         if ui.icon(end - 17.0, ROW, Icon::Tune) {
             pane.open(Tab::Sound);
         }
-        if keeps && ui.button(Rect::new(end - 48.0 - keep_w, ROW - 19.0, keep_w, 38.0), None, KEEP, Face::Plain) {
+        if keeps && ui.button(Rect::new(end - 48.0 - keep_w, ROW - 19.0, keep_w, 38.0), None, keep_label(), Face::Plain) {
             app.keep_playing();
         }
     }
@@ -202,13 +203,14 @@ impl PianoRoom {
             for (i, sound) in sounds.iter().enumerate() {
                 let here = i == chosen;
                 let about = match (here && app.sound_is_coming(), piano_of(sound)) {
-                    (true, _) => "Loading".to_string(),
-                    (_, Some(piano)) => piano.about.to_string(),
-                    _ if sound.origin == "builtin" => "Comes with the app".into(),
-                    _ if sound.origin == "user" => "Yours".into(),
+                    (true, _) => say("Loading").to_string(),
+                    (_, Some(piano)) => piano.display_about().to_string(),
+                    _ if sound.origin == "builtin" => say("Comes with the app").into(),
+                    _ if sound.origin == "user" => say("Yours").into(),
                     _ => app.extensions.iter().find(|e| e.id == sound.origin).map(|e| e.name.clone()).unwrap_or_default(),
                 };
-                let card = Card { build: Some(Build::of(&format!("{} {about}", sound.name))), name: &sound.name, about: &about, chosen: here, ..Card::default() };
+                let instrument = piano_of(sound).map_or(sound.name.clone(), |piano| format!("{} {}", sound.name, piano.about));
+                let card = Card { build: Some(Build::of(&instrument)), name: sound.display_name(), about: &about, chosen: here, ..Card::default() };
                 if card.draw(ui, place(i), window) && !here {
                     app.settings.sound_id = sound.id.clone();
                     app.unsaved = true;
@@ -217,17 +219,17 @@ impl PianoRoom {
             for (i, piano) in offers.iter().enumerate() {
                 let coming = app.downloading(piano).map(|d| d.progress());
                 let about = match coming {
-                    None => format!("{}, {}", piano.about, piano.megabytes()),
-                    Some(Some(part)) => format!("Downloading, {:.0}%", (part * 100.0).floor()),
-                    Some(None) => "Unpacking".into(),
+                    None => crate::say!("{about}, {size}", about = piano.display_about(), size = piano.megabytes()),
+                    Some(Some(part)) => crate::say!("Downloading, {percent}%", percent = crate::i18n::fixed((part * 100.0).floor(), 0)),
+                    Some(None) => say("Unpacking").into(),
                 };
                 let icon = if coming.is_some() { Icon::Close } else { Icon::Fetch };
-                let card = Card { build: Some(Build::of(&format!("{} {}", piano.name, piano.about))), name: piano.name, about: &about, icon: Some(icon), part: coming.map(|c| c.unwrap_or(1.0)), ..Card::default() };
+                let card = Card { build: Some(Build::of(&format!("{} {}", piano.name, piano.about))), name: piano.display_name(), about: &about, icon: Some(icon), part: coming.map(|c| c.unwrap_or(1.0)), ..Card::default() };
                 if card.draw(ui, place(sounds.len() + i), window) {
                     if coming.is_some() { app.stop_downloading(piano) } else { app.download_piano(piano) }
                 }
             }
-            let card = Card { name: "Add your own", about: "Any SoundFont file", icon: Some(Icon::Plus), ..Card::default() };
+            let card = Card { name: say("Add your own"), about: say("Any SoundFont file"), icon: Some(Icon::Plus), ..Card::default() };
             if card.draw(ui, place(count - 1), window) {
                 add_sound(app);
             }
@@ -308,9 +310,9 @@ impl PianoRoom {
         let there = self.calm;
         let Some(sound) = app.registry.sound(&app.settings.sound_id).cloned() else { return };
         let size = (room / 28.0).clamp(20.0, 34.0);
-        let name = ui.fonts.fit(&sound.name, size, Weight::Semi, room - 160.0);
+        let name = ui.fonts.fit(sound.display_name(), size, Weight::Semi, room - 160.0);
         ui.centred(&name, cx, cy - 14.0, size, Weight::Semi, there);
-        let how = if app.settings.virtual_piano { "Play a MIDI keyboard, the letters on this one, or click the keys" } else { "Play a MIDI keyboard, or click the keys" };
+        let how = if app.settings.virtual_piano { say("Play a MIDI keyboard, the letters on this one, or click the keys") } else { say("Play a MIDI keyboard, or click the keys") };
         ui.centred(&ui.fonts.fit(how, 14.0, Weight::Regular, room - 40.0), cx, cy + 22.0, 14.0, Weight::Regular, SOFT * there);
         if there > 0.6 && app.registry.sounds.len() > 1 {
             let half = ui.fonts.width(&name, size, Weight::Semi) / 2.0 + 34.0;
@@ -355,7 +357,7 @@ impl PianoRoom {
         if !crowded {
             let at = Rect::new(right.x + right.w - touch_w, y + 44.0, touch_w, 34.0);
             let about = app.settings.touch.about();
-            ui.text("Touch", at.x, y + 32.0, 13.0, Weight::Regular, SOFT);
+            ui.text(say("Touch"), at.x, y + 32.0, 13.0, Weight::Regular, SOFT);
             if ui.fonts.width(about, 13.0, Weight::Regular) < at.w - 50.0 {
                 ui.text_right(about, at.x + at.w, y + 32.0, 13.0, Weight::Regular, SOFT);
             }
@@ -368,7 +370,7 @@ impl PianoRoom {
         if let Some(open) = swell {
             let w = (right.w - touch_w - 24.0).min(180.0);
             let right = Rect::new(right.x + right.w - touch_w - 24.0 - w, y, w, FOOT);
-            if let Some(v) = labelled(ui, "swell", "Swell", &format!("{:.0}%", open as f32 / 1.27), Rect::new(right.x, y, w, FOOT), open as f32 / 127.0) {
+            if let Some(v) = labelled(ui, "swell", say("Swell"), &crate::i18n::percent(open as f32 / 1.27), Rect::new(right.x, y, w, FOOT), open as f32 / 127.0) {
                 app.input.push(Input::Dial(crate::input::Dial::Expression, (v * 127.0).round() as u8));
             }
         }
@@ -379,14 +381,14 @@ impl PianoRoom {
         let w = ((at.w - gap * 2.0) / 3.0).min(180.0);
         let cell = |i: f32| Rect::new(at.x + (w + gap) * i, at.y, w, at.h);
         let volume = app.settings.volume;
-        if let Some(v) = labelled(ui, "room-volume", "Volume", &format!("{:.0}%", volume * 100.0), cell(0.0), volume) {
+        if let Some(v) = labelled(ui, "room-volume", say("Volume"), &crate::i18n::percent(volume * 100.0), cell(0.0), volume) {
             app.settings.volume = (v * 100.0).round() / 100.0;
             app.audio.set_volume(app.settings.volume);
             app.unsaved = true;
         }
         let tone = app.settings.tone;
-        let said = if tone == 0.0 { "As it is".into() } else { format!("{:.0}% {}", tone.abs() * 100.0, if tone < 0.0 { "warmer" } else { "brighter" }) };
-        if let Some(v) = labelled(ui, "room-tone", "Tone", &said, cell(1.0), (tone + 1.0) / 2.0) {
+        let said = if tone == 0.0 { say("As it is").into() } else if tone < 0.0 { crate::say!("{percent}% warmer", percent = crate::i18n::fixed(tone.abs() * 100.0, 0)) } else { crate::say!("{percent}% brighter", percent = crate::i18n::fixed(tone.abs() * 100.0, 0)) };
+        if let Some(v) = labelled(ui, "room-tone", say("Tone"), &said, cell(1.0), (tone + 1.0) / 2.0) {
             // it is easy to find the middle again
             let v = v * 2.0 - 1.0;
             app.settings.tone = if v.abs() < 0.07 { 0.0 } else { (v * 100.0).round() / 100.0 };
@@ -394,8 +396,8 @@ impl PianoRoom {
         }
         let (room, amount) = (app.settings.room, app.settings.reverb);
         let amount = if room == Room::None { 0.0 } else { amount };
-        let said = if amount == 0.0 { "None".into() } else { format!("{:.0}%", amount * 100.0) };
-        if let Some(v) = labelled(ui, "room-reverb", "Reverb", &said, cell(2.0), amount) {
+        let said = if amount == 0.0 { say("None").into() } else { crate::say!("{percent}%", percent = crate::i18n::fixed(amount * 100.0, 0)) };
+        if let Some(v) = labelled(ui, "room-reverb", say("Reverb"), &said, cell(2.0), amount) {
             app.settings.reverb = (v * 100.0).round() / 100.0;
             if room == Room::None && v > 0.0 {
                 app.settings.room = Room::default();
@@ -409,10 +411,16 @@ impl PianoRoom {
     fn feet(&mut self, app: &mut App, ui: &mut Ui, cx: f32, y: f32) {
         let hands = &app.hands;
         let down = [hands.soft, hands.sostenuto as u8 * 127, hands.pedal].map(|v| v as f32 / 127.0);
-        for (i, name) in ["Soft", "Middle", "Sustain"].into_iter().enumerate() {
+        let names = [say("Soft"), say("Middle"), say("Sustain")];
+        let widths = names.map(|name| ui.fonts.width(name, 12.5, Weight::Regular));
+        let apart = widths
+            .windows(2)
+            .map(|pair| pair[0] / 2.0 + pair[1] / 2.0 + 10.0)
+            .fold(62.0, f32::max);
+        for (i, name) in names.into_iter().enumerate() {
             let at = &mut self.pedals[i];
             *at = towards(*at, down[i], ui.step(), 40.0);
-            let mid = cx + (i as f32 - 1.0) * 62.0;
+            let mid = cx + (i as f32 - 1.0) * apart;
             let spot = Rect::new(mid - 29.0, y - 6.0, 58.0, 84.0);
             let hover = ui.glow(spot, Lights::Hover, ui.hovering(spot));
             // it gives way under the foot

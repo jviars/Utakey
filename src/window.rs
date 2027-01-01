@@ -175,6 +175,31 @@ pub fn show_menus(menus: &[Menu]) {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn feign_ime_marked(text: &str) {
+    system::feign_ime_marked(text);
+}
+
+#[cfg(target_os = "macos")]
+pub fn feign_ime_commit(text: &str) {
+    system::feign_ime_commit(text);
+}
+
+#[cfg(target_os = "macos")]
+pub fn feign_ime_cancel() {
+    system::feign_ime_cancel();
+}
+
+#[cfg(target_os = "macos")]
+pub fn feign_key(code: u16, modifiers: u8) {
+    system::feign_key(code, modifiers);
+}
+
+#[cfg(target_os = "macos")]
+pub fn select_input_source(id: &str) -> bool {
+    system::select_input_source(id)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

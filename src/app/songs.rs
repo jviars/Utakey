@@ -359,7 +359,7 @@ impl App {
                     return Err("a tempo is 20 to 400 beats a minute, and a song has 1 to 10000 bars".into());
                 }
                 let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
-                let mut song = Song::new(if title.trim().is_empty() { "New song" } else { title.trim() }, tempo, metre, bars as Tick);
+                let mut song = Song::new(if title.trim().is_empty() { crate::i18n::say("New song") } else { title.trim() }, tempo, metre, bars as Tick);
                 if let Some(key) = key {
                     song.key = key_called(&key)?;
                 }

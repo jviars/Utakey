@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use macroquad::miniquad::CursorIcon;
 use macroquad::prelude::*;
 
+use crate::i18n::say;
 use crate::app::studio::GRIDS;
 use crate::app::App;
 use crate::chords::Key;
@@ -797,8 +798,9 @@ impl Lanes {
         // ---- the side ----
         let gutter = Rect::new(rect.x, rect.y, GUTTER, rect.h);
         draw_rectangle(gutter.x, gutter.y, gutter.w, gutter.h, theme().page);
-        for (name, lane) in [("Parts", place.parts), ("Chords", place.chords), ("Loud", place.loud), ("Pedal", place.pedal)] {
-            ui.centred(name, gutter.x + gutter.w / 2.0, lane.y + lane.h / 2.0, 11.5, Weight::Medium, SOFT);
+        for (name, lane) in [(say("Parts"), place.parts), (say("Chords"), place.chords), (say("Loud"), place.loud), (say("Pedal"), place.pedal)] {
+            let size = 11.5 * (gutter.w * 0.88 / ui.fonts.width(name, 11.5, Weight::Medium)).min(1.0);
+            ui.centred(name, gutter.x + gutter.w / 2.0, lane.y + lane.h / 2.0, size, Weight::Medium, SOFT);
             draw_rectangle(gutter.x, lane.y, gutter.w, 1.0, theme().line);
         }
         draw_rectangle(x, place.parts.y, w, 1.0, theme().line);

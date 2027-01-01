@@ -85,6 +85,51 @@ fn kind_called(text: &str) -> Option<u8> {
     KINDS.iter().position(|k| k.written.replace('♭', "b") == plain).map(|i| i as u8)
 }
 
+/// a chord quality for reading, with each English source visible to the
+/// translation tables
+fn kind_display(name: &'static str) -> &'static str {
+    match name {
+        "major" => crate::i18n::say("major"),
+        "minor" => crate::i18n::say("minor"),
+        "seventh" => crate::i18n::say("seventh"),
+        "minor seventh" => crate::i18n::say("minor seventh"),
+        "major seventh" => crate::i18n::say("major seventh"),
+        "diminished" => crate::i18n::say("diminished"),
+        "diminished seventh" => crate::i18n::say("diminished seventh"),
+        "half-diminished" => crate::i18n::say("half-diminished"),
+        "augmented" => crate::i18n::say("augmented"),
+        "suspended fourth" => crate::i18n::say("suspended fourth"),
+        "suspended second" => crate::i18n::say("suspended second"),
+        "sixth" => crate::i18n::say("sixth"),
+        "minor sixth" => crate::i18n::say("minor sixth"),
+        "ninth" => crate::i18n::say("ninth"),
+        "minor ninth" => crate::i18n::say("minor ninth"),
+        "major ninth" => crate::i18n::say("major ninth"),
+        "seventh suspended fourth" => crate::i18n::say("seventh suspended fourth"),
+        other => other,
+    }
+}
+
+/// an interval in the ordinary English capitalization, apart from chord
+/// qualities of the same words
+fn interval_display(name: &'static str) -> &'static str {
+    match name {
+        "octave" => crate::i18n::say("Octave"),
+        "minor second" => crate::i18n::say("Minor second"),
+        "major second" => crate::i18n::say("Major second"),
+        "minor third" => crate::i18n::say("Minor third"),
+        "major third" => crate::i18n::say("Major third"),
+        "perfect fourth" => crate::i18n::say("Perfect fourth"),
+        "tritone" => crate::i18n::say("Tritone"),
+        "perfect fifth" => crate::i18n::say("Perfect fifth"),
+        "minor sixth" => crate::i18n::say("Minor sixth"),
+        "major sixth" => crate::i18n::say("Major sixth"),
+        "minor seventh" => crate::i18n::say("Minor seventh"),
+        "major seventh" => crate::i18n::say("Major seventh"),
+        other => other,
+    }
+}
+
 impl Chord {
     pub const fn new(root: u8, kind: u8) -> Chord {
         Chord { root, kind, bass: None }
@@ -136,10 +181,20 @@ impl Chord {
         format!("{}{}{bass}", names[self.root as usize % 12], self.kind().written)
     }
 
-    /// "C major over E"
+    /// "C major over E", stable English for files and extensions
     pub fn whole(&self, names: &Names) -> String {
         let bass = self.bass.map(|b| format!(" over {}", names[b as usize % 12])).unwrap_or_default();
         format!("{} {}{bass}", names[self.root as usize % 12], self.kind().name)
+    }
+
+    /// the whole chord name as people reading the interface see it
+    pub fn display_whole(&self, names: &Names) -> String {
+        let root = names[self.root as usize % 12];
+        let kind = kind_display(self.kind().name);
+        match self.bass {
+            Some(bass) => crate::say!("{root} {kind} over {bass}", root = root, kind = kind, bass = names[bass as usize % 12]),
+            None => crate::say!("{root} {kind}", root = root, kind = kind),
+        }
     }
 
     /// as one would hold it, around the C below middle C, the bass below it
@@ -335,8 +390,16 @@ impl Key {
         }
     }
 
+    /// the stable English name extensions and files use
     pub fn name(&self) -> String {
         format!("{} {}", self.names()[self.tonic as usize % 12], if self.minor { "minor" } else { "major" })
+    }
+
+    /// the name as people reading the interface see it
+    pub fn display_name(&self) -> String {
+        let written = self.names()[self.tonic as usize % 12];
+        let tonic = if crate::i18n::current() == crate::i18n::Language::Japanese { crate::labels::japanese_written_name(written) } else { written.to_string() };
+        if self.minor { crate::say!("{tonic} minor", tonic = tonic) } else { crate::say!("{tonic} major", tonic = tonic) }
     }
 
     /// with both sevenths where it is minor
@@ -504,11 +567,8 @@ pub fn name_held(pitches: &[u8], names: &Names) -> Option<(String, String)> {
     let classes = pitches.iter().fold(0, |set: Notes, p| set | 1 << (p % 12));
     if let ([other], 2) = (rest, classes.count_ones()) {
         let apart = other - lowest;
-        let mut interval = INTERVALS[apart as usize % 12].to_string();
-        interval[..1].make_ascii_uppercase();
-        if (13..24).contains(&apart) {
-            interval += " and an octave";
-        }
+        let interval = INTERVALS[apart as usize % 12];
+        let interval = if (13..24).contains(&apart) { crate::say!("{interval} and an octave", interval = interval_display(interval)) } else { interval_display(interval).to_string() };
         return Some((format!("{} {}", names[lowest as usize % 12], names[*other as usize % 12]), interval));
     }
     let all: Vec<Chord> = (0..ALL).map(chord_at).collect();
@@ -521,7 +581,7 @@ pub fn name_held(pitches: &[u8], names: &Names) -> Option<(String, String)> {
     let doubt = |c: &Chord| (c.root != lowest % 12) as u8 as f32 + c.kind().doubt;
     let chord = found.into_iter().min_by(|a, b| doubt(a).total_cmp(&doubt(b)))?;
     let chord = Chord { bass: Some(lowest % 12).filter(|l| *l != chord.root), ..*chord };
-    Some((chord.short(names), chord.whole(names)))
+    Some((chord.short(names), chord.display_whole(names)))
 }
 
 #[cfg(test)]

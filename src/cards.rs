@@ -7,6 +7,7 @@ use macroquad::prelude::*;
 use serde_json::Value;
 
 use crate::app::incoming::{is_music, kind_of, music_in, of_no_use, Arrived, FileKind};
+use crate::i18n::say;
 use crate::app::{file_name, in_a_row, App, Screen};
 use crate::exercises::{Exercise, Family};
 use crate::extension::{is_extension, Action, Extension, Source};
@@ -62,8 +63,8 @@ pub struct Wish {
 }
 
 impl Card {
-    pub fn takes(app: &App, piece: &str) -> Card {
-        Card::Takes(Takes::of(app, piece))
+    pub fn takes(piece: &str) -> Card {
+        Card::Takes(Takes::of(piece))
     }
 }
 
@@ -116,7 +117,7 @@ fn take_in(app: &mut App, files: Vec<PathBuf>, opens: bool) {
     let (folders, mut files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.is_dir() && !is_extension(f));
     let inside: Vec<PathBuf> = folders.iter().flat_map(|f| music_in(f)).collect();
     // what could not be used is said last, or good news would cover it up
-    let mut refused = (inside.is_empty() && !folders.is_empty()).then(|| format!("There is no music in “{}”", file_name(&folders[0])));
+    let mut refused = (inside.is_empty() && !folders.is_empty()).then(|| crate::say!("There is no music in “{folder}”", folder = file_name(&folders[0])));
     // many are added quietly, one after the other
     if !inside.is_empty() || files.iter().filter(|f| is_music(f)).count() > 1 {
         let (music, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| is_music(f));
@@ -211,7 +212,7 @@ impl Place {
 
 /// how tall a paragraph will be
 fn tall(ui: &Ui, text: &str, size: f32, room: f32) -> f32 {
-    ui.fonts.wrap(text, size, Weight::Regular, room).len() as f32 * (size * 1.45).round() + size * 0.3
+    ui.fonts.wrap(text, size, Weight::Regular, room).len() as f32 * crate::i18n::line_step(size) + size * 0.3
 }
 
 /// two buttons along the foot of a card: `Some(true)` for the second
@@ -244,7 +245,7 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
             }
         },
         Card::Act { extension, mut wish, mut chosen } => {
-            let title = app.library.piece(&wish.piece).filter(|_| wish.action.is_for_a_piece()).map(|p| p.title.clone()).unwrap_or_default();
+            let title = app.library.piece(&wish.piece).filter(|_| wish.action.is_for_a_piece()).map(|p| p.display_title().to_string()).unwrap_or_default();
             match act(ui, place, &mut wish, &mut chosen, &title) {
                 None => Some(Card::Act { extension, wish, chosen }),
                 Some(yes) => {
@@ -256,8 +257,8 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
             }
         }
         Card::RemoveExtension(extension) => {
-            let words = "Its files are deleted from this app. A file you added it from stays where it is, and so does what it wrote down for you, in case you add it again.";
-            match question(ui, place, &format!("Remove {}?", extension.name), words, "Keep it", "Remove") {
+            let words = say("Its files are deleted from this app. A file you added it from stays where it is, and so does what it wrote down for you, in case you add it again.");
+            match question(ui, place, &crate::say!("Remove {extension}?", extension = extension.name), words, say("Keep it"), say("Remove")) {
                 None => Some(Card::RemoveExtension(extension)),
                 Some(yes) => {
                     if yes {
@@ -269,8 +270,8 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
         }
         Card::RemovePiece(piece) => {
             let entry = app.library.piece(&piece)?;
-            let words = "Its grades, bookmarks and practice time go with it, and so does the app's own copy. A file you added it from stays where it is.";
-            match question(ui, place, &format!("Remove “{}”?", entry.title), words, "Keep it", "Remove") {
+            let words = say("Its grades, bookmarks and practice time go with it, and so does the app's own copy. A file you added it from stays where it is.");
+            match question(ui, place, &crate::say!("Remove “{title}”?", title = entry.display_title()), words, say("Keep it"), say("Remove")) {
                 None => Some(Card::RemovePiece(piece)),
                 Some(yes) => {
                     if yes {
@@ -281,8 +282,8 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
             }
         }
         Card::Restore(file) => {
-            let words = "Your pieces, songs, recordings, grades and settings here give way to those in the backup. What is here now is backed up first, into the folder “backups” among the app's files.";
-            match question(ui, place, &format!("Restore “{}”?", file_name(&file)), words, "Leave it", "Restore") {
+            let words = say("Your pieces, songs, recordings, grades and settings here give way to those in the backup. What is here now is backed up first, into the folder “backups” among the app's files.");
+            match question(ui, place, &crate::say!("Restore “{file}”?", file = file_name(&file)), words, say("Leave it"), say("Restore")) {
                 None => Some(Card::Restore(file)),
                 Some(yes) => {
                     if yes {
@@ -322,7 +323,7 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
                 app.card.take()
             }
         },
-        Card::NameSong { song, mut title } => match rename(ui, place, &mut [("rename-title", "Title", &mut title)]) {
+        Card::NameSong { song, mut title } => match rename(ui, place, &mut [("rename-title", say("Title"), &mut title)]) {
             None => Some(Card::NameSong { song, title }),
             Some(yes) => {
                 if yes {
@@ -332,7 +333,7 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
                 None
             }
         },
-        Card::Rename { piece, mut title, mut composer } => match rename(ui, place, &mut [("rename-title", "Title", &mut title), ("rename-composer", "Composer", &mut composer)]) {
+        Card::Rename { piece, mut title, mut composer } => match rename(ui, place, &mut [("rename-title", say("Title"), &mut title), ("rename-composer", say("Composer"), &mut composer)]) {
             None => Some(Card::Rename { piece, title, composer }),
             Some(yes) => {
                 if yes {
@@ -350,16 +351,16 @@ fn draw(app: &mut App, ui: &mut Ui, place: Place, card: Card) -> Option<Card> {
 fn new_song(ui: &mut Ui, place: Place, kinds: &str) -> Option<bool> {
     let inner = place.inner(500.0);
     let (card, x) = place.card(ui, inner, 330.0);
-    ui.text("New song", x, card.y + 46.0, 20.0, Weight::Semi, 1.0);
+    ui.text(say("New song"), x, card.y + 46.0, 20.0, Weight::Semi, 1.0);
     let away = ui.icon(card.x + card.w - 36.0, card.y + 39.0, Icon::Close);
     let drop = Rect::new(x, card.y + 74.0, inner, 224.0);
     drop_zone(ui, drop);
     let (cx, y) = (drop.x + drop.w / 2.0, drop.y);
     draw_icon(Icon::Fetch, cx, y + 50.0, 30.0, ui.ink(1.0));
-    ui.centred(&format!("Drop a {kinds} file here"), cx, y + 94.0, 15.0, Weight::Medium, 1.0);
-    ui.centred("It goes into your library, with sheet music and falling notes.", cx, y + 118.0, 13.0, Weight::Regular, SOFT);
-    let w = ui.button_width(None, "Choose a file");
-    let choose = ui.button(Rect::new(cx - w / 2.0, y + 152.0, w, 40.0), None, "Choose a file", Face::Primary) || ui.clicked(drop);
+    ui.centred(&crate::say!("Drop a {kinds} file here", kinds = kinds), cx, y + 94.0, 15.0, Weight::Medium, 1.0);
+    ui.centred(say("It goes into your library, with sheet music and falling notes."), cx, y + 118.0, 13.0, Weight::Regular, SOFT);
+    let w = ui.button_width(None, say("Choose a file"));
+    let choose = ui.button(Rect::new(cx - w / 2.0, y + 152.0, w, 40.0), None, say("Choose a file"), Face::Primary) || ui.clicked(drop);
     if choose { Some(true) } else { away.then_some(false) }
 }
 
@@ -370,7 +371,7 @@ fn choose_exercise(app: &mut App, ui: &mut Ui, place: Place, exercise: &mut Exer
     // closer together where the window is low
     let row = ((place.sh - 16.0 - 68.0 - 200.0) / 4.0).clamp(66.0, 78.0);
     let (card, x) = place.card(ui, inner, 68.0 + 4.0 * row + 200.0);
-    ui.text("Scales and exercises", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    ui.text(say("Scales and exercises"), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
     let mut y = card.y + 68.0;
     let half = (inner - 16.0) / 2.0;
     let mut pick = |label: &str, x: f32, y: f32, w: f32, names: &[&str], now: usize| {
@@ -379,33 +380,36 @@ fn choose_exercise(app: &mut App, ui: &mut Ui, place: Place, exercise: &mut Exer
     };
     let family = exercise.kind.family();
     let at = Family::ALL.iter().position(|f| *f == family).unwrap_or(0);
-    if let Some(i) = pick("What", x, y, inner, &Family::ALL.map(Family::name), at) {
+    if let Some(i) = pick(say("What"), x, y, inner, &Family::ALL.map(Family::name), at) {
         exercise.kind = exercise.kind.within(Family::ALL[i]);
     }
     y += row;
     let kinds = exercise.kind.family().kinds();
     let at = kinds.iter().position(|k| *k == exercise.kind).unwrap_or(0);
-    if let Some(i) = pick("Which", x, y, inner, &kinds.iter().map(|k| k.name()).collect::<Vec<_>>(), at) {
+    if let Some(i) = pick(say("Which"), x, y, inner, &kinds.iter().map(|k| k.name()).collect::<Vec<_>>(), at) {
         exercise.kind = kinds[i];
     }
     y += row;
-    if let Some(i) = pick("Key", x, y, inner, &Exercise::roots(exercise.kind), exercise.root) {
+    let roots = Exercise::roots(exercise.kind);
+    let root_names = if crate::i18n::current() == crate::i18n::Language::Japanese { roots.map(crate::labels::japanese_written_name) } else { roots.map(str::to_string) };
+    let root_names = root_names.iter().map(String::as_str).collect::<Vec<_>>();
+    if let Some(i) = pick(say("Key"), x, y, inner, &root_names, exercise.root) {
         exercise.root = i;
     }
     y += row;
-    let hands = [(HandChoice::Both, "Both"), (HandChoice::Left, "Left"), (HandChoice::Right, "Right")];
+    let hands = [(HandChoice::Both, say("Both")), (HandChoice::Left, say("Left")), (HandChoice::Right, say("Right"))];
     let at = hands.iter().position(|(hand, _)| *hand == exercise.hands).unwrap_or(0);
     let stretches = exercise.kind.family() != Family::Five;
-    if let Some(i) = pick("Hands", x, y, if stretches { half } else { inner }, &hands.map(|(_, name)| name), at) {
+    if let Some(i) = pick(say("Hands"), x, y, if stretches { half } else { inner }, &hands.map(|(_, name)| name), at) {
         exercise.hands = hands[i].0;
     }
     if stretches {
-        if let Some(i) = pick("Octaves", x + half + 16.0, y, half, &["1", "2", "3", "4"], exercise.octaves as usize - 1) {
+        if let Some(i) = pick(say("Octaves"), x + half + 16.0, y, half, &["1", "2", "3", "4"], exercise.octaves as usize - 1) {
             exercise.octaves = i as u8 + 1;
         }
     }
     y += row + 4.0;
-    for (name, right, other) in [("Right hand", true, HandChoice::Left), ("Left hand", false, HandChoice::Right)] {
+    for (name, right, other) in [(say("Right hand"), true, HandChoice::Left), (say("Left hand"), false, HandChoice::Right)] {
         let steps = exercise.steps(right);
         let up: Vec<String> = steps[..=steps.len() / 2].iter().map(|s| s.finger.to_string()).collect();
         let strength = if exercise.hands == other { 0.3 } else { 1.0 };
@@ -418,11 +422,11 @@ fn choose_exercise(app: &mut App, ui: &mut Ui, place: Place, exercise: &mut Exer
         y += 22.0;
     }
     let shown = app.settings.note_labels == LabelKind::FingerHints;
-    if ui.switch(Rect::new(x, y + 8.0, inner, 38.0), "Write the fingers on the notes", shown) {
+    if ui.switch(Rect::new(x, y + 8.0, inner, 38.0), say("Write the fingers on the notes"), shown) {
         app.settings.note_labels = if shown { LabelKind::None } else { LabelKind::FingerHints };
         app.look_changed();
     }
-    answer(ui, card, "Cancel", "Play it")
+    answer(ui, card, say("Cancel"), say("Play it"))
 }
 
 /// the ground of a place to drop files on
@@ -476,23 +480,23 @@ fn allow(ui: &mut Ui, place: Place, extension: &Extension, again: bool) -> Optio
     let mut may: Vec<&str> = Vec::new();
     if let Some(program) = &extension.program {
         may.extend(program.capabilities.iter().map(|c| c.meaning()));
-        may.extend(program.online.then_some("Use the internet"));
+        may.extend(program.online.then_some(say("Use the internet")));
     }
     let warning = match extension.source {
-        _ if again => "It has been updated and can do more now than when you turned it on, so it asks again.",
-        Source::Shipped => "It comes with the player and runs beside it as a program of its own. You can turn it off again at any time.",
-        _ => "It runs its own program on this computer, able to do anything an app you open can do. Turn it on only if you trust where it came from.",
+        _ if again => say("It has been updated and can do more now than when you turned it on, so it asks again."),
+        Source::Shipped => say("It comes with the player and runs beside it as a program of its own. You can turn it off again at any time."),
+        _ => say("It runs its own program on this computer, able to do anything an app you open can do. Turn it on only if you trust where it came from."),
     };
     let inner = place.inner(460.0);
     // closer together where the window is low
     let rest = 66.0 + tall(ui, warning, 14.0, inner) + 8.0 + 34.0 + 98.0;
     let line = ((place.sh - 16.0 - rest) / may.len().max(1) as f32).clamp(20.0, 28.0);
     let (card, x) = place.card(ui, inner, if may.is_empty() { rest - 34.0 } else { rest + may.len() as f32 * line });
-    let title = ui.fonts.fit(&format!("Turn on {}?", extension.name), 20.0, Weight::Semi, inner);
+    let title = ui.fonts.fit(&crate::say!("Turn on {extension}?", extension = extension.name), 20.0, Weight::Semi, inner);
     ui.text(&title, x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
     let mut y = ui.paragraph(warning, x, card.y + 66.0, inner, 14.0, SOFT) + 14.0;
     if !may.is_empty() {
-        ui.text("In the player it can", x, y + 14.0, 14.0, Weight::Semi, 1.0);
+        ui.text(say("In the player it can"), x, y + 14.0, 14.0, Weight::Semi, 1.0);
         y += 28.0;
         for what in may {
             disc(x + 4.0, y + 10.0, 2.5, ui.ink(1.0));
@@ -500,7 +504,7 @@ fn allow(ui: &mut Ui, place: Place, extension: &Extension, again: bool) -> Optio
             y += line;
         }
     }
-    answer(ui, card, "Not now", "Turn it on")
+    answer(ui, card, say("Not now"), say("Turn it on"))
 }
 
 /// An integration's own card: a name, a sentence, the files it is done with
@@ -550,8 +554,8 @@ fn act(ui: &mut Ui, place: Place, wish: &mut Wish, chosen: &mut [Value], piece: 
     }
     // there is nothing to start without a file
     let without = files > 0.0 && wish.files.is_empty();
-    let go = if without { "Choose a file" } else if action.button.is_empty() { "Start" } else { &action.button };
-    let mut said = answer(ui, card, "Cancel", go);
+    let go = if without { say("Choose a file") } else if action.button.is_empty() { say("Start") } else { &action.button };
+    let mut said = answer(ui, card, say("Cancel"), go);
     if without && said == Some(true) {
         (choose, said) = (true, None);
     }
@@ -579,7 +583,7 @@ fn the_files(ui: &mut Ui, takes: &[String], files: &mut Vec<PathBuf>, x: f32, y:
         drop_zone(ui, drop);
         let cx = x + w / 2.0;
         draw_icon(Icon::Fetch, cx, y + 42.0, 26.0, ui.ink(1.0));
-        ui.centred("Drop a file here", cx, y + 82.0, 15.0, Weight::Medium, 1.0);
+        ui.centred(say("Drop a file here"), cx, y + 82.0, 15.0, Weight::Medium, 1.0);
         ui.centred(&kinds(takes), cx, y + 105.0, 13.0, Weight::Regular, SOFT);
         return ui.clicked(drop);
     }
@@ -596,7 +600,7 @@ fn the_files(ui: &mut Ui, takes: &[String], files: &mut Vec<PathBuf>, x: f32, y:
         }
     }
     if files.len() > LINES {
-        ui.text(&format!("and {} more", files.len() - LINES), x, y + LINES as f32 * 54.0 + 12.0, 13.0, Weight::Regular, SOFT);
+        ui.text(&crate::say!("and {n} more", n = files.len() - LINES), x, y + LINES as f32 * 54.0 + 12.0, 13.0, Weight::Regular, SOFT);
     }
     if let Some(i) = gone {
         files.remove(i);
@@ -612,7 +616,7 @@ fn kinds(takes: &[String]) -> String {
 fn rename(ui: &mut Ui, place: Place, fields: &mut [(&str, &str, &mut String)]) -> Option<bool> {
     let inner = place.inner(460.0);
     let (card, x) = place.card(ui, inner, 152.0 + 80.0 * fields.len() as f32);
-    ui.text("Rename", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    ui.text(say("Rename"), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
     // Enter says yes, but not on the frame it only finished a field
     let enter = keys::pressed(KeyCode::Enter);
     let mut y = card.y + 72.0;
@@ -621,7 +625,7 @@ fn rename(ui: &mut Ui, place: Place, fields: &mut [(&str, &str, &mut String)]) -
         ui.text_field(id, Rect::new(x, y + 24.0, inner, 42.0), value, "", None);
         y += 80.0;
     }
-    if enter { Some(true) } else { answer(ui, card, "Cancel", "Save") }
+    if enter { Some(true) } else { answer(ui, card, say("Cancel"), say("Save")) }
 }
 
 /// The best grade, the time put in and how far you have got, then every graded
@@ -629,14 +633,12 @@ fn rename(ui: &mut Ui, place: Place, fields: &mut [(&str, &str, &mut String)]) -
 /// what you have managed in it so far, in a line. Empty before there is any
 fn feats(piece: &PieceEntry) -> String {
     let mut told = Vec::new();
-    match piece.finishes {
-        0 => {}
-        1 => told.push("Played whole once".to_string()),
-        n => told.push(format!("Played whole {n} times")),
+    if piece.finishes > 0 {
+        told.push(crate::say!("Played whole {n} times", n = piece.finishes));
     }
-    told.extend(piece.fastest.map(|speed| format!("Clean at {} speed", percent(speed))));
+    told.extend(piece.fastest.map(|speed| crate::say!("Clean at {speed} speed", speed = percent(speed))));
     if piece.longest_run > 1 {
-        told.push(format!("{} notes in a row", piece.longest_run));
+        told.push(crate::say!("{n} notes in a row", n = piece.longest_run));
     }
     told.join("  ·  ")
 }
@@ -648,23 +650,23 @@ fn progress(ui: &mut Ui, place: Place, piece: &PieceEntry) -> bool {
     let feats = feats(piece);
     let more = if feats.is_empty() { 0.0 } else { 30.0 };
     let (card, x) = place.card(ui, inner, more + if none { 386.0 } else { 520.0 });
-    ui.text("Progress", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
-    let about = piece.level.map_or(piece.title.clone(), |hard| format!("{}, {}", piece.title, level::word(hard).to_lowercase()));
+    ui.text(say("Progress"), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    let about = piece.level.map_or(piece.display_title().to_string(), |hard| crate::say!("{title}, {level}", title = piece.display_title(), level = level::word(hard).to_lowercase()));
     ui.text(&ui.fonts.fit(&about, 14.0, Weight::Regular, inner), x, card.y + 72.0, 14.0, Weight::Regular, SOFT);
     ui.text_right(&describe_last_played(piece.last_played, miniquad::date::now()), x + inner, card.y + 48.0, 13.0, Weight::Regular, SOFT);
 
     let (bar, share) = reached(piece);
     let (minutes, days) = piece.practised();
     let figures = [
-        ("Best grade", piece.best().map_or("None yet".into(), |a| a.grade.clone()), piece.best().map_or(String::new(), |a| format!("{} right", percent(a.accuracy)))),
-        ("Practice time", fmt_hours_minutes(minutes), match days {
+        (say("Best grade"), piece.best().map_or(say("None yet").into(), |a| a.grade.clone()), piece.best().map_or(String::new(), |a| crate::say!("{share} right", share = percent(a.accuracy)))),
+        (say("Practice time"), fmt_hours_minutes(minutes), match days {
             // earlier versions only counted all the pieces together
-            0 => "Counted from now on".into(),
-            _ if minutes < 0.5 => "Less than a minute so far".into(),
-            1 => "On 1 day".into(),
-            n => format!("On {n} days"),
+            0 => say("Counted from now on").into(),
+            _ if minutes < 0.5 => say("Less than a minute so far").into(),
+            1 => say("On 1 day").into(),
+            n => crate::say!("On {n} days", n = n),
         }),
-        ("Reached", percent(share), bar),
+        (say("Reached"), percent(share), bar),
     ];
     let y = card.y + 118.0;
     let column = inner / 3.0;
@@ -679,15 +681,15 @@ fn progress(ui: &mut Ui, place: Place, piece: &PieceEntry) -> bool {
         ui.text(&ui.fonts.fit(&feats, 14.0, Weight::Regular, inner), x, y + 91.0, 14.0, Weight::Regular, 1.0);
     }
     let y = y + 104.0 + more;
-    ui.text("Notes you got right", x, y, 14.0, Weight::Semi, 1.0);
+    ui.text(say("Notes you got right"), x, y, 14.0, Weight::Semi, 1.0);
     let plot = Rect::new(x + 48.0, y + 24.0, inner - 58.0, PLOT);
     if none {
-        let words = "Play it to the end in Melody, Rhythm or Recital, and the result shows here. The next one goes beside it.";
+        let words = say("Play it to the end in Melody, Rhythm or Recital, and the result shows here. The next one goes beside it.");
         ui.paragraph(words, x, y + 12.0, inner, 14.0, SOFT);
     } else {
         passes(ui, plot, &piece.attempts, (x + inner, y));
     }
-    ui.button(Rect::new(x, card.y + card.h - 72.0, inner, 40.0), None, "Done", Face::Primary)
+    ui.button(Rect::new(x, card.y + card.h - 72.0, inner, 40.0), None, say("Done"), Face::Primary)
 }
 
 /// every graded pass, oldest first, each as far from the next. The words beside
@@ -723,11 +725,13 @@ fn passes(ui: &mut Ui, plot: Rect, passes: &[Attempt], words_at: (f32, f32)) {
     let now = miniquad::date::now();
     let when = |i: usize| describe_last_played(Some(passes[i].date), now);
     let pass = &passes[shown];
-    let mut mode = pass.mode.clone();
-    if let Some(first) = mode.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    let words = format!("{}: {}, graded {} in {mode}", when(shown), percent(pass.accuracy), pass.grade);
+    let mode = match pass.mode.as_str() {
+        "melody" => say("Melody practice"),
+        "rhythm" => say("Rhythm practice"),
+        "recital" => say("Recital"),
+        _ => say("Watch"),
+    };
+    let words = crate::say!("{when}: {share}, graded {grade} in {mode}", when = when(shown), share = percent(pass.accuracy), grade = pass.grade, mode = mode);
     ui.text_right(&words, words_at.0, words_at.1, 13.0, Weight::Regular, SOFT);
     let below = plot.y + plot.h + 22.0;
     if last > 0 && when(0) != when(last) {
@@ -739,7 +743,7 @@ fn passes(ui: &mut Ui, plot: Rect, passes: &[Attempt], words_at: (f32, f32)) {
 /// a share in whole percent; all of it only when it is
 fn percent(share: f32) -> String {
     let rounded = (share * 100.0).round();
-    format!("{:.0}%", if share < 1.0 { rounded.min(99.0) } else { rounded })
+    crate::i18n::percent(if share < 1.0 { rounded.min(99.0) } else { rounded })
 }
 
 /// how a film is coming along
@@ -748,21 +752,21 @@ fn filming(app: &mut App, ui: &mut Ui, place: Place) {
     let (along, left, name) = (shoot.along(), shoot.seconds_left(), shoot.title.clone());
     let inner = place.inner(460.0);
     let (card, x) = place.card(ui, inner, 250.0);
-    ui.text("Making the video", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+    ui.text(say("Making the video"), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
     ui.text(&ui.fonts.fit(&name, 14.0, Weight::Regular, inner), x, card.y + 76.0, 14.0, Weight::Regular, SOFT);
     let y = card.y + 108.0;
     fill(x, y, inner, 6.0, 3.0, theme().edge);
     fill(x, y, (inner * along).max(6.0), 6.0, 3.0, theme().ink);
     let words = match left {
-        _ if along >= 1.0 => "Finishing".to_string(),
-        None => "Getting ready".into(),
-        Some(s) if s < 60.0 => "Less than a minute left".into(),
-        Some(s) if s < 120.0 => "About a minute left".into(),
-        Some(s) => format!("About {:.0} minutes left", s / 60.0),
+        _ if along >= 1.0 => say("Finishing").to_string(),
+        None => say("Getting ready").into(),
+        Some(s) if s < 60.0 => say("Less than a minute left").into(),
+        Some(s) if s < 120.0 => say("About a minute left").into(),
+        Some(s) => crate::say!("About {n} minutes left", n = crate::i18n::fixed(s / 60.0, 0)),
     };
     ui.text(&words, x, y + 32.0, 13.0, Weight::Regular, SOFT);
-    ui.text_right(&format!("{:.0}%", along * 100.0), x + inner, y + 32.0, 13.0, Weight::Regular, 1.0);
-    if ui.button(Rect::new(x, card.y + card.h - 72.0, inner, 40.0), None, "Stop", Face::Plain) {
+    ui.text_right(&(crate::i18n::percent(along * 100.0)), x + inner, y + 32.0, 13.0, Weight::Regular, 1.0);
+    if ui.button(Rect::new(x, card.y + card.h - 72.0, inner, 40.0), None, say("Stop"), Face::Plain) {
         app.stop_filming();
     }
 }

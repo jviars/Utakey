@@ -1,6 +1,6 @@
 //! Setting type. Sharps, flats and naturals come from the music font, since
-//! the interface font hasn't got them. Neither has it Japanese, Korean, Greek
-//! and so on, which come from a font the computer has already.
+//! the interface font hasn't got them. Japanese comes from the fonts bundled
+//! for it; Korean, Greek and so on come from a font the computer has already.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -21,11 +21,15 @@ pub enum Weight {
 pub const REGULAR: &[u8] = include_bytes!("../../assets/fonts/inter-v21-latin-regular.ttf");
 pub const MEDIUM: &[u8] = include_bytes!("../../assets/fonts/inter-v21-latin-500.ttf");
 pub const MUSIC: &[u8] = include_bytes!("../../assets/Bravura.otf");
+pub const JP_REGULAR: &[u8] = include_bytes!("../../assets/fonts/noto-sans-jp-regular.otf");
+pub const JP_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/noto-sans-jp-medium.otf");
 
 #[derive(Clone)]
 pub struct Fonts {
     regular: Font,
     medium: Font,
+    jp_regular: Font,
+    jp_medium: Font,
     pub music: Font,
     borrowed: Rc<RefCell<Borrowed>>,
 }
@@ -35,6 +39,8 @@ pub struct Fonts {
 enum Source {
     Ours,
     Music,
+    /// the Japanese font that comes with the app
+    Japanese,
     /// which of the computer's own fonts
     Theirs(usize),
 }
@@ -95,6 +101,9 @@ impl Borrowed {
         }
         if is_accidental(ch) {
             return Source::Music;
+        }
+        if is_japanese(ch) {
+            return Source::Japanese;
         }
         if let Some(known) = self.known.get(&ch) {
             return *known;
@@ -216,6 +225,24 @@ fn is_accidental(c: char) -> bool {
     matches!(c, '♯' | '♭' | '♮')
 }
 
+/// kana, kanji and the punctuation that belongs with them. Japanese and
+/// Chinese share many of these; while Japanese is the only CJK language the
+/// app has, they are always drawn with Japanese shapes rather than whichever
+/// system font happens to be first.
+fn is_japanese(c: char) -> bool {
+    matches!(c as u32,
+        0x3000..=0x30ff
+        | 0x3400..=0x4dbf
+        | 0x4e00..=0x9fff
+        | 0xf900..=0xfaff
+        | 0xff00..=0xff9f
+    )
+}
+
+fn has_japanese(text: &str) -> bool {
+    text.chars().any(is_japanese)
+}
+
 /// the text in stretches that share a font
 fn runs<'a>(text: &'a str, borrowed: &RefCell<Borrowed>) -> Vec<(&'a str, Source)> {
     let mut borrowed = borrowed.borrow_mut();
@@ -234,13 +261,14 @@ fn runs<'a>(text: &'a str, borrowed: &RefCell<Borrowed>) -> Vec<(&'a str, Source
 impl Fonts {
     pub fn load() -> Fonts {
         let ours = |bytes| load(bytes).expect("a bundled font must load");
-        Fonts { regular: ours(REGULAR), medium: ours(MEDIUM), music: ours(MUSIC), borrowed: Rc::default() }
+        Fonts { regular: ours(REGULAR), medium: ours(MEDIUM), jp_regular: ours(JP_REGULAR), jp_medium: ours(JP_MEDIUM), music: ours(MUSIC), borrowed: Rc::default() }
     }
 
     fn face(&self, source: Source, weight: Weight) -> Font {
         let theirs = match source {
             Source::Ours => None,
             Source::Music => return self.music.clone(),
+            Source::Japanese => return if weight == Weight::Regular { self.jp_regular.clone() } else { self.jp_medium.clone() },
             Source::Theirs(which) => self.borrowed.borrow_mut().font(which),
         };
         theirs.unwrap_or_else(|| match weight {
@@ -255,13 +283,13 @@ impl Fonts {
             .into_iter()
             .map(|(run, source)| measure_text(run, Some(&self.face(source, weight)), font_size, font_scale).width)
             .sum();
-        set + closer(size, weight) * text.chars().count() as f32
+        set + if has_japanese(text) { 0.0 } else { closer(size, weight) * text.chars().count() as f32 }
     }
 
     /// `y` is the line the letters stand on. Returns how wide the text was
     pub fn draw(&self, text: &str, x: f32, y: f32, size: f32, weight: Weight, color: Color) -> f32 {
         let (font_size, font_scale) = raster(size);
-        let closer = closer(size, weight);
+        let closer = if has_japanese(text) { 0.0 } else { closer(size, weight) };
         let mut at = x;
         for (run, source) in runs(text, &self.borrowed) {
             // accidentals are drawn around their middle, letters above the line
@@ -270,7 +298,8 @@ impl Fonts {
             let kind = match source {
                 Source::Ours => (weight != Weight::Regular) as usize,
                 Source::Music => MUSIC_KIND,
-                Source::Theirs(which) => MUSIC_KIND + 1 + which,
+                Source::Japanese => MUSIC_KIND + 1,
+                Source::Theirs(which) => MUSIC_KIND + 2 + which,
             };
             let set = |run: &str, at: f32| Letters { text: run.into(), font: font.clone(), kind, at: vec2(at, y - lift), raster: (font_size, font_scale), color }.set();
             if weight != Weight::Semi {
@@ -309,13 +338,50 @@ impl Fonts {
 
     /// the text broken into lines no wider than `room`
     pub fn wrap(&self, text: &str, size: f32, weight: Weight, room: f32) -> Vec<String> {
-        let mut lines: Vec<String> = Vec::new();
-        for word in text.split_whitespace() {
-            let longer = lines.last().map(|line| format!("{line} {word}")).filter(|line| self.width(line, size, weight) <= room);
-            match (longer, lines.last_mut()) {
-                (Some(longer), Some(line)) => *line = longer,
-                _ => lines.push(word.to_string()),
+        if !has_japanese(text) {
+            let mut lines: Vec<String> = Vec::new();
+            for word in text.split_whitespace() {
+                let longer = lines.last().map(|line| format!("{line} {word}")).filter(|line| self.width(line, size, weight) <= room);
+                match (longer, lines.last_mut()) {
+                    (Some(longer), Some(line)) => *line = longer,
+                    _ => lines.push(word.to_string()),
+                }
             }
+            return lines;
+        }
+
+        // Japanese has no spaces between words. Unicode's line-break rules
+        // break between characters where that is allowed, and keep closing
+        // punctuation and small kana with what came before them.
+        let points: Vec<usize> = unicode_linebreak::linebreaks(text).map(|(at, _)| at).collect();
+        let mut lines = Vec::new();
+        let mut start = 0;
+        while start < text.len() {
+            while text[start..].chars().next().is_some_and(char::is_whitespace) {
+                start += text[start..].chars().next().map_or(0, char::len_utf8);
+                if start >= text.len() {
+                    return lines;
+                }
+            }
+            let mut best = None;
+            let mut first = None;
+            for &end in points.iter().filter(|end| **end > start) {
+                if first.is_none() {
+                    first = Some(end);
+                }
+                let piece = text[start..end].trim_end();
+                if !piece.is_empty() && self.width(piece, size, weight) <= room {
+                    best = Some(end);
+                } else if !piece.is_empty() {
+                    break;
+                }
+            }
+            let Some(end) = best.or(first) else { break };
+            let line = text[start..end].trim_end();
+            if !line.is_empty() {
+                lines.push(line.to_string());
+            }
+            start = end;
         }
         lines
     }
@@ -340,9 +406,32 @@ mod tests {
     }
 
     #[test]
+    fn the_bundled_japanese_fonts_open_and_cover_it() {
+        for font in [JP_REGULAR, JP_MEDIUM] {
+            let face = ttf_parser::Face::parse(font, 0).expect("the bundled Japanese font parses");
+            for ch in "練習します。ピアノ漢字かなカナ".chars() {
+                assert!(face.glyph_index(ch).is_some(), "the font has no {ch}");
+                assert_eq!(Borrowed::default().source(ch), Source::Japanese);
+            }
+        }
+    }
+
+    #[test]
+    fn japanese_never_breaks_away_from_closing_marks() {
+        let text = "ピアノを（練習）します。でも、小さいゃは前です";
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text).map(|(at, _)| at).collect();
+        for mark in "。、）ゃ".chars() {
+            let at = text.find(mark).unwrap();
+            assert!(!breaks.contains(&at), "breaks before {mark}: {breaks:?}");
+        }
+        let open = text.find('（').unwrap() + '（'.len_utf8();
+        assert!(!breaks.contains(&open), "breaks just after （: {breaks:?}");
+    }
+
+    #[test]
     #[cfg(target_os = "macos")]
     fn letters_we_lack_are_borrowed() {
-        for word in ["それでも世界は美しい", "사랑", "Дождь", "春江花月夜", "Dvořák"] {
+        for word in ["사랑", "Дождь", "Dvořák"] {
             let borrowed = RefCell::<Borrowed>::default();
             for ch in word.chars().filter(|c| !c.is_ascii() && *c != 'á') {
                 assert!(matches!(borrowed.borrow_mut().source(ch), Source::Theirs(_)), "nothing has {ch}");

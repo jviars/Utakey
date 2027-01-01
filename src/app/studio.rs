@@ -12,6 +12,7 @@ use macroquad::prelude::miniquad;
 use serde_json::{json, Value};
 
 use super::{file_name, App, Place, Reply};
+use crate::i18n::say;
 use crate::audio::{record, Clock, Lead, Manner, Take};
 use crate::chords::Key;
 use crate::input::Input;
@@ -189,9 +190,9 @@ impl App {
 
     /// what you played last, as a song. `None` if you haven't played anything
     pub fn keep_playing(&mut self) -> Option<String> {
-        let song = song_of(&self.memory.last(), "What I played")?;
+        let song = song_of(&self.memory.last(), say("What I played"))?;
         let id = self.add_song(song);
-        self.say("What you played is a song now");
+        self.say(say("What you played is a song now"));
         Some(id)
     }
 
@@ -252,7 +253,7 @@ impl App {
         self.studio.forget_removed();
         self.studio.remove(id);
         self.removed_song = Some(id.into());
-        self.tell(format!("“{title}” is removed"), Reply::UndoSong);
+        self.tell(crate::say!("“{title}” is removed", title = title), Reply::UndoSong);
     }
 
     pub(super) fn bring_song_back(&mut self) {
@@ -517,17 +518,17 @@ impl App {
     // ---- what comes out of it ----
 
     pub fn song_to_midi(&mut self, to: &Path) -> Result<(), String> {
-        let work = self.work().ok_or("No song is open in the Studio")?;
-        std::fs::write(to, work.song().midi()).map_err(|why| format!("“{}” couldn't be written: {why}", file_name(to)))?;
-        self.say(format!("“{}” is saved", file_name(to)));
+        let work = self.work().ok_or(say("No song is open in the Studio"))?;
+        std::fs::write(to, work.song().midi()).map_err(|why| crate::say!("“{name}” couldn't be written: {why}", name = file_name(to), why = why))?;
+        self.say(crate::say!("“{name}” is saved", name = file_name(to)));
         Ok(())
     }
 
     /// The song as you hear it. That takes a moment, so it is done on the side.
     pub fn song_to_sound(&mut self, to: &Path) -> Result<(), String> {
-        let work = self.work().ok_or("No song is open in the Studio")?;
+        let work = self.work().ok_or(say("No song is open in the Studio"))?;
         if self.rendering.is_some() {
-            return Err("Another sound file is still being made".into());
+            return Err(say("Another sound file is still being made").into());
         }
         let score: Score = work.seen().score.clone();
         let (font, voicing) = (self.sounds.now.clone(), self.settings.voicing((self.settings.room, self.settings.reverb)));
@@ -540,7 +541,7 @@ impl App {
             let _ = tx.send(made);
         });
         self.rendering = Some(Rendering { to: to.into(), done, asked: None });
-        self.say("Making the sound file…");
+        self.say(say("Making the sound file…"));
         Ok(())
     }
 
@@ -556,7 +557,7 @@ impl App {
         let name = file_name(to);
         let end = match done.try_recv() {
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("it stopped halfway".into()),
+            Err(TryRecvError::Disconnected) => Err(say("it stopped halfway").into()),
             Ok(end) => end,
         };
         if let Some((by, id)) = asked {
@@ -564,17 +565,17 @@ impl App {
         }
         self.rendering = None;
         self.say(match end {
-            Ok(()) => format!("“{name}” is saved"),
-            Err(why) => format!("“{name}” couldn't be made: {why}"),
+            Ok(()) => crate::say!("“{name}” is saved", name = name),
+            Err(why) => crate::say!("“{name}” couldn't be made: {why}", name = name, why = why),
         });
     }
 
     /// among your pieces, to practise it
     pub fn song_to_piece(&mut self) -> Result<String, String> {
-        let work = self.work().ok_or("No song is open in the Studio")?;
+        let work = self.work().ok_or(say("No song is open in the Studio"))?;
         let (data, title) = (work.song().midi(), work.song().title.clone());
         let id = self.import_bytes(&data, &title, title.clone())?;
-        self.say(format!("“{title}” is among your pieces"));
+        self.say(crate::say!("“{title}” is among your pieces", title = title));
         Ok(id)
     }
 }
@@ -607,7 +608,7 @@ mod tests {
             let pitch = 60 + (i % 5) as u8;
             played.extend([(at, key(pitch, true)), (at, key(43, true)), (at + Duration::from_millis(400), key(pitch, false)), (at + Duration::from_millis(400), key(43, false))]);
         }
-        let song = song_of(&played, "Mine").unwrap();
+        let song = song_of(&played, say("Mine")).unwrap();
         assert_eq!((song.notes.len(), song.bpm_at(0)), (32, 100.0));
         let score = song.score();
         assert!((score.notes[2].t - 0.6).abs() < 0.002 && (score.notes[2].d - 0.4).abs() < 0.003);

@@ -12,7 +12,7 @@ use miniquad::CursorIcon;
 
 use crate::keys;
 use crate::motion::{settle, towards};
-use crate::render::gfx::{alpha, clip, disc, fade, fill, mix, ring, rounded, shadow, stroke, Shape};
+use crate::render::gfx::{alpha, clip, disc, fade, fill, mix, pixels_per_point, ring, rounded, shadow, stroke, Shape};
 use crate::render::palette::SOFT;
 use crate::render::words::{Fonts, Weight};
 use crate::render::theme::theme;
@@ -76,6 +76,11 @@ pub struct Ui {
     /// the field being typed in, and whether it was there in this frame
     focus: Option<String>,
     focus_seen: bool,
+    /// where its caret is in window points this frame, for the input method
+    ime_at: Option<(i32, i32)>,
+    /// what the window system was last told
+    ime_shown: Option<(i32, i32)>,
+    ime_enabled: bool,
     typed: String,
     /// the field is to be copied, and emptied as well if this is true
     copies: Option<bool>,
@@ -245,6 +250,12 @@ impl Ui {
             active: None,
             focus: None,
             focus_seen: false,
+            ime_at: None,
+            ime_shown: None,
+            // Windows starts with an input-method context associated. Until a
+            // field is focused the first frame must actively disassociate it,
+            // or Japanese typing would still swallow the piano keys.
+            ime_enabled: true,
             typed: String::new(),
             copies: None,
             erase_in: 0.0,
@@ -283,6 +294,7 @@ impl Ui {
         // would all pour into the next field
         self.typed = keys::letters();
         self.copies = None;
+        self.ime_at = None;
     }
 
     /// put what was copied into the field being typed in
@@ -301,6 +313,22 @@ impl Ui {
     }
 
     pub fn end(&mut self) {
+        // The small window in which kana become kanji belongs to the system.
+        // Windows and macOS have it in the window library; Linux still answers
+        // these calls as a no-op, so this is already right where it gains it.
+        // While no field is focused, piano keys must not go into it.
+        let wanted = if self.focus.is_some() { self.ime_at } else { None };
+        if wanted.is_some() != self.ime_enabled {
+            miniquad::window::set_ime_enabled(wanted.is_some());
+            self.ime_enabled = wanted.is_some();
+        }
+        if wanted != self.ime_shown {
+            if let Some((x, y)) = wanted {
+                miniquad::window::set_ime_position(x, y);
+            }
+            self.ime_shown = wanted;
+        }
+
         // whatever wasn't drawn is forgotten
         self.lit.retain(|_, (_, seen)| std::mem::take(seen));
         // a field that is gone would keep the keyboard to itself
@@ -434,7 +462,7 @@ impl Ui {
 
     /// as many lines as it takes; returns where the next thing can go
     pub fn paragraph(&self, text: &str, x: f32, y: f32, room: f32, size: f32, strength: f32) -> f32 {
-        let step = (size * 1.45).round();
+        let step = crate::i18n::line_step(size);
         let lines = self.fonts.wrap(text, size, Weight::Regular, room);
         for (i, line) in lines.iter().enumerate() {
             self.text(line, x, y + size + i as f32 * step, size, Weight::Regular, strength);
@@ -648,7 +676,8 @@ impl Ui {
     /// a line of words with a switch at its end; the whole line can be clicked
     pub fn switch(&mut self, rect: Rect, label: &str, on: bool) -> bool {
         let cy = (rect.y + rect.h / 2.0).round();
-        self.text(label, rect.x, cy + 5.0, 14.0, Weight::Regular, 1.0);
+        let label = self.fonts.fit(label, 14.0, Weight::Regular, (rect.w - 56.0).max(0.0));
+        self.text(&label, rect.x, cy + 5.0, 14.0, Weight::Regular, 1.0);
         let track = Rect::new((rect.x + rect.w - 40.0).round(), cy - 12.0, 40.0, 24.0);
         let shape = Shape::new(track, 12.0);
         // on is black, off is white with a dark knob: never two greys
@@ -755,21 +784,46 @@ impl Ui {
         }
         let room = rect.x + rect.w - x - if value.is_empty() { 12.0 } else { 38.0 };
         // the end of a long search matters more than its start
+        let preedit = if focused { miniquad::window::ime_preedit().unwrap_or_default() } else { String::new() };
+        let mut pre_shown = preedit.as_str();
+        let mut pre_width = self.fonts.width(pre_shown, 14.0, Weight::Regular);
         let mut shown = value.as_str();
-        while self.fonts.width(shown, 14.0, Weight::Regular) > room {
-            let mut rest = shown.chars();
-            rest.next();
-            shown = rest.as_str();
+        while self.fonts.width(shown, 14.0, Weight::Regular) + pre_width > room {
+            if shown.is_empty() {
+                if pre_shown.is_empty() {
+                    break;
+                }
+                let mut rest = pre_shown.chars();
+                rest.next();
+                pre_shown = rest.as_str();
+                pre_width = self.fonts.width(pre_shown, 14.0, Weight::Regular);
+            } else {
+                let mut rest = shown.chars();
+                rest.next();
+                shown = rest.as_str();
+            }
         }
-        let w = self.text(shown, x, cy + 5.0, 14.0, Weight::Regular, 1.0);
-        if value.is_empty() {
+        let mut w = self.text(shown, x, cy + 5.0, 14.0, Weight::Regular, 1.0);
+        if !pre_shown.is_empty() {
+            // Cocoa does not draw the composition for a custom view. Show it
+            // where it will be committed, with the same kind of underline an
+            // ordinary text box gives it.
+            self.text(pre_shown, x + w, cy + 5.0, 14.0, Weight::Regular, 1.0);
+            draw_rectangle(x + w, cy + 7.0, pre_width, 1.0, self.ink(0.55));
+            w += pre_width;
+        }
+        if value.is_empty() && preedit.is_empty() {
             self.text(placeholder, x, cy + 5.0, 14.0, Weight::Regular, SOFT);
-        } else {
+        } else if !value.is_empty() {
             let clear = Rect::new(rect.x + rect.w - 36.0, rect.y, 36.0, rect.h);
             draw_icon(Icon::Close, clear.x + 18.0, cy, 14.0, self.ink(if self.hovering(clear) { 1.0 } else { SOFT }));
             if self.clicked(clear) {
                 value.clear();
             }
+        }
+        if focused {
+            let scale = pixels_per_point();
+            self.ime_at = Some((((x + w + 4.0) * scale).round() as i32, ((rect.y + rect.h + 4.0) * scale).round() as i32));
         }
         if focused && self.time.fract() < 0.55 {
             draw_rectangle(x + w + 1.0, cy - 9.0, 1.5, 18.0, self.ink(1.0));

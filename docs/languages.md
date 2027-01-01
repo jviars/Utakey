@@ -1,7 +1,8 @@
 # Spanish, Japanese and Mandarin: the plan
 
-Nothing of this is built. It is the order to build it in, what each step takes, and
-what has to be decided first.
+This was the plan before the work began. The groundwork and Japanese are now in the
+app; Spanish and Mandarin are not. What follows is kept as the plan for them, and
+for what around the app still has to be done.
 
 ## Decided
 

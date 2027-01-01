@@ -174,7 +174,7 @@ pub struct Colours {
 
 impl Colours {
     pub fn theme(&self) -> Result<Theme, String> {
-        let read = |name: &str, text: &str| hex_color(text.trim()).ok_or(format!("“{name}” must look like #0f0f10"));
+        let read = |name: &str, text: &str| hex_color(text.trim()).ok_or(crate::say!("“{name}” must look like #0f0f10", name = name));
         let maybe = |name: &str, text: &Option<String>| text.as_ref().map(|text| read(name, text)).transpose();
         let page = read("page", &self.page)?;
         let ink = maybe("ink", &self.ink)?.unwrap_or(if contrast(page, JET) > contrast(page, WHITE) { JET } else { rgb(0xF4F4F5) });
@@ -197,13 +197,13 @@ impl Colours {
         // the quieter words are the ink at two thirds
         for (name, ground) in [("page", page), ("side", theme.side), ("panel", theme.panel), ("chosen", theme.chosen)] {
             if contrast(mix(ground, ink, 0.62), ground) < 3.0 || contrast(ink, ground) < 6.0 {
-                return Err(format!("words couldn't be read on “{name}”. It must be much lighter or much darker than “ink”"));
+                return Err(crate::say!("words couldn't be read on “{name}”. It must be much lighter or much darker than “ink”", name = name));
             }
         }
         // the keys are ivory whatever the page is
         for (name, ground) in [("page", page), ("the white keys", WHITE)] {
             if apart(theme.accent, ground) < 0.3 {
-                return Err(format!("“accent” can't be told from {name}"));
+                return Err(crate::say!("“accent” can't be told from {name}", name = name));
             }
         }
         Ok(theme)

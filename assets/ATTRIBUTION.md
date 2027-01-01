@@ -54,8 +54,14 @@ The metronome isn't recorded. The app makes its clicks itself (`src/audio.rs`).
 `fonts/inter-v21-latin-*.ttf` — Inter, by Rasmus Andersson,
 https://rsms.me/inter — SIL Open Font License 1.1.
 
-Font files are the Google Fonts latin subsets. The OFL text is in
-`licenses/OFL-1.1.txt`; copyright belongs to the respective authors.
+`fonts/noto-sans-jp-*.otf` — Noto Sans JP, by the Noto Project authors,
+https://github.com/notofonts/noto-cjk — SIL Open Font License 1.1.
+The files are the unmodified Japanese subset builds `NotoSansJP-Regular.otf`
+and `NotoSansJP-Medium.otf`.
+
+Font files are the Google Fonts latin subsets and Noto Japanese subset builds.
+The OFL text is in `licenses/OFL-1.1.txt`; copyright belongs to the respective
+authors.
 
 ## Wallpapers
 

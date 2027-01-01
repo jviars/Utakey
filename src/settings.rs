@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::extension::{config_dir, follow};
+use crate::i18n::LanguageChoice;
 use crate::input::{Role, Touch};
 use crate::labels::LabelKind;
 use crate::practice::{HandChoice, PracticeMode};
@@ -88,6 +89,8 @@ pub enum Shading {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// the language of the interface, or the computer's own
+    pub language: LanguageChoice,
     pub wallpaper_id: String,
     pub shading: Shading,
     pub darken: f32,
@@ -219,6 +222,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            language: LanguageChoice::System,
             wallpaper_id: PAPER.into(),
             shading: Shading::Even,
             darken: 0.0,
@@ -363,6 +367,12 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_is_system_until_you_choose() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.language, crate::i18n::LanguageChoice::System);
+    }
 
     #[test]
     fn the_piece_comes_first_until_you_choose() {

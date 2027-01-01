@@ -10,6 +10,7 @@ use super::backup::is_backup;
 use super::sounding::is_sound;
 use super::{file_name, App};
 use crate::extension::is_extension;
+use crate::i18n::say;
 
 /// what is read as music without anybody's help
 pub const MUSIC: [&str; 6] = ["mid", "midi", "kar", "musicxml", "mxl", "xml"];
@@ -89,9 +90,9 @@ pub fn kind_of(path: &Path) -> Option<FileKind> {
 pub fn of_no_use(path: &Path) -> String {
     let name = file_name(path);
     match ending(path).as_str() {
-        "sf3" | "sfz" | "sfark" | "gig" | "dls" => format!("“{name}” can't be read. SoundFonts that end in .sf2 can"),
-        "webp" | "gif" | "heic" | "avif" | "bmp" | "tif" | "tiff" => format!("“{name}” can't be read. PNG and JPEG pictures can"),
-        _ => format!("The app has no use for “{name}”. It takes music, SoundFonts (.sf2), extensions (.utaext), pictures and its own backups"),
+        "sf3" | "sfz" | "sfark" | "gig" | "dls" => crate::say!("“{name}” can't be read. SoundFonts that end in .sf2 can", name = name),
+        "webp" | "gif" | "heic" | "avif" | "bmp" | "tif" | "tiff" => crate::say!("“{name}” can't be read. PNG and JPEG pictures can", name = name),
+        _ => crate::say!("The app has no use for “{name}”. It takes music, SoundFonts (.sf2), extensions (.utaext), pictures and its own backups", name = name),
     }
 }
 
@@ -121,16 +122,18 @@ pub fn music_in(folder: &Path) -> Vec<PathBuf> {
 
 /// what came of it, in words
 fn summary(added: usize, known: usize, failed: usize) -> String {
-    let pieces = |n: usize| if n == 1 { "1 piece".to_string() } else { format!("{n} pieces") };
-    let lost = match failed {
-        0 => String::new(),
-        1 => ". One file isn't music this app can read".into(),
-        n => format!(". {n} files aren't music this app can read"),
+    let base = match (added, known) {
+        (0, 0) => say("None of those files is music this app can read").into(),
+        (0, _) => say("You had all of these already").into(),
+        (n, _) => crate::say!("{n} pieces added to your library", n = n),
     };
-    match (added, known) {
-        (0, 0) => "None of those files is music this app can read".into(),
-        (0, _) => format!("You had all of these already{lost}"),
-        (n, _) => format!("{} added to your library{lost}", pieces(n)),
+    if added == 0 && known == 0 {
+        return base;
+    }
+    match failed {
+        0 => base,
+        1 => crate::say!("{summary}. One file isn't music this app can read", summary = base),
+        n => crate::say!("{summary}. {n} files aren't music this app can read", summary = base, n = n),
     }
 }
 
@@ -143,7 +146,7 @@ impl App {
         incoming.files.extend(files);
         let all = incoming.all;
         if all > 60 {
-            self.say(format!("Adding {all} files"));
+            self.say(crate::say!("Adding {n} files", n = all));
         }
     }
 
@@ -166,11 +169,15 @@ impl App {
             let Some(incoming) = &mut self.incoming else { return };
             let Some(file) = incoming.files.pop_front() else {
                 let Incoming { all, failed, before, .. } = *incoming;
-                let refused = incoming.refused.take().map(|why| format!(". {why}")).unwrap_or_default();
+                let refused = incoming.refused.take();
                 self.incoming = None;
                 self.library.save();
                 let added = self.library.pieces.len().saturating_sub(before);
-                return self.say(summary(added, (all - failed).saturating_sub(added), failed) + &refused);
+                let summary = summary(added, (all - failed).saturating_sub(added), failed);
+                return self.say(match refused {
+                    Some(why) => crate::say!("{first}. {second}", first = summary, second = why),
+                    None => summary,
+                });
             };
             if self.import_music(&file).is_err() {
                 if let Some(incoming) = &mut self.incoming {

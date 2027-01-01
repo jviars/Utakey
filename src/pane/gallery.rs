@@ -5,7 +5,8 @@
 use macroquad::prelude::*;
 
 use super::extensions::{actions, add, brings, flip, made_by, making, may, place, said, settings, tinted, View};
-use super::{plain, Page};
+use super::Page;
+use crate::i18n::say;
 use crate::app::App;
 use crate::chrome::ROW as TOP_ROW;
 use crate::extension::{Extension, Source};
@@ -72,7 +73,7 @@ impl Gallery {
     /// way back from the page of one
     pub fn head(&mut self, app: &mut App, ui: &mut Ui, x: f32, end: f32) {
         if app.gallery != Some(View::All) {
-            let label = "Extensions";
+            let label = say("Extensions");
             let rect = Rect::new(x - 8.0, TOP_ROW - 18.0, ui.fonts.width(label, 15.0, Weight::Medium) + 40.0, 36.0);
             let hover = ui.hover(rect);
             fill(rect.x, rect.y, rect.w, rect.h, 9.0, ui.ink(0.05 * hover));
@@ -86,12 +87,12 @@ impl Gallery {
         }
         let w = end - x;
         let words = w > 640.0;
-        let label = if words { "Add an extension" } else { "" };
+        let label = if words { say("Add an extension") } else { "" };
         let add_w = ui.button_width(Some(Icon::Plus), label);
         let field_w = (w * 0.32).clamp(130.0, 240.0);
         let field_x = end - add_w - 10.0 - field_w;
-        ui.text(&ui.fonts.fit("Extensions", 24.0, Weight::Semi, field_x - x - 20.0), x, TOP_ROW + 8.5, 24.0, Weight::Semi, 1.0);
-        ui.text_field("find-extension", Rect::new(field_x.round(), TOP_ROW - 19.0, field_w.round(), BUTTON), &mut self.search, "Find an extension", Some(Icon::Search));
+        ui.text(&ui.fonts.fit(say("Extensions"), 24.0, Weight::Semi, field_x - x - 20.0), x, TOP_ROW + 8.5, 24.0, Weight::Semi, 1.0);
+        ui.text_field("find-extension", Rect::new(field_x.round(), TOP_ROW - 19.0, field_w.round(), BUTTON), &mut self.search, say("Find an extension"), Some(Icon::Search));
         if ui.button(Rect::new(end - add_w, TOP_ROW - 19.0, add_w, BUTTON), Some(Icon::Plus), label, Face::Plain) {
             add(app);
         }
@@ -100,7 +101,7 @@ impl Gallery {
     fn all(&mut self, app: &mut App, page: &mut Page, window: Rect) -> Option<View> {
         let mut next = None;
         let mut all = app.extensions.clone();
-        let wanted = plain(self.search.trim());
+        let wanted = crate::i18n::search_fold(self.search.trim());
         if wanted.is_empty() {
             if let Some(extension) = of_today(&all, days_since_epoch(miniquad::date::now()) as usize) {
                 if spotlight(app, page, extension) {
@@ -108,15 +109,15 @@ impl Gallery {
                 }
             }
         } else {
-            all.retain(|e| [&e.name, &e.description, &e.author, &e.brings].iter().any(|text| plain(text).contains(&wanted)));
+            all.retain(|e| [&e.name, &e.description, &e.author, &e.brings].iter().any(|text| crate::i18n::search_fold(text).contains(&wanted)));
             if all.is_empty() {
-                page.ui.text(&format!("No extension here has “{}” in its name or description", self.search.trim()), page.x, page.y + 20.0, 14.0, Weight::Regular, SOFT);
+                page.ui.text(&crate::say!("No extension here has “{query}” in its name or description", query = self.search.trim()), page.x, page.y + 20.0, 14.0, Weight::Regular, SOFT);
                 page.y += 40.0;
             }
         }
 
         let (shipped, yours): (Vec<Extension>, Vec<Extension>) = all.into_iter().partition(|e| e.source == Source::Shipped);
-        for (heading, group) in [("Yours", yours), ("Comes with the player", shipped)] {
+        for (heading, group) in [(say("Yours"), yours), (say("Comes with the player"), shipped)] {
             if group.is_empty() {
                 continue;
             }
@@ -157,8 +158,8 @@ fn settled(ui: &Ui, word: &str, extension: &Extension, x: f32, cy: f32) -> f32 {
 /// what there is to say of one that can't be turned on any more
 fn state(app: &App, extension: &Extension) -> Option<&'static str> {
     match &extension.program {
-        Some(_) if app.host.is_running(&extension.id) => Some("On"),
-        None if extension.problems.is_empty() => Some("Added"),
+        Some(_) if app.host.is_running(&extension.id) => Some(say("On")),
+        None if extension.problems.is_empty() => Some(say("Added")),
         _ => None,
     }
 }
@@ -166,18 +167,21 @@ fn state(app: &App, extension: &Extension) -> Option<&'static str> {
 /// what it is for, in as many lines as there is room for
 fn described(ui: &Ui, extension: &Extension, (x, y): (f32, f32), room: f32, size: f32, lines: usize) {
     let words = match extension.problems.first() {
-        Some(problem) => format!("Problem: {problem}"),
+        Some(problem) => crate::say!("Problem: {problem}", problem = problem),
         None if !extension.description.is_empty() => extension.description.clone(),
         None if !extension.brings.is_empty() => extension.brings.clone(),
-        None => "A program that works with the player".into(),
+        None => say("A program that works with the player").into(),
     };
     let mut wrapped = ui.fonts.wrap(&words, size, Weight::Regular, room);
     if wrapped.len() > lines {
-        let rest = wrapped.split_off(lines - 1).join(" ");
+        let rest = match crate::i18n::current() {
+            crate::i18n::Language::Japanese => wrapped.split_off(lines - 1).join(""),
+            _ => wrapped.split_off(lines - 1).join(" "),
+        };
         wrapped.push(ui.fonts.fit(&rest, size, Weight::Regular, room));
     }
     for (i, line) in wrapped.iter().enumerate() {
-        ui.text(line, x, y + i as f32 * (size * 1.45).round(), size, Weight::Regular, SOFT);
+        ui.text(line, x, y + i as f32 * crate::i18n::line_step(size), size, Weight::Regular, SOFT);
     }
 }
 
@@ -216,12 +220,12 @@ fn spotlight(app: &mut App, page: &mut Page, extension: &Extension) -> bool {
     match state(app, extension) {
         Some(word) => at = settled(ui, word, extension, x, y + 20.0) + 20.0,
         None => {
-            let w = ui.button_width(None, "Turn on");
-            turn = ui.button(Rect::new(x, y, w, 40.0), None, "Turn on", Face::Primary);
+            let w = ui.button_width(None, say("Turn on"));
+            turn = ui.button(Rect::new(x, y, w, 40.0), None, say("Turn on"), Face::Primary);
             at += w + 10.0;
         }
     }
-    let more = ui.button(Rect::new(at, y, ui.button_width(None, "See more"), 40.0), None, "See more", Face::Plain);
+    let more = ui.button(Rect::new(at, y, ui.button_width(None, say("See more")), 40.0), None, say("See more"), Face::Plain);
     if turn {
         flip(app, extension, false);
     }
@@ -250,8 +254,8 @@ fn card(app: &mut App, ui: &mut Ui, extension: &Extension, rect: Rect) -> bool {
     match state(app, extension) {
         Some(word) => _ = settled(ui, word, extension, right - 21.0 - ui.fonts.width(word, 13.0, Weight::Medium), cy),
         None if extension.program.is_some() => {
-            let w = ui.button_width(None, "Turn on");
-            turn = ui.button(Rect::new(right - w, cy - 17.0, w, 34.0), None, "Turn on", Face::Plain);
+            let w = ui.button_width(None, say("Turn on"));
+            turn = ui.button(Rect::new(right - w, cy - 17.0, w, 34.0), None, say("Turn on"), Face::Plain);
         }
         None => {}
     }
@@ -274,13 +278,13 @@ fn your_own(page: &mut Page) -> bool {
     let tile = Rect::new(rect.x + 20.0, cy - 24.0, 48.0, 48.0);
     Shape::new(tile, 48.0 * 0.24).fill(theme().page);
     draw_icon(Icon::Pencil, tile.x + 24.0, cy, 20.0, ui.ink(1.0));
-    let w = ui.button_width(None, "Make one");
+    let w = ui.button_width(None, say("Make one"));
     let button = Rect::new(rect.x + rect.w - 20.0 - w, cy - 19.0, w, BUTTON);
     let x = tile.x + 64.0;
     let room = button.x - x - 20.0;
-    ui.text(&ui.fonts.fit("Make your own", 15.0, Weight::Semi, room), x, cy - 3.0, 15.0, Weight::Semi, 1.0);
-    ui.text(&ui.fonts.fit("Start from a small one that works, and it runs again whenever you save.", 13.0, Weight::Regular, room), x, cy + 17.0, 13.0, Weight::Regular, SOFT);
-    ui.button(button, None, "Make one", Face::Plain) || ui.clicked(rect)
+    ui.text(&ui.fonts.fit(say("Make your own"), 15.0, Weight::Semi, room), x, cy - 3.0, 15.0, Weight::Semi, 1.0);
+    ui.text(&ui.fonts.fit(say("Start from a small one that works, and it runs again whenever you save."), 13.0, Weight::Regular, room), x, cy + 17.0, 13.0, Weight::Regular, SOFT);
+    ui.button(button, None, say("Make one"), Face::Plain) || ui.clicked(rect)
 }
 
 /// the page of one
@@ -297,11 +301,11 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) {
     let row = y + ICON - BUTTON;
     if extension.program.is_some() {
         let mut at = left;
-        let label = if on { "Turn off" } else { "Turn on" };
+        let label = if on { say("Turn off") } else { say("Turn on") };
         // some have a page of their own among the places of Home
         if let Some(own) = app.panels.pages().into_iter().find(|p| p.by == extension.id) {
-            let w = ui.button_width(None, "Open");
-            if ui.button(Rect::new(at, row, w, BUTTON), None, "Open", Face::Primary) {
+            let w = ui.button_width(None, say("Open"));
+            if ui.button(Rect::new(at, row, w, BUTTON), None, say("Open"), Face::Primary) {
                 app.go_to_page(own.by, own.id);
             }
             at += w + 10.0;
@@ -311,7 +315,7 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) {
             flip(app, extension, on);
         }
         if on {
-            settled(ui, "On", extension, at + w + 16.0, row + BUTTON / 2.0);
+            settled(ui, say("On"), extension, at + w + 16.0, row + BUTTON / 2.0);
         }
     } else if let Some(word) = state(app, extension) {
         settled(ui, word, extension, left, row + BUTTON / 2.0);
@@ -323,7 +327,7 @@ fn about(app: &mut App, page: &mut Page, extension: &Extension) {
         page.y = page.ui.paragraph(&extension.description, x, page.y, read, 15.0, 1.0) + 8.0;
     }
     for problem in &extension.problems {
-        page.y = page.ui.paragraph(&format!("Problem: {problem}."), x, page.y, read, 14.0, 1.0) + 8.0;
+        page.y = page.ui.paragraph(&crate::say!("Problem: {problem}.", problem = problem), x, page.y, read, 14.0, 1.0) + 8.0;
     }
     // what you do with it at the left, what there is to know at the right
     let pictures = extension.pictures.len();

@@ -21,12 +21,13 @@ libc = "0.2"
 flate2 = "1"
 quick-xml = "0.41"
 ttf-parser = "0.25"
+unicode-linebreak = "0.1.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSImage", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSGeometry", "NSObject", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSGeometry", "NSLocale", "NSObject", "NSRunLoop", "NSString", "NSURL", "NSUserDefaults"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
@@ -36,3 +37,7 @@ opt-level = 2
 
 [build-dependencies]
 embed-resource = "3.0.12"
+
+[patch.crates-io]
+# Carried locally until macOS input-method support exists upstream.
+miniquad = { path = "vendor/miniquad" }

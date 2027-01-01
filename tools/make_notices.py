@@ -77,7 +77,8 @@ def inside(manifest):
             if this in seen or any("proc-macro" in t["kind"] for t in package["targets"]):
                 continue
             seen.add(this)
-            if package["source"]:
+            vendored = pathlib.Path(package["manifest_path"]).is_relative_to(ROOT / "vendor")
+            if package["source"] or vendored:
                 found[package["name"], package["version"]] = package
             ahead += [d["pkg"] for d in needs[this] if any(k["kind"] is None for k in d["dep_kinds"])]
     return found

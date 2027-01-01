@@ -23,6 +23,7 @@ use crate::host::{Request, TakeUse, Topic};
 use crate::input::{InputNote, Role};
 use crate::keys;
 use crate::menubar::{self, Listed};
+use crate::i18n::say;
 use crate::pane::Pane;
 use crate::settings::Settings;
 use crate::ui::Ui;
@@ -63,10 +64,11 @@ const fn set(name: &'static str, field: &'static str, about: &'static str, choic
     Setting { name, field, about, choice }
 }
 
-const LABELS: &[&str] = &["None", "English", "FixedDo", "MovableDo", "ScaleDegree", "FingerHints"];
+const LABELS: &[&str] = &["None", "English", "FixedDo", "MovableDo", "Japanese", "ScaleDegree", "FingerHints"];
 
 /// everything in Settings, page by page
-const SETTINGS: [Setting; 72] = [
+const SETTINGS: [Setting; 73] = [
+    set("language", "language", "The language of the interface", Choice::Words(&["system", "english", "japanese"])),
     set("mode", "practice_mode", "How the piece is practised", Choice::Words(&["Watch", "Melody", "Rhythm", "Recital"])),
     set("hands", "hand_choice", "Which hand you play", Choice::Words(&["Both", "Left", "Right"])),
     set("speed", "tempo", "In percent of what is written", Choice::Number(25.0, 150.0, 100.0)),
@@ -87,7 +89,7 @@ const SETTINGS: [Setting; 72] = [
     set("hand_colours", "color_pair_id", "The colours of the two hands", Choice::Colours),
     set("note_labels", "note_labels", "Written on the falling notes", Choice::Words(LABELS)),
     set("suggest_fingers", "suggest_fingers", "Where note_labels is FingerHints, suggest a finger for the notes the file has none for", Choice::Switch),
-    set("key_labels", "key_labels", "Written on the keys", Choice::Words(&["None", "English", "Octaves"])),
+    set("key_labels", "key_labels", "Written on the keys", Choice::Words(&["None", "English", "FixedDo", "Japanese", "Octaves"])),
     set("fitted_keys", "fitted_keys", "Only the keys the piece needs, and wider", Choice::Switch),
     set("note_speed", "note_speed", "How fast the notes fall; the music keeps its own speed", Choice::Number(0.5, 2.0, 1.0)),
     set("show_loudness", "show_loudness", "Paler notes where the music is quiet", Choice::Switch),
@@ -387,7 +389,7 @@ impl App {
         match choice {
             Choice::Words(words) => words.iter().map(|w| (w.to_string(), w.to_string())).collect(),
             Choice::Wallpaper => self.registry.wallpapers.iter().map(|w| (w.name.clone(), w.id.clone())).collect(),
-            Choice::Theme => self.themes().into_iter().filter(|t| !t.looks.is_empty()).map(|t| (t.name, t.id)).collect(),
+            Choice::Theme => self.themes().into_iter().filter(|t| !t.looks.is_empty()).map(|t| (t.machine, t.id)).collect(),
             Choice::Colours => self.registry.color_pairs.iter().map(|c| (c.name.clone(), c.id.clone())).collect(),
             Choice::Sound => self.registry.sounds.iter().map(|s| (s.name.clone(), s.id.clone())).collect(),
             Choice::Piano => self.devices.pianos.iter().map(|d| same(&d.name)).collect(),
@@ -484,6 +486,9 @@ impl App {
             let id = std::mem::take(&mut self.settings.theme_id);
             self.choose_theme(&id);
         }
+        if self.settings.language != old.language {
+            self.language_changed();
+        }
         self.follow(&old, wants.contains_key("darken"));
         if full_screen != self.full_screen {
             self.toggle_full_screen();
@@ -498,18 +503,21 @@ impl App {
         let old = std::mem::replace(&mut self.settings, fresh);
         self.dress_again(&old);
         self.before_reset = Some(old);
-        self.tell("Your settings are as they were on the first day", Reply::UndoReset);
+        self.tell(say("Your settings are as they were on the first day"), Reply::UndoReset);
     }
 
     pub(super) fn undo_reset(&mut self) {
         let Some(before) = self.before_reset.take() else { return };
         let old = std::mem::replace(&mut self.settings, before);
         self.dress_again(&old);
-        self.say("Your settings are back");
+        self.say(say("Your settings are back"));
     }
 
     /// all of them may have changed at once
     fn dress_again(&mut self, old: &Settings) {
+        if self.settings.language != old.language {
+            self.language_changed();
+        }
         let id = std::mem::take(&mut self.settings.theme_id);
         self.choose_theme(&id);
         self.follow(old, true);
@@ -544,19 +552,19 @@ impl App {
         if new.input_device != old.input_device {
             self.settings.input_device = old.input_device.clone();
             if !self.choose_keyboard(new.input_device.clone()) {
-                self.say("That piano didn't answer. Another app may be using it");
+                self.say(say("That piano didn't answer. Another app may be using it"));
             }
         }
         if new.output_device != old.output_device {
             self.settings.output_device = old.output_device.clone();
             if !self.light_up(new.output_device.clone()) {
-                self.say("That keyboard didn't answer. Another app may be using it");
+                self.say(say("That keyboard didn't answer. Another app may be using it"));
             }
         }
         if new.sound_device != old.sound_device {
             self.settings.sound_device = old.sound_device.clone();
             if !self.play_through(new.sound_device.clone()) {
-                self.say("That piano didn't answer. Another app may be using it");
+                self.say(say("That piano didn't answer. Another app may be using it"));
             }
         }
         self.look_changed();

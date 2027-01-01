@@ -17,8 +17,8 @@ and wallpapers, and set up practice, in any language.
 
 ## Translate, or read over a translation
 
-The app is only in English so far. [The plan](docs/languages.md) says what comes
-first and who is needed.
+The app is in English and Japanese. [The plan](docs/languages.md) says what comes
+next and who is needed.
 
 ## Change the app
 

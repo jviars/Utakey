@@ -4,6 +4,7 @@
 
 use macroquad::prelude::*;
 
+use crate::i18n::say;
 use crate::app::{App, Place};
 use crate::cards::Card;
 use crate::library::{fmt_duration, fmt_hours_minutes, PieceEntry};
@@ -11,7 +12,7 @@ use crate::chrome::{HEADER, ROW as TOP_ROW};
 use crate::level;
 use crate::menu::{Deed, Item, Menu, Order};
 use crate::motion::towards;
-use crate::pane::{plain, visit, Gallery, Pane, Tab, View, GALLERY_W};
+use crate::pane::{visit, Gallery, Pane, Tab, View, GALLERY_W};
 use crate::panels::{self, Page};
 use crate::piano_room::PianoRoom;
 use crate::portrait::{draw_orb, Portrait};
@@ -158,12 +159,12 @@ impl Landing {
             let room = field_x - x - 58.0 - 20.0;
             draw_orb(portrait, x, TOP_ROW - 22.0, 44.0);
             let has_composer = !entry.subtitle.is_empty();
-            ui.text(&ui.fonts.fit(&entry.title, 24.0, Weight::Semi, room), x + 58.0, TOP_ROW + if has_composer { 2.0 } else { 8.5 }, 24.0, Weight::Semi, 1.0);
-            ui.text(&ui.fonts.fit(&entry.subtitle, 13.0, Weight::Regular, room), x + 58.0, TOP_ROW + 20.0, 13.0, Weight::Regular, SOFT);
+            ui.text(&ui.fonts.fit(&entry.display_title(), 24.0, Weight::Semi, room), x + 58.0, TOP_ROW + if has_composer { 2.0 } else { 8.5 }, 24.0, Weight::Semi, 1.0);
+            ui.text(&ui.fonts.fit(entry.display_subtitle(), 13.0, Weight::Regular, room), x + 58.0, TOP_ROW + 20.0, 13.0, Weight::Regular, SOFT);
         }
 
         if search {
-            ui.text_field("search", Rect::new(field_x.round(), TOP_ROW - 19.0, field_w.round(), 38.0), &mut self.search, "Find a piece", Some(Icon::Search));
+            ui.text_field("search", Rect::new(field_x.round(), TOP_ROW - 19.0, field_w.round(), 38.0), &mut self.search, say("Find a piece"), Some(Icon::Search));
         } else {
             self.search.clear();
         }
@@ -172,7 +173,7 @@ impl Landing {
     // ---- the pieces ----
 
     fn pieces(&mut self, app: &mut App, ui: &mut Ui, x: f32, y: f32, w: f32, window: Rect) -> f32 {
-        ui.text("Your pieces", x, y + 18.0, 17.0, Weight::Semi, 1.0);
+        ui.text(say("Your pieces"), x, y + 18.0, 17.0, Weight::Semi, 1.0);
         if app.library.pieces.len() > 1 {
             let name = app.settings.order.name();
             let name_w = ui.fonts.width(name, 13.0, Weight::Regular);
@@ -188,11 +189,11 @@ impl Landing {
             }
         }
 
-        let wanted = plain(self.search.trim());
+        let wanted = crate::i18n::search_fold(self.search.trim());
         let mut y = y + 34.0;
         let pieces = listed(app, &wanted);
         if pieces.is_empty() {
-            ui.text(&format!("Nothing called “{}” in your library", self.search.trim()), x, y + 28.0, 14.0, Weight::Regular, SOFT);
+            ui.text(&crate::say!("Nothing called “{query}” in your library", query = self.search.trim()), x, y + 28.0, 14.0, Weight::Regular, SOFT);
             return y + ROW;
         }
         let mut said = None;
@@ -212,7 +213,7 @@ impl Landing {
         }
         let few = app.library.pieces.len() < FEW;
         if few {
-            ui.text(&format!("Drop {} files anywhere in this window to add them.", app.kinds_of_music()), x, y + 28.0, 13.0, Weight::Regular, SOFT);
+            ui.text(&crate::say!("Drop {kinds} files anywhere in this window to add them.", kinds = app.kinds_of_music()), x, y + 28.0, 13.0, Weight::Regular, SOFT);
             y += 40.0;
         }
         // what the app brings is there for whoever has little to play; what
@@ -222,7 +223,7 @@ impl Landing {
             return y;
         }
         y += 22.0;
-        ui.text("To start with", x, y + 18.0, 17.0, Weight::Semi, 1.0);
+        ui.text(say("To start with"), x, y + 18.0, 17.0, Weight::Semi, 1.0);
         y += 34.0;
         for offer in &offers {
             let row = Rect::new(x - 14.0, y, w + 28.0, ROW);
@@ -234,7 +235,7 @@ impl Landing {
         if few {
             let row = Rect::new(x - 14.0, y, w + 28.0, ROW);
             y += ROW;
-            if row.overlaps(&window) && starter(ui, "Scales and exercises", "In any key, with the fingering", "Choose", row, x, w) {
+            if row.overlaps(&window) && starter(ui, say("Scales and exercises"), say("In any key, with the fingering"), say("Choose"), row, x, w) {
                 app.card = Some(Card::Exercise(app.exercise));
             }
         }
@@ -266,7 +267,7 @@ impl Landing {
         let (name_x, whole) = (x + 48.0, name_end - x - 48.0);
         let shows_composer = whole > 330.0 && !piece.subtitle.is_empty();
         let name_w = if shows_composer { whole * 0.56 - 12.0 } else { whole };
-        let title_w = ui.text(&ui.fonts.fit(&piece.title, 15.0, Weight::Semi, name_w - 24.0), name_x, cy + 5.4, 15.0, Weight::Semi, 1.0);
+        let title_w = ui.text(&ui.fonts.fit(&piece.display_title(), 15.0, Weight::Semi, name_w - 24.0), name_x, cy + 5.4, 15.0, Weight::Semi, 1.0);
         // the heart of a favourite, and under the mouse the outline of one
         let heart = Rect::new(name_x + title_w + 3.0, cy - 13.0, 26.0, 26.0);
         let (heart_x, over_heart) = (heart.x + 13.0, ui.hovering(heart));
@@ -277,7 +278,7 @@ impl Landing {
         }
         if shows_composer {
             let composer_x = name_x + whole * 0.56;
-            ui.text(&ui.fonts.fit(&piece.subtitle, 14.0, Weight::Regular, name_end - composer_x), composer_x, cy + 5.0, 14.0, Weight::Regular, SOFT);
+            ui.text(&ui.fonts.fit(piece.display_subtitle(), 14.0, Weight::Regular, name_end - composer_x), composer_x, cy + 5.0, 14.0, Weight::Regular, SOFT);
         }
 
         let (words, along) = reached(piece);
@@ -291,7 +292,7 @@ impl Landing {
         if w > 440.0 {
             ui.text_right(&fmt_duration(piece.duration), right - 50.0, cy + 4.7, 13.0, Weight::Regular, SOFT);
         }
-        let mut said = over_heart.then_some((if piece.favourite { "No longer a favourite" } else { "Add to favourites" }, heart_x, cy + 16.0));
+        let mut said = over_heart.then_some((if piece.favourite { say("No longer a favourite") } else { say("Add to favourites") }, heart_x, cy + 16.0));
         // how hard it is: five steps, as many of them dark
         if let Some(hard) = piece.level.filter(|_| shows_level) {
             let (from, step) = (right - 124.0, level::step(hard));
@@ -330,7 +331,7 @@ impl Landing {
         ui.text("Utakey", WORDS, name + 5.5, 15.0, Weight::Semi, words);
         let mut y = name + 25.0;
         // right behind the word, and in the middle once the word is gone
-        let word = ui.fonts.width("New", 14.0, Weight::Semi);
+        let word = ui.fonts.width(say("New"), 14.0, Weight::Semi);
         let plus = w / 2.0 + (EDGE + word + 13.0 - w / 2.0) * open;
         let new = Rect::new(12.0, y, plus + 2.0, 36.0);
         y += 39.0;
@@ -341,10 +342,10 @@ impl Landing {
         }
         let line = |y: f32| Rect::new(12.0, y, w - 24.0, 36.0);
         let places = [
-            (Icon::Home, "Home", !app.is_away()),
-            (Icon::Keys, "Piano", app.place == Some(Place::Piano)),
-            (Icon::Roll, "Studio", app.place == Some(Place::Studio)),
-            (Icon::Tiles, "Extensions", app.gallery.is_some()),
+            (Icon::Home, say("Home"), !app.is_away()),
+            (Icon::Keys, say("Piano"), app.place == Some(Place::Piano)),
+            (Icon::Roll, say("Studio"), app.place == Some(Place::Studio)),
+            (Icon::Tiles, say("Extensions"), app.gallery.is_some()),
         ];
         for (icon, name, here) in places {
             if place_line(ui, icon, name, line(y), here, open, words) {
@@ -373,7 +374,7 @@ impl Landing {
             beside = (38.0 * open).round();
         }
         let settings = settings.max(y);
-        if place_line(ui, Icon::Tune, "Settings", Rect { w: w - 24.0 - beside, ..line(settings) }, false, open, words) {
+        if place_line(ui, Icon::Tune, say("Settings"), Rect { w: w - 24.0 - beside, ..line(settings) }, false, open, words) {
             pane.open(Tab::General);
         }
         let support = settings - 38.0;
@@ -403,7 +404,7 @@ impl Landing {
             foot -= tall;
             week(app, ui, Rect::new(EDGE, foot, w - EDGE * 2.0, WEEK_H), words);
             if running > 1 {
-                ui.text(&format!("{running} days in a row"), EDGE, foot + WEEK_H + 5.0, 13.0, Weight::Regular, SOFT * words);
+                ui.text(&crate::say!("{n} days in a row", n = running), EDGE, foot + WEEK_H + 5.0, 13.0, Weight::Regular, SOFT * words);
             }
         }
         if open == 1.0 {
@@ -421,7 +422,7 @@ fn new_line(ui: &mut Ui, line: Rect, x: f32, turned: f32, words: f32) -> bool {
     // no box around it, not even under the mouse: only the plus gets darker
     let hover = ui.hover(line).max(turned);
     if words > 0.0 {
-        ui.text("New", EDGE - 1.0, line.y + 23.0, 14.0, Weight::Semi, words);
+        ui.text(say("New"), EDGE - 1.0, line.y + 23.0, 14.0, Weight::Semi, words);
     }
     let centre = vec2(x, line.y + 18.0);
     // a cross reads smaller than a plus of the same size
@@ -451,7 +452,7 @@ fn place_line(ui: &mut Ui, icon: Icon, name: &str, line: Rect, here: bool, open:
 /// The way to give something back. A line like the others until the mouse is
 /// on it: then its heart fills.
 fn support_line(ui: &mut Ui, line: Rect, open: f32, words: f32) -> bool {
-    let clicked = place_line(ui, Icon::Heart, "Support", line, false, open, words);
+    let clicked = place_line(ui, Icon::Heart, say("Support"), line, false, open, words);
     let on = ui.hovering(line);
     let warm = ui.glow(line, Lights::Warm, on);
     if warm > 0.0 {
@@ -464,7 +465,7 @@ fn support_line(ui: &mut Ui, line: Rect, open: f32, words: f32) -> bool {
 
 /// a piece you could have
 fn offered(app: &mut App, ui: &mut Ui, offer: &PieceOffer, row: Rect, x: f32, w: f32) {
-    if starter(ui, &offer.title, &offer.composer, "Add", row, x, w) {
+    if starter(ui, offer.display_title(), offer.display_composer(), say("Add"), row, x, w) {
         app.add_offer(offer);
     }
 }
@@ -480,7 +481,7 @@ fn starter(ui: &mut Ui, title: &str, about: &str, does: &str, row: Rect, x: f32,
     draw_icon(Icon::Plus, x + 15.0, cy, 14.0, ui.ink(SOFT + (1.0 - SOFT) * hover));
     let button = ui.button_width(None, does);
     // the same for every line, so that the words stand under each other
-    let whole = w - 48.0 - ui.button_width(None, "Choose") - 20.0;
+    let whole = w - 48.0 - ui.button_width(None, say("Choose")) - 20.0;
     let name_w = if whole > 330.0 { whole * 0.483 - 18.0 } else { whole };
     ui.text(&ui.fonts.fit(title, 15.0, Weight::Semi, name_w), x + 48.0, cy + 5.4, 15.0, Weight::Semi, 1.0);
     if whole > 330.0 {
@@ -491,8 +492,8 @@ fn starter(ui: &mut Ui, title: &str, about: &str, does: &str, row: Rect, x: f32,
 
 /// the pieces with `wanted` in their names, in the order you chose
 fn listed(app: &App, wanted: &str) -> Vec<PieceEntry> {
-    let has = |text: &str| plain(text).contains(wanted);
-    let mut pieces: Vec<PieceEntry> = app.library.pieces.iter().filter(|p| has(&p.title) || has(&p.subtitle)).cloned().collect();
+    let has = |text: &str| crate::i18n::search_fold(text).contains(wanted);
+    let mut pieces: Vec<PieceEntry> = app.library.pieces.iter().filter(|p| has(&p.title) || has(&p.subtitle) || has(&p.display_title()) || has(p.display_subtitle())).cloned().collect();
     pieces.sort_by(|a, b| {
         let order = match app.settings.order {
             Order::Title => std::cmp::Ordering::Equal,
@@ -505,7 +506,7 @@ fn listed(app: &App, wanted: &str) -> Vec<PieceEntry> {
             // what has just been added is what you are about to play
             Order::LastPlayed => b.last_played.unwrap_or(b.added_at).total_cmp(&a.last_played.unwrap_or(a.added_at)),
         };
-        order.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        order.then_with(|| crate::i18n::search_fold(&a.display_title()).cmp(&crate::i18n::search_fold(&b.display_title())))
     });
     pieces
 }
@@ -519,7 +520,7 @@ fn card(app: &mut App, ui: &mut Ui, entry: &PieceEntry, portrait: Option<&Portra
     match portrait {
         Some(portrait) => music(ui, portrait, bar, page),
         None if app.portraits.get(&entry.id).is_some() => {
-            ui.centred("The file of this piece is missing. Add it again to repair it.", page.x + page.w / 2.0, page.y + page.h / 2.0, 14.0, Weight::Regular, SOFT);
+            ui.centred(say("The file of this piece is missing. Add it again to repair it."), page.x + page.w / 2.0, page.y + page.h / 2.0, 14.0, Weight::Regular, SOFT);
         }
         None => {}
     }
@@ -531,7 +532,7 @@ fn card(app: &mut App, ui: &mut Ui, entry: &PieceEntry, portrait: Option<&Portra
     let mut go = ui.play_button(strip.x + 40.0, cy, 24.0, false).then_some(None);
 
     let started = entry.started() && second > 0.0;
-    let title = if started { format!("Play from bar {}", bar + 1) } else { "Play".to_string() };
+    let title = if started { crate::say!("Play from bar {bar}", bar = bar + 1) } else { say("Play").to_string() };
     let how = app.practice_words();
     let words_x = strip.x + 82.0;
     let words_w = ui.text(&title, words_x, cy - 3.6, 15.0, Weight::Semi, 1.0).max(ui.text(&how, words_x, cy + 15.0, 13.0, Weight::Regular, SOFT)).max(150.0);
@@ -540,7 +541,7 @@ fn card(app: &mut App, ui: &mut Ui, entry: &PieceEntry, portrait: Option<&Portra
     if ui.button(dots, Some(Icon::More), "", Face::Plain) {
         app.menu = Some(Menu::about_piece(app, entry, dots, false));
     }
-    let time = if started { format!("{} of {}", fmt_duration(second), fmt_duration(entry.duration)) } else { fmt_duration(entry.duration) };
+    let time = if started { crate::say!("{position} of {duration}", position = fmt_duration(second), duration = fmt_duration(entry.duration)) } else { fmt_duration(entry.duration) };
     let time_w = ui.fonts.width(&time, 13.0, Weight::Regular);
     let wave = Rect::new(words_x + words_w + 24.0, cy - 20.0, dots.x - 18.0 - time_w - 30.0 - words_x - words_w - 24.0, 40.0);
     if wave.w > 40.0 {
@@ -612,8 +613,8 @@ fn recent(app: &mut App, ui: &mut Ui, room: Rect, words: f32) {
     if fit == 0 || app.library.pieces.len() < 2 {
         return;
     }
-    let pieces: Vec<(String, String)> = app.library.recent().into_iter().take(fit.min(RECENT)).map(|p| (p.id.clone(), p.title.clone())).collect();
-    ui.text("Recent", EDGE, room.y + 36.0, 12.0, Weight::Regular, SOFT * words);
+    let pieces: Vec<(String, String)> = app.library.recent().into_iter().take(fit.min(RECENT)).map(|p| (p.id.clone(), p.display_title().to_string())).collect();
+    ui.text(say("Recent"), EDGE, room.y + 36.0, 12.0, Weight::Regular, SOFT * words);
     for (i, (id, title)) in pieces.iter().enumerate() {
         let line = Rect::new(room.x, room.y + HEAD + i as f32 * LINE, room.w, LINE);
         let (hover, cy) = (ui.hover(line), line.y + LINE / 2.0);
@@ -648,8 +649,8 @@ fn week(app: &App, ui: &mut Ui, rect: Rect, words: f32) {
     // the day under the mouse has the word
     let over = |i: usize| Rect::new(rect.x + i as f32 * step, rect.y + 28.0, step, 34.0);
     let pointed = (0..7).find(|i| ui.hovering(over(*i)));
-    const NAMES: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    let (what, minutes) = pointed.map_or(("This week", app.library.week_total_minutes(now)), |i| (NAMES[i], days[i]));
+    let names = [say("Monday"), say("Tuesday"), say("Wednesday"), say("Thursday"), say("Friday"), say("Saturday"), say("Sunday")];
+    let (what, minutes) = pointed.map_or((say("This week"), app.library.week_total_minutes(now)), |i| (names[i], days[i]));
     ui.text(what, rect.x, rect.y + 19.5, 13.0, Weight::Regular, SOFT * words);
     ui.text_right(&fmt_hours_minutes(minutes), rect.x + rect.w, rect.y + 19.5, 13.0, Weight::Semi, words);
 
@@ -662,15 +663,16 @@ fn week(app: &App, ui: &mut Ui, rect: Rect, words: f32) {
     }
 }
 
+
 /// how far into a piece you have got, in words and 0..1
 pub fn reached(piece: &PieceEntry) -> (String, f32) {
     if piece.finished() {
-        ("Played through".into(), 1.0)
+        (say("Played through").into(), 1.0)
     } else if !piece.started() {
-        ("Not started".into(), 0.0)
+        (say("Not started").into(), 0.0)
     } else {
         let bar = piece.furthest_bar + 1;
         let total = piece.total_bars.max(bar);
-        (format!("Bar {bar} of {total}"), (piece.furthest_second / piece.duration.max(1.0)).clamp(0.0, 1.0))
+        (crate::say!("Bar {bar} of {total}", bar = bar, total = total), (piece.furthest_second / piece.duration.max(1.0)).clamp(0.0, 1.0))
     }
 }

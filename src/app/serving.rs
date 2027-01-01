@@ -54,7 +54,7 @@ impl App {
             Ok(()) => self.host.tell(&extension.id, self.describe(Topic::State)),
             Err(why) => {
                 self.host.complain(&extension.id, why.clone());
-                self.say(format!("{} {why}", extension.name));
+                self.say(crate::say!("{extension}: {why}", extension = extension.name, why = why));
             }
         }
     }
@@ -188,7 +188,15 @@ impl App {
         self.settings.agreed.remove(&extension.id);
         self.reload_extensions(&extension.id);
         self.settings.save();
-        self.say(format!("{} is removed", extension.name));
+        self.say(crate::say!("{extension} is removed", extension = extension.name));
+    }
+
+    /// read what they bring and what is wrong with them again
+    fn reread_extensions(&mut self) {
+        self.registry.only_ours();
+        self.extensions = load_extensions(&mut self.registry, &self.settings.extension_folders);
+        super::fall_back(&self.registry, &mut self.settings);
+        self.look_changed();
     }
 
     /// read them all again after one of them changed or went
@@ -197,10 +205,13 @@ impl App {
         let theirs: Vec<String> = self.registry.wallpapers.iter().filter(|w| w.origin == changed).map(|w| w.id.clone()).collect();
         theirs.iter().for_each(|w| self.wallpapers.forget(w));
         self.badges.forget(changed);
-        self.registry.only_ours();
-        self.extensions = load_extensions(&mut self.registry, &self.settings.extension_folders);
-        super::fall_back(&self.registry, &mut self.settings);
-        self.look_changed();
+        self.reread_extensions();
+    }
+
+    /// the interface's own words in what they brought follow the language at once
+    pub fn language_changed(&mut self) {
+        crate::i18n::apply(self.settings.language);
+        self.reread_extensions();
     }
 
     pub fn turn_off_extension(&mut self, id: &str) {
@@ -272,10 +283,10 @@ impl App {
             let Some(new) = self.extensions.iter().find(|e| e.folder == old.folder).cloned() else { continue };
             let may = |e: &Extension| e.program.as_ref().map(|p| p.capabilities.clone()).unwrap_or_default();
             if let Some(why) = new.problems.first() {
-                self.say(format!("{}: {why}", new.name));
+                self.say(crate::say!("{extension}: {why}", extension = new.name, why = why));
             } else if was_on && may(old) == may(&new) && old.id == new.id {
                 self.start_extension(&new);
-                self.say(format!("{} is up to date", new.name));
+                self.say(crate::say!("{extension} is up to date", extension = new.name));
             } else if was_on {
                 // it wants to do something else than what you agreed to
                 self.settings.extensions_on.retain(|on| *on != old.id);
@@ -299,9 +310,9 @@ impl App {
     fn introduce(&mut self, id: &str) {
         let Some(new) = self.extensions.iter().find(|e| e.id == id).cloned() else { return };
         match new.problems.first() {
-            Some(why) => self.say(format!("{}: {why}", new.name)),
+            Some(why) => self.say(crate::say!("{extension}: {why}", extension = new.name, why = why)),
             None if new.program.is_some() => self.card = Some(Card::Allow { extension: new, then: None }),
-            None => self.say(format!("{} is ready: {}", new.name, new.brings)),
+            None => self.say(crate::say!("{extension} is ready: {brings}", extension = new.name, brings = new.brings)),
         }
     }
 
@@ -477,7 +488,7 @@ impl App {
             // always signed, so it can't pass for the player's own words
             Request::Say { text } => {
                 let text: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
-                self.say(format!("{}: {text}", self.host.name(by)));
+                self.say(crate::say!("{extension}: {text}", extension = self.host.name(by), text = text));
             }
             Request::Get { what: Topic::Score, piece: Some(piece), .. } if piece != self.song.piece_id => {
                 let (entry, score) = self.read_piece(&piece)?;
@@ -662,7 +673,7 @@ impl App {
     pub fn subject(&mut self, piece: &str) -> Result<Subject, String> {
         let (entry, score) = self.read_piece(piece)?;
         let fingers = if self.settings.suggest_fingers { suggest(&score) } else { Vec::new() };
-        Ok(Subject { score, fingers, title: entry.title, subtitle: entry.subtitle, look: Settings { quality: Quality::Best, ..self.settings.clone() }, theme: theme(), palette: self.palette(), paper: self.paper() })
+        Ok(Subject { score, fingers, title: entry.display_title(), subtitle: entry.display_subtitle().to_string(), look: Settings { quality: Quality::Best, ..self.settings.clone() }, theme: theme(), palette: self.palette(), paper: self.paper() })
     }
 
     fn start_film(&mut self, by: &str, id: &Option<Value>, wants: FilmRequest) -> Result<Value, String> {

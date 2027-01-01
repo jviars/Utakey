@@ -3,6 +3,7 @@
 
 use macroquad::prelude::*;
 
+use crate::i18n::say;
 use crate::app::recording::{keep, takes_of, Heard, Take};
 use crate::app::App;
 use crate::library::{describe_last_played, fmt_clock, fmt_duration};
@@ -39,9 +40,9 @@ pub fn beside_the_notes(app: &mut App, ui: &mut Ui, air: Rect) {
     shape.fill(theme().page);
     shape.outline(1.0, theme().edge);
     let (x, inner) = (rect.x + 18.0, rect.w - 36.0);
-    ui.text("Your recording", x, rect.y + 28.0, 14.0, Weight::Semi, 1.0);
+    ui.text(say("Your recording"), x, rect.y + 28.0, 14.0, Weight::Semi, 1.0);
     ui.text(&ui.fonts.fit(&words, 13.0, Weight::Regular, inner), x, rect.y + 50.0, 13.0, Weight::Regular, SOFT);
-    let picked = ui.segments(Rect::new(x, rect.y + 68.0, inner, 38.0), &["You", "Both", "The piece"], Heard::ALL.iter().position(|h| *h == heard).unwrap_or(0));
+    let picked = ui.segments(Rect::new(x, rect.y + 68.0, inner, 38.0), &[crate::say_ctx!("recording source", "You"), crate::say_ctx!("recording source", "Both"), crate::say_ctx!("recording source", "The piece")], Heard::ALL.iter().position(|h| *h == heard).unwrap_or(0));
     let done = ui.icon(rect.x + rect.w - 24.0, rect.y + 23.0, Icon::Close);
     ui.on_layer(0);
     if let Some(i) = picked {
@@ -55,29 +56,30 @@ pub fn beside_the_notes(app: &mut App, ui: &mut Ui, air: Rect) {
 /// "82% right, 3 extra, 30 ms late"
 fn in_words(take: &Take) -> String {
     if take.wanted == 0 {
-        return "Nothing is written here".into();
+        return say("Nothing is written here").into();
     }
     let share = 100.0 * take.right as f32 / take.wanted as f32;
     let share = if take.right < take.wanted { share.min(99.0) } else { share };
-    let off = (take.off * 1000.0).round();
-    let when = match off {
-        _ if take.right == 0 => String::new(),
-        o if o.abs() < 10.0 => ", on time".into(),
-        o if o < 0.0 => format!(", {:.0} ms early", -o),
-        o => format!(", {o:.0} ms late"),
-    };
+    let mut parts = vec![crate::say!("{share}% right", share = crate::i18n::fixed(share, 0))];
     // keys that aren't in the piece there
-    let extra = match take.notes.len() - take.right.min(take.notes.len()) {
-        0 => String::new(),
-        n => format!(", {n} extra"),
-    };
-    format!("{share:.0}% right{extra}{when}")
+    let extra = take.notes.len() - take.right.min(take.notes.len());
+    if extra > 0 {
+        parts.push(crate::say!("{n} extra", n = extra));
+    }
+    let off = (take.off * 1000.0).round();
+    if take.right != 0 {
+        parts.push(match off {
+            o if o.abs() < 10.0 => say("on time").into(),
+            o if o < 0.0 => crate::say!("{ms} ms early", ms = crate::i18n::fixed(-o, 0)),
+            o => crate::say!("{ms} ms late", ms = crate::i18n::fixed(o, 0)),
+        });
+    }
+    crate::i18n::list(&parts)
 }
 
 /// the card with all of them
 pub struct Takes {
     piece: String,
-    title: String,
     takes: Vec<Take>,
     /// the one about to be deleted, by its date
     asking: Option<f64>,
@@ -85,9 +87,8 @@ pub struct Takes {
 }
 
 impl Takes {
-    pub fn of(app: &App, piece: &str) -> Self {
-        let title = app.library.piece(piece).map(|p| p.title.clone()).unwrap_or_default();
-        Takes { piece: piece.into(), title, takes: takes_of(piece), asking: None, scroll: Scroll::default() }
+    pub fn of(piece: &str) -> Self {
+        Takes { piece: piece.into(), takes: takes_of(piece), asking: None, scroll: Scroll::default() }
     }
 
     /// how tall the card is in a window `sh` high
@@ -99,12 +100,13 @@ impl Takes {
     /// true once you are done with it
     pub fn draw(&mut self, app: &mut App, ui: &mut Ui, card: Rect) -> bool {
         let (x, inner) = (card.x + 32.0, card.w - 64.0);
-        ui.text("Your recordings", x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
-        ui.text(&ui.fonts.fit(&self.title, 14.0, Weight::Regular, inner), x, card.y + 72.0, 14.0, Weight::Regular, SOFT);
+        ui.text(say("Your recordings"), x, card.y + 50.0, 20.0, Weight::Semi, 1.0);
+        let title = app.library.piece(&self.piece).map(|p| p.display_title().to_string()).unwrap_or_default();
+        ui.text(&ui.fonts.fit(&title, 14.0, Weight::Regular, inner), x, card.y + 72.0, 14.0, Weight::Regular, SOFT);
         let foot = Rect::new(x, card.y + card.h - 72.0, inner, 40.0);
         if self.takes.is_empty() {
-            ui.paragraph("Nothing yet. Choose Record yourself while the piece is open and play along: what you play is kept here, to hear again beside the piece.", x, card.y + 92.0, inner, 14.0, SOFT);
-            return ui.button(foot, None, "Done", Face::Primary);
+            ui.paragraph(say("Nothing yet. Choose Record yourself while the piece is open and play along: what you play is kept here, to hear again beside the piece."), x, card.y + 92.0, inner, 14.0, SOFT);
+            return ui.button(foot, None, say("Done"), Face::Primary);
         }
         // wide enough for the light behind a button at either end
         let view = Rect::new(x - 12.0, card.y + 92.0, inner + 24.0, foot.y - 16.0 - card.y - 92.0);
@@ -116,11 +118,11 @@ impl Takes {
                 draw_rectangle(x, y, inner, 1.0, theme().line);
             }
             if self.asking == Some(take.date) {
-                ui.text("Delete this recording?", x, cy + 5.0, 14.0, Weight::Regular, 1.0);
-                let (no, yes) = (ui.button_width(None, "Keep it"), ui.button_width(None, "Delete"));
-                if ui.button(Rect::new(x + inner - yes - no - 8.0, cy - 18.0, no, 36.0), None, "Keep it", Face::Plain) {
+                ui.text(say("Delete this recording?"), x, cy + 5.0, 14.0, Weight::Regular, 1.0);
+                let (no, yes) = (ui.button_width(None, say("Keep it")), ui.button_width(None, say("Delete")));
+                if ui.button(Rect::new(x + inner - yes - no - 8.0, cy - 18.0, no, 36.0), None, say("Keep it"), Face::Plain) {
                     self.asking = None;
-                } else if ui.button(Rect::new(x + inner - yes, cy - 18.0, yes, 36.0), None, "Delete", Face::Primary) {
+                } else if ui.button(Rect::new(x + inner - yes, cy - 18.0, yes, 36.0), None, say("Delete"), Face::Primary) {
                     delete = Some(i);
                 }
                 y += ROW;
@@ -129,12 +131,12 @@ impl Takes {
             if ui.play_button(x + 18.0, cy, 18.0, false) {
                 play = Some(i);
             }
-            let when = format!("{}, {}", describe_last_played(Some(take.date), miniquad::date::now()), fmt_clock(take.date));
-            let words = format!("{} to {}, {}", fmt_duration(take.from), fmt_duration(take.to), in_words(take));
+            let when = crate::say!("{day}, {time}", day = describe_last_played(Some(take.date), miniquad::date::now()), time = fmt_clock(take.date));
+            let words = crate::say!("{from} to {to}, {summary}", from = fmt_duration(take.from), to = fmt_duration(take.to), summary = in_words(take));
             let room = inner - 52.0 - 84.0;
             ui.text(&ui.fonts.fit(&when, 14.0, Weight::Medium, room), x + 52.0, cy - 3.0, 14.0, Weight::Medium, 1.0);
             ui.text(&ui.fonts.fit(&words, 13.0, Weight::Regular, room), x + 52.0, cy + 15.0, 13.0, Weight::Regular, SOFT);
-            for (at, icon, words) in [(56.0, Icon::Plus, "Add it to your pieces"), (17.0, Icon::Bin, "Delete it")] {
+            for (at, icon, words) in [(56.0, Icon::Plus, say("Add it to your pieces")), (17.0, Icon::Bin, say("Delete it"))] {
                 let at = x + inner - at;
                 if ui.icon(at, cy, icon) {
                     match icon {
@@ -170,6 +172,6 @@ impl Takes {
             }
             return true;
         }
-        ui.button(foot, None, "Done", Face::Primary)
+        ui.button(foot, None, say("Done"), Face::Primary)
     }
 }

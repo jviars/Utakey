@@ -22,6 +22,7 @@ use macroquad::prelude::Color;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::i18n::say;
 use crate::fields::Field;
 use crate::store;
 use crate::studio::patterns::Pattern;
@@ -270,21 +271,21 @@ impl Capability {
     /// what it means for you
     pub fn meaning(self) -> &'static str {
         match self {
-            Capability::Events => "Know when music starts, stops and is graded",
-            Capability::Notes => "Follow every note as it sounds",
-            Capability::Control => "Play, pause, open pieces and set up practice",
-            Capability::ReadLibrary => "See your pieces and practice history",
-            Capability::ReadScore => "Read the notes of your pieces",
-            Capability::AddPieces => "Add pieces to your library",
-            Capability::Look => "Change how the app looks and hide parts of it",
-            Capability::Film => "Film your pieces, picture and sound",
-            Capability::Keys => "Hear which keys you play",
-            Capability::Panel => "Show a panel or a page of its own",
-            Capability::Mark => "Write and draw on the music and light up keys",
-            Capability::Sound => "Play notes of its own",
-            Capability::ReadSongs => "Read the songs in your Studio",
-            Capability::ChangeSongs => "Write in the songs in your Studio",
-            Capability::Everything => "Use everything in the app that you can use",
+            Capability::Events => say("Know when music starts, stops and is graded"),
+            Capability::Notes => say("Follow every note as it sounds"),
+            Capability::Control => say("Play, pause, open pieces and set up practice"),
+            Capability::ReadLibrary => say("See your pieces and practice history"),
+            Capability::ReadScore => say("Read the notes of your pieces"),
+            Capability::AddPieces => say("Add pieces to your library"),
+            Capability::Look => say("Change how the app looks and hide parts of it"),
+            Capability::Film => say("Film your pieces, picture and sound"),
+            Capability::Keys => say("Hear which keys you play"),
+            Capability::Panel => say("Show a panel or a page of its own"),
+            Capability::Mark => say("Write and draw on the music and light up keys"),
+            Capability::Sound => say("Play notes of its own"),
+            Capability::ReadSongs => say("Read the songs in your Studio"),
+            Capability::ChangeSongs => say("Write in the songs in your Studio"),
+            Capability::Everything => say("Use everything in the app that you can use"),
         }
     }
 }
@@ -460,7 +461,7 @@ pub fn keep(id: &str, key: &str, value: Value) -> Result<(), String> {
         all.insert(key.to_string(), value);
     }
     if serde_json::to_string(&all).map_or(0, |text| text.len()) > MOST_KEPT {
-        return Err("an extension may keep up to a megabyte this way. It has a folder of its own for more".into());
+        return Err(say("an extension may keep up to a megabyte this way. It has a folder of its own for more").into());
     }
     store::save(&kept_in(id), &all);
     Ok(())
@@ -482,12 +483,12 @@ const STARTER: [(&str, &str); 4] = [
 pub fn make(folder: &Path) -> Result<(), String> {
     let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if std::fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_some()) {
-        return Err(format!("There is already something in “{name}”. Choose a new folder"));
+        return Err(crate::say!("There is already something in “{name}”. Choose a new folder", name = name));
     }
     let id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let id = id.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
     let id = if id.is_empty() { "my-extension".to_string() } else { id };
-    let failed = |e: std::io::Error| format!("“{name}” couldn't be made: {e}");
+    let failed = |e: std::io::Error| crate::say!("“{name}” couldn't be made: {error}", name = name, error = e);
     std::fs::create_dir_all(folder).map_err(failed)?;
     for (file, text) in STARTER {
         // the name goes between quotes there
@@ -551,7 +552,7 @@ pub fn load_extensions(registry: &mut Registry, folders: &[PathBuf]) -> Vec<Exte
         }
         let mut extension = if known.is_some() { load_one(&folder, &mut Registry::with_builtins()) } else { load_one(&folder, registry) };
         if known.is_some() {
-            extension.problems = vec![format!("another extension is already called “{}”", extension.id)];
+            extension.problems = vec![crate::say!("another extension is already called “{id}”", id = extension.id)];
             extension.program = None;
         }
         extension.source = source;
@@ -566,14 +567,14 @@ pub fn id_in(folder: &Path) -> Result<String, String> {
 }
 
 fn read_manifest(folder: &Path) -> Result<Manifest, String> {
-    let text = std::fs::read_to_string(folder.join("extension.toml")).map_err(|_| "it has no extension.toml".to_string())?;
-    let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("extension.toml can't be read: {}", e.message()))?;
+    let text = std::fs::read_to_string(folder.join("extension.toml")).map_err(|_| say("it has no extension.toml").to_string())?;
+    let manifest: Manifest = toml::from_str(&text).map_err(|e| crate::say!("extension.toml can't be read: {error}", error = e.message()))?;
     let id = &manifest.extension.id;
     // these two mark what belongs to the app itself and to you
     let taken = ["builtin", "user"].contains(&id.as_str());
     let fine = !taken && !id.is_empty() && id.len() <= 64 && !id.starts_with('.') && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c));
     if !fine {
-        return Err("its id must be made of lowercase letters, digits and dashes".into());
+        return Err(say("its id must be made of lowercase letters, digits and dashes").into());
     }
     Ok(manifest)
 }
@@ -590,9 +591,9 @@ fn own_file(folder: &Path, name: &str) -> Result<PathBuf, String> {
     let inside = Path::new(name).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
     let file = folder.join(name);
     if !inside {
-        Err(format!("“{name}” is outside its folder"))
+        Err(crate::say!("“{name}” is outside its folder", name = name))
     } else if !file.is_file() {
-        Err(format!("“{name}” is missing"))
+        Err(crate::say!("“{name}” is missing", name = name))
     } else {
         Ok(file)
     }
@@ -625,11 +626,11 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
     if let Some(colour) = info.colour {
         out.colour = hex_color(&colour);
         if out.colour.is_none() {
-            out.problems.push(format!("“{colour}” isn't a colour like #7c5cff"));
+            out.problems.push(crate::say!("“{colour}” isn't a colour like #ff9c7d", colour = colour));
         }
     }
     if info.pictures.len() > PICTURES {
-        out.problems.push(format!("only the first {PICTURES} of its pictures are shown"));
+        out.problems.push(crate::say!("only the first {count} of its pictures are shown", count = PICTURES));
     }
     for picture in info.pictures.iter().take(PICTURES) {
         match own_file(folder, picture) {
@@ -647,7 +648,7 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
                 registry.add_theme(ThemeDef { id: content_id(&out.id, &t.name), name: t.name, theme, origin: out.id.clone() });
                 themes += 1;
             }
-            Err(why) => out.problems.push(format!("the theme “{}”: {why}", t.name)),
+            Err(why) => out.problems.push(crate::say!("the theme “{name}”: {problem}", name = t.name, problem = why)),
         }
     }
     for w in manifest.wallpapers {
@@ -674,7 +675,7 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
                 });
                 pairs += 1;
             }
-            _ => out.problems.push(format!("the colours of “{}” must look like #ff9c7d", c.name)),
+            _ => out.problems.push(crate::say!("the colours of “{name}” must look like #ff9c7d", name = c.name)),
         }
     }
     for s in manifest.sounds {
@@ -698,7 +699,7 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
     for p in manifest.patterns {
         let id = content_id(&out.id, &p.name);
         let group = if p.group.trim().is_empty() { &out.name } else { &p.group };
-        let read = own_file(folder, &p.file).and_then(|file| std::fs::read(file).map_err(|_| format!("the file of “{}” couldn't be read", p.name)));
+        let read = own_file(folder, &p.file).and_then(|file| std::fs::read(file).map_err(|_| crate::say!("the file of “{title}” couldn't be read", title = p.name)));
         match read.and_then(|bytes| Pattern::of_midi(&bytes, &p.name, p.chord.as_deref())) {
             Ok(pattern) => {
                 registry.add_pattern(Rc::new(Pattern { id, group: tidy(group.clone(), 24), origin: out.id.clone(), ..pattern }));
@@ -707,22 +708,31 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
             Err(why) => out.problems.push(why),
         }
     }
-    let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
-    let brings: Vec<String> = [count(themes, "theme"), count(wallpapers, "wallpaper"), count(pairs, "colour pair"), count(sounds, "piano sound"), count(pieces, "piece"), count(patterns, "playing pattern")].into_iter().flatten().collect();
-    out.brings = brings.join(", ");
+    let brings: Vec<String> = [
+        (themes > 0).then(|| crate::say!("{n} themes", n = themes)),
+        (wallpapers > 0).then(|| crate::say!("{n} wallpapers", n = wallpapers)),
+        (pairs > 0).then(|| crate::say!("{n} colour pairs", n = pairs)),
+        (sounds > 0).then(|| crate::say!("{n} piano sounds", n = sounds)),
+        (pieces > 0).then(|| crate::say!("{n} pieces", n = pieces)),
+        (patterns > 0).then(|| crate::say!("{n} playing patterns", n = patterns)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    out.brings = crate::i18n::series(&brings);
 
     match info.kind.as_str() {
         "theme-pack" | "pack" => {
             if brings.is_empty() {
-                out.brings = "Nothing in it yet".into();
+                out.brings = say("Nothing in it yet").into();
             }
         }
         "integration" => match manifest.integration {
-            None => out.problems.push("extension.toml has no [integration] part".into()),
-            Some(i) if i.engine != "process" => out.problems.push(format!("this version can't run “{}” extensions, only “process” ones", i.engine)),
+            None => out.problems.push(say("extension.toml has no [integration] part").into()),
+            Some(i) if i.engine != "process" => out.problems.push(crate::say!("this version can't run “{engine}” extensions, only “process” ones", engine = i.engine)),
             Some(i) => {
                 match own_program(folder, &i.entry) {
-                    Ok(entry) if !can_run(&entry) => out.problems.push(format!("“{}” isn't marked as a program that may run", i.entry)),
+                    Ok(entry) if !can_run(&entry) => out.problems.push(crate::say!("“{entry}” isn't marked as a program that may run", entry = i.entry)),
                     Ok(entry) => {
                         let capabilities = Capability::ALL.into_iter().filter(|c| i.capabilities.iter().any(|k| k == c.key())).collect();
                         out.program = Some(Program { entry, capabilities, online: i.capabilities.iter().any(|k| k == NETWORK) });
@@ -732,24 +742,24 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
                 for key in i.capabilities {
                     // using the network needs nothing from the player
                     if key != NETWORK && !Capability::ALL.iter().any(|c| c.key() == key) {
-                        out.problems.push(format!("it asks for “{key}”, which this version doesn't offer"));
+                        out.problems.push(crate::say!("it asks for “{capability}”, which this version doesn't offer", capability = key));
                     }
                 }
                 for action in manifest.actions {
                     match wrong_with(&action) {
                         None => out.actions.push(action),
-                        Some(why) => out.problems.push(format!("the action “{}” {why}", action.label)),
+                        Some(why) => out.problems.push(crate::say!("the action “{name}” {problem}", name = action.label, problem = why)),
                     }
                 }
                 for field in manifest.settings {
                     match field.wrong() {
                         None => out.settings.push(field),
-                        Some(why) => out.problems.push(format!("the setting “{}” {why}", if field.label.is_empty() { &field.id } else { &field.label })),
+                        Some(why) => out.problems.push(crate::say!("the setting “{name}” {problem}", name = if field.label.is_empty() { &field.id } else { &field.label }, problem = why)),
                     }
                 }
             }
         },
-        other => out.problems.push(format!("“{other}” isn't a kind of extension this version knows")),
+        other => out.problems.push(crate::say!("“{kind}” isn't a kind of extension this version knows", kind = other)),
     }
     out
 }
@@ -758,13 +768,13 @@ fn load_one(folder: &Path, registry: &mut Registry) -> Extension {
 fn wrong_with(action: &Action) -> Option<&'static str> {
     let short = |text: &str| (1..=40).contains(&text.chars().count());
     if action.id.is_empty() || !short(&action.label) || action.button.chars().count() > 24 {
-        Some("needs an id and a short label")
+        Some(say("needs an id and a short label"))
     } else if action.choices.len() > 6 {
-        Some("may have up to six choices")
+        Some(say("may have up to six choices"))
     } else if action.shortcut.len() > 1 || action.shortcut.chars().any(|c| !c.is_ascii_alphanumeric()) {
-        Some("needs a shortcut of a single letter or digit")
+        Some(say("needs a shortcut of a single letter or digit"))
     } else if action.takes.len() > 12 || action.takes.iter().any(|t| t.is_empty() || t.len() > 8 || t.chars().any(|c| !c.is_ascii_alphanumeric())) {
-        Some("takes up to twelve kinds of file, each a word like mp3")
+        Some(say("takes up to twelve kinds of file, each a word like mp3"))
     } else {
         action.choices.iter().find_map(Field::wrong)
     }
@@ -783,7 +793,7 @@ fn read_wallpaper(folder: &Path, extension: &str, w: &WallpaperEntry) -> Result<
     let Palette { ground, left, right } = &mut def.palette;
     for (given, color) in [(&w.ink, ground), (&w.left, left), (&w.right, right)] {
         if let Some(given) = given {
-            *color = hex_color(given).ok_or_else(|| format!("the colours of “{}” must look like #ff9c7d", w.name))?;
+            *color = hex_color(given).ok_or_else(|| crate::say!("the colours of “{name}” must look like #ff9c7d", name = w.name))?;
         }
     }
     if let Some(darken) = w.darken {
@@ -821,8 +831,8 @@ fn install_into(dir: &Path, from: &Path) -> Result<String, String> {
     }
     let open = dir.join(".unpacking");
     let _ = std::fs::remove_dir_all(&open);
-    std::fs::create_dir_all(&open).map_err(|e| format!("“{name}” couldn't be opened: {e}"))?;
-    let done = unpack(from, &open).map_err(|why| format!("“{name}” can't be added: {why}")).and_then(|folder| {
+    std::fs::create_dir_all(&open).map_err(|e| crate::say!("“{name}” couldn't be opened: {error}", name = name, error = e))?;
+    let done = unpack(from, &open).map_err(|why| crate::say!("“{name}” can't be added: {reason}", name = name, reason = why)).and_then(|folder| {
         // not every zip program notes down which files are programs
         if let Ok(Manifest { integration: Some(i), .. }) = read_manifest(&folder) {
             if let Ok(entry) = own_program(&folder, &i.entry) {
@@ -843,21 +853,21 @@ pub fn remove(extension: &Extension) -> Result<(), String> {
 
 fn remove_from(dir: &Path, extension: &Extension) -> Result<(), String> {
     if extension.folder.parent() != Some(dir) {
-        return Err(format!("{} isn't in the app's own folder, so it has to be deleted by hand", extension.name));
+        return Err(crate::say!("{name} isn't in the app's own folder, so it has to be deleted by hand", name = extension.name));
     }
-    std::fs::remove_dir_all(&extension.folder).map_err(|e| format!("{} couldn't be removed: {e}", extension.name))?;
+    std::fs::remove_dir_all(&extension.folder).map_err(|e| crate::say!("{name} couldn't be removed: {error}", name = extension.name, error = e))?;
     let folder = extension.folder.file_name().unwrap_or_default().to_string_lossy();
     let _ = std::fs::remove_dir_all(dir.join(format!(".{folder}.old")));
     Ok(())
 }
 
 fn install_folder(dir: &Path, from: &Path, name: &str) -> Result<String, String> {
-    let id = read_manifest(from).map_err(|why| format!("“{name}” can't be added: {why}"))?.extension.id;
+    let id = read_manifest(from).map_err(|why| crate::say!("“{name}” can't be added: {reason}", name = name, reason = why))?.extension.id;
     let home = dir.join(&id);
     if from.canonicalize().ok().is_some_and(|f| home.canonicalize().ok() == Some(f)) {
         return Ok(id);
     }
-    let failed = |e: std::io::Error| format!("“{name}” couldn't be copied: {e}");
+    let failed = |e: std::io::Error| crate::say!("“{name}” couldn't be copied: {error}", name = name, error = e);
     let (fresh, old) = (dir.join(format!(".{id}.new")), dir.join(format!(".{id}.old")));
     // both are this function's own leftovers
     for leftover in [&fresh, &old] {

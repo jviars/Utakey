@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use self::song::{Bar, Clip, Song, Taken, Tick, Times};
 use crate::chords::{chords_of, Chord, Key, Sounding};
+use crate::i18n::say;
 use crate::extension::config_dir;
 use crate::midi::Score;
 use crate::store;
@@ -129,6 +130,54 @@ pub struct Work {
     pub version: u32,
     /// something isn't on disk yet
     pub unsaved: bool,
+}
+
+/// what a step in the Studio is called where Undo and Redo speak of it.
+/// The history keeps its stable English name; this translates only for reading.
+pub(crate) fn undo_step(name: &str) -> &str {
+    match name {
+        "Add a bar" => crate::say_ctx!("studio undo", "Add a bar"),
+        "Add a note" => crate::say_ctx!("studio undo", "Add a note"),
+        "Bars once more" => crate::say_ctx!("studio undo", "Bars once more"),
+        "Beats in a bar" => crate::say_ctx!("studio undo", "Beats in a bar"),
+        "Change" => crate::say_ctx!("studio undo", "Change"),
+        "Change a chord" => crate::say_ctx!("studio undo", "Change a chord"),
+        "Chords" => crate::say_ctx!("studio undo", "Chords"),
+        "Copy notes" => crate::say_ctx!("studio undo", "Copy notes"),
+        "Cut" => crate::say_ctx!("studio undo", "Cut"),
+        "Delete" => crate::say_ctx!("studio undo", "Delete"),
+        "Everything down" => crate::say_ctx!("studio undo", "Everything down"),
+        "Everything up" => crate::say_ctx!("studio undo", "Everything up"),
+        "Forget a chord" => crate::say_ctx!("studio undo", "Forget a chord"),
+        "Key" => crate::say_ctx!("studio undo", "Key"),
+        "Length" => crate::say_ctx!("studio undo", "Length"),
+        "Lift the pedal" => crate::say_ctx!("studio undo", "Lift the pedal"),
+        "Loosen" => crate::say_ctx!("studio undo", "Loosen"),
+        "Loudness" => crate::say_ctx!("studio undo", "Loudness"),
+        "Make a part" => crate::say_ctx!("studio undo", "Make a part"),
+        "Make room" => crate::say_ctx!("studio undo", "Make room"),
+        "Move a chord" => crate::say_ctx!("studio undo", "Move a chord"),
+        "Move a part" => crate::say_ctx!("studio undo", "Move a part"),
+        "Move notes" => crate::say_ctx!("studio undo", "Move notes"),
+        "Name a part" => crate::say_ctx!("studio undo", "Name a part"),
+        "Other bars" => crate::say_ctx!("studio undo", "Other bars"),
+        "Notes once more" => crate::say_ctx!("studio undo", "Notes once more"),
+        "Other hand" => crate::say_ctx!("studio undo", "Other hand"),
+        "Part once more" => crate::say_ctx!("studio undo", "Part once more"),
+        "Paste" => crate::say_ctx!("studio undo", "Paste"),
+        "Pattern" => crate::say_ctx!("studio undo", "Pattern"),
+        "Pedal" => crate::say_ctx!("studio undo", "Pedal"),
+        "Recording" => crate::say_ctx!("studio undo", "Recording"),
+        "Remove a note" => crate::say_ctx!("studio undo", "Remove a note"),
+        "Rename" => crate::say_ctx!("studio undo", "Rename"),
+        "Straighten" => crate::say_ctx!("studio undo", "Straighten"),
+        "Stretch notes" => crate::say_ctx!("studio undo", "Stretch notes"),
+        "Take a bar off" => crate::say_ctx!("studio undo", "Take a bar off"),
+        "Take a name off" => crate::say_ctx!("studio undo", "Take a name off"),
+        "Take bars out" => crate::say_ctx!("studio undo", "Take bars out"),
+        "Tempo" => crate::say_ctx!("studio undo", "Tempo"),
+        other => other,
+    }
 }
 
 impl Work {
@@ -369,8 +418,8 @@ fn file_of(id: &str) -> PathBuf {
 }
 
 fn read(id: &str) -> Result<Kept, String> {
-    let text = std::fs::read_to_string(file_of(id)).map_err(|_| "That song isn't there any more".to_string())?;
-    let kept: Kept = serde_json::from_str(&text).map_err(|_| "That song couldn't be read. Its file is still where it was".to_string())?;
+    let text = std::fs::read_to_string(file_of(id)).map_err(|_| say("That song isn't there any more").to_string())?;
+    let kept: Kept = serde_json::from_str(&text).map_err(|_| say("That song couldn't be read. Its file is still where it was").to_string())?;
     Ok(Kept { song: kept.song.read(), ..kept })
 }
 

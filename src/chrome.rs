@@ -4,6 +4,7 @@
 
 use macroquad::prelude::*;
 
+use crate::i18n::say;
 use crate::app::App;
 use crate::keys;
 use crate::library::fmt_duration;
@@ -281,7 +282,7 @@ impl Chrome {
         if ui.button(dots, Some(Icon::More), "", Face::Plain) {
             app.menu = app.library.piece(&id).cloned().map(|piece| Menu::about_piece(app, &piece, dots, true));
         }
-        let word = if sw > 900.0 { "Settings" } else { "" };
+        let word = if sw > 900.0 { say("Settings") } else { "" };
         let w = ui.button_width(Some(Icon::Tune), word);
         let settings = Rect::new(dots.x - 8.0 - w, dots.y, w, BUTTON);
         if ui.button(settings, Some(Icon::Tune), word, if pane.is_open() { Face::Chosen } else { Face::Plain }) {
@@ -291,15 +292,15 @@ impl Chrome {
         // the names give way before the line you find your place on does
         let portrait = app.portrait(&id);
         let left = back + 77.0;
-        let more = if app.plays_plainly() { app.song.subtitle.clone() } else { app.practice_words() };
-        let wants = ui.fonts.width(&app.song.title, 16.0, Weight::Semi).max(ui.fonts.width(&more, 13.0, Weight::Regular));
+        let more = if app.plays_plainly() { app.shown_subtitle() } else { app.practice_words() };
+        let wants = ui.fonts.width(&app.shown_title(), 16.0, Weight::Semi).max(ui.fonts.width(&more, 13.0, Weight::Regular));
         let room = (settings.x - left) * 0.34;
         let named = app.shows("names");
         let names = if named { wants.min(room).max(120f32.min(room)) } else { 0.0 };
         let has_more = !more.is_empty();
         if named {
             draw_orb(portrait.as_deref(), back + 27.0, row - 19.0, 38.0);
-            ui.text(&ui.fonts.fit(&app.song.title, 16.0, Weight::Semi, names), left, row + if has_more { -2.0 } else { 5.5 }, 16.0, Weight::Semi, 1.0);
+            ui.text(&ui.fonts.fit(&app.shown_title(), 16.0, Weight::Semi, names), left, row + if has_more { -2.0 } else { 5.5 }, 16.0, Weight::Semi, 1.0);
             ui.text(&ui.fonts.fit(&more, 13.0, Weight::Regular, names), left, row + 16.5, 13.0, Weight::Regular, SOFT);
         }
 
@@ -321,7 +322,7 @@ impl Chrome {
                 app.toggle_recording();
             }
             if ui.hovering(around) {
-                self.said = Some((at, if recording { "Stop recording" } else { "Record yourself" }.into()));
+                self.said = Some((at, if recording { say("Stop recording") } else { say("Record yourself") }.into()));
             }
             from += 40.0;
         }
@@ -390,7 +391,7 @@ impl Chrome {
             let grown = if lit { 1.0 } else { 0.0 };
             fill(r.x, r.y - grown / 2.0, r.w, r.h + grown, 2.0, if lit { TROUBLE } else { alpha(TROUBLE, 0.72) });
         }
-        let mut said = over.map(|(r, first, last)| (r.x + r.w / 2.0, format!("Go over {}", bars_in_words(first, last))));
+        let mut said = over.map(|(r, first, last)| (r.x + r.w / 2.0, crate::say!("Go over {bars}", bars = bars_in_words(first, last))));
         for mark in app.panels.on_timeline() {
             let x = at(mark.at);
             draw_rectangle(x.round() - 1.0, track.y + track.h + 4.0, 2.0, 6.0, alpha(theme().ink, SOFT));
@@ -432,35 +433,35 @@ impl Chrome {
         ui.sheet(card, 20.0);
         let (x, inner) = (card.x + 30.0, w - 60.0);
 
-        ui.text(&mode, x, card.y + 46.0, 20.0, Weight::Semi, 1.0);
+        ui.text(mode.name(), x, card.y + 46.0, 20.0, Weight::Semi, 1.0);
         // the grade on lime, the one loud thing here
         let badge = Rect::new(x, card.y + 72.0, 92.0, 92.0);
         fill(badge.x, badge.y, badge.w, badge.h, 20.0, theme().panel);
         ui.centred(pass.grade(), badge.x + badge.w / 2.0, badge.y + badge.h / 2.0, 52.0, Weight::Semi, 1.0);
         let words = x + 114.0;
-        ui.text(&format!("{:.0}% of the notes played", pass.accuracy() * 100.0), words, card.y + 101.0, 16.0, Weight::Semi, 1.0);
-        ui.text(&format!("{} right, {} missed, {} extra", pass.hits, pass.misses, pass.extras), words, card.y + 125.0, 14.0, Weight::Regular, SOFT);
+        ui.text(&crate::say!("{share}% of the notes played", share = crate::i18n::fixed(pass.accuracy() * 100.0, 0)), words, card.y + 101.0, 16.0, Weight::Semi, 1.0);
+        ui.text(&crate::say!("{right} right, {missed} missed, {extra} extra", right = pass.hits, missed = pass.misses, extra = pass.extras), words, card.y + 125.0, 14.0, Weight::Regular, SOFT);
         let mut more = Vec::new();
         if !pass.timing_errs.is_empty() {
-            more.push(format!("{:.0} ms off the beat", pass.mean_abs_timing_ms()));
+            more.push(crate::say!("{ms} ms off the beat", ms = crate::i18n::fixed(pass.mean_abs_timing_ms(), 0)));
         }
         if pass.longest_run > 1 {
-            more.push(format!("{} in a row", pass.longest_run));
+            more.push(crate::say!("{n} in a row", n = pass.longest_run));
         }
-        ui.text(&more.join(", "), words, card.y + 147.0, 14.0, Weight::Regular, SOFT);
+        ui.text(&crate::i18n::series(&more), words, card.y + 147.0, 14.0, Weight::Regular, SOFT);
 
         if has_chart {
             timing_chart(&pass.timing_errs, ui, Rect::new(x, card.y + 192.0, inner, 84.0));
         }
 
         let y = card.y + h - 70.0;
-        let mut buttons = vec!["Done", "Play it again"];
+        let mut buttons = vec![say("Done"), say("Play it again")];
         if let Some((first, last, _)) = worst {
             let most = trouble.iter().copied().take(6).collect::<Vec<_>>();
             let one = trouble.len() == 1 && first == last;
-            let words = format!("{} {} went wrong", if one { "Bar" } else { "Bars" }, in_words(&most, 5));
+            let words = if one { crate::say!("Bar {bars} went wrong", bars = in_words(&most, 5)) } else { crate::say!("Bars {bars} went wrong", bars = in_words(&most, 5)) };
             ui.text(&ui.fonts.fit(&words, 14.0, Weight::Regular, inner), x, y - 24.0, 14.0, Weight::Regular, 1.0);
-            buttons.push(if trouble.len() > 1 { "Go over the worst" } else { "Go over it" });
+            buttons.push(if trouble.len() > 1 { say("Go over the worst") } else { say("Go over it") });
         }
         let last = buttons.len() - 1;
         // as wide as their words, sharing what is left
@@ -507,9 +508,9 @@ fn timing_chart(errors: &[f32], ui: &Ui, rect: Rect) {
         fill(rect.x + i as f32 * step + 1.0, rect.y + rect.h - h, step - 2.0, h, 3.0, color);
     }
     let y = rect.y + rect.h + 20.0;
-    ui.text("Early", rect.x, y, 13.0, Weight::Regular, SOFT);
-    ui.centred("On time", rect.x + rect.w / 2.0, y - 5.0, 13.0, Weight::Regular, SOFT);
-    ui.text_right("Late", rect.x + rect.w, y, 13.0, Weight::Regular, SOFT);
+    ui.text(say("Early"), rect.x, y, 13.0, Weight::Regular, SOFT);
+    ui.centred(say("On time"), rect.x + rect.w / 2.0, y - 5.0, 13.0, Weight::Regular, SOFT);
+    ui.text_right(say("Late"), rect.x + rect.w, y, 13.0, Weight::Regular, SOFT);
 }
 
 /// bars that go round and round
@@ -528,8 +529,8 @@ fn standing(app: &App, ui: &Ui, x: f32, y: f32) {
         return;
     }
     let palette = app.palette();
-    let right = format!("{:.0}%", pass.accuracy() * 100.0);
-    let row = if pass.run > 1 { format!("{} in a row", pass.run) } else { String::new() };
+    let right = crate::i18n::percent(pass.accuracy() * 100.0);
+    let row = if pass.run > 1 { crate::say!("{n} in a row", n = pass.run) } else { String::new() };
     let (a, b) = (ui.fonts.width(&right, 15.0, Weight::Semi), ui.fonts.width(&row, 13.0, Weight::Regular));
     let ground = alpha(mix(palette.ground, if palette.is_light() { WHITE } else { BLACK }, 0.15), 0.82);
     fill(x, y, a + if row.is_empty() { 24.0 } else { b + 34.0 }, 30.0, 10.0, ground);

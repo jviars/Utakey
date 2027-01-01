@@ -11,6 +11,7 @@ use macroquad::prelude::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::i18n::say;
 use crate::app::{App, Screen};
 use crate::extension::Extension;
 use crate::fields::{self, Field};
@@ -342,9 +343,9 @@ impl Drawn {
             Drawn::Dot { at, colour, .. } | Drawn::Text { at, colour, .. } => (colour, vec![at]),
         };
         if spots.iter().any(|s| (s.at.is_none() && s.y.is_none()) || (s.pitch.is_none() && s.x.is_none())) {
-            return Some("a place needs “pitch” or “x”, and “at” or “y”".into());
+            return Some(say("a place needs “pitch” or “x”, and “at” or “y”").into());
         }
-        colour.as_ref().filter(|c| hex_color(c).is_none()).map(|c| format!("“{c}” isn't a colour like #ff9c7d"))
+        colour.as_ref().filter(|c| hex_color(c).is_none()).map(|c| crate::say!("“{colour}” isn't a colour like #ff9c7d", colour = c))
     }
 
     fn draw(&self, fonts: &Fonts, place: impl Fn(&Spot) -> Vec2, line: Color) {
@@ -374,18 +375,18 @@ fn short(text: &str, most: usize) -> String {
 impl Panels {
     pub fn show(&mut self, by: &str, name: &str, mut panel: Panel) -> Result<(), String> {
         if panel.blocks.len() > MOST_BLOCKS {
-            return Err(format!("a panel may have up to {MOST_BLOCKS} blocks"));
+            return Err(crate::say!("a panel may have up to {count} blocks", count = MOST_BLOCKS));
         }
         for block in &mut panel.blocks {
             match block {
                 Block::Field { field, .. } => {
                     if let Some(why) = field.wrong() {
-                        return Err(format!("the field “{}” {why}", field.id));
+                        return Err(crate::say!("the field “{name}” {problem}", name = field.id, problem = why));
                     }
                 }
-                Block::Buttons { buttons } if buttons.len() > 12 => return Err("a row of buttons may have up to 12".into()),
-                Block::List { items } if items.len() > MOST_ITEMS => return Err(format!("a list may have up to {MOST_ITEMS} lines")),
-                Block::Bars { values, .. } if values.len() > 31 => return Err("a chart may have up to 31 bars".into()),
+                Block::Buttons { buttons } if buttons.len() > 12 => return Err(say("a row of buttons may have up to 12").into()),
+                Block::List { items } if items.len() > MOST_ITEMS => return Err(crate::say!("a list may have up to {count} lines", count = MOST_ITEMS)),
+                Block::Bars { values, .. } if values.len() > 31 => return Err(say("a chart may have up to 31 bars").into()),
                 Block::Keys { from, to, .. } => {
                     // whole keys at either end, and at least an octave to play on
                     let white = |p: u8, step: i8| if is_black(p) { p.saturating_add_signed(step) } else { p };
@@ -401,7 +402,7 @@ impl Panels {
             return Ok(());
         }
         if self.open.iter().filter(|o| o.by == by).count() == MOST_PANELS {
-            return Err(format!("an extension may have up to {MOST_PANELS} panels"));
+            return Err(crate::say!("an extension may have up to {count} panels", count = MOST_PANELS));
         }
         self.open.push(Open { by: by.into(), name: name.into(), panel, folded: false, tall: 0.0, scroll: Scroll::default(), age: 0.0 });
         Ok(())
@@ -429,7 +430,7 @@ impl Panels {
     /// shapes over the falling notes, in place of the ones from before
     pub fn draw(&mut self, by: &str, shapes: Vec<Drawn>) -> Result<(), String> {
         if shapes.len() > MOST_SHAPES {
-            return Err(format!("no more than {MOST_SHAPES} shapes at a time"));
+            return Err(crate::say!("no more than {count} shapes at a time", count = MOST_SHAPES));
         }
         if let Some(problem) = shapes.iter().find_map(Drawn::problem) {
             return Err(problem);
@@ -507,11 +508,11 @@ impl Panels {
     /// `time_of` knows when a bar begins
     pub fn mark(&mut self, by: &str, marks: Vec<Mark>, time_of: impl Fn(usize) -> f32) -> Result<(), String> {
         if marks.len() > MOST_MARKS {
-            return Err(format!("a piece may have up to {MOST_MARKS} marks"));
+            return Err(crate::say!("a piece may have up to {count} marks", count = MOST_MARKS));
         }
         let mut new: [Vec<Placed>; 3] = Default::default();
         for mark in marks {
-            let at = mark.at.or(mark.bar.map(|bar| time_of(bar.saturating_sub(1)))).ok_or("a mark needs “at” or “bar”")?;
+            let at = mark.at.or(mark.bar.map(|bar| time_of(bar.saturating_sub(1)))).ok_or(say("a mark needs “at” or “bar”"))?;
             new[mark.place as usize].push(Placed { at, text: short(&mark.text, 24), detail: short(&mark.detail, 40) });
         }
         for (all, mut new) in self.written().into_iter().zip(new) {

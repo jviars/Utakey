@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 use crate::app::songs::SongEdit;
 use crate::events::{AppEvent, EventBus};
 use crate::extension::{data_dir, keep, Capability, Extension};
+use crate::i18n::say;
 use crate::panels::{Mark, Panel};
 
 /// changes when a program written for it would stop working
@@ -538,7 +539,7 @@ impl Host {
 
     /// Run its program. It is told how its own settings stand.
     pub fn start(&mut self, extension: &Extension, settings: Map<String, Value>) -> Result<(), String> {
-        let Some(program) = &extension.program else { return Err("has nothing to run".into()) };
+        let Some(program) = &extension.program else { return Err(say("has nothing to run").into()) };
         if self.is_running(&extension.id) {
             return Ok(());
         }
@@ -558,11 +559,11 @@ impl Host {
             }
         }
         let mut child = tried.map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound if is_python(&program.entry) => "needs Python 3.8 or later, which is free at python.org".to_string(),
-            _ => format!("couldn't start: {e}"),
+            std::io::ErrorKind::NotFound if is_python(&program.entry) => say("needs Python 3.8 or later, which is free at python.org").to_string(),
+            _ => crate::say!("couldn't start: {error}", error = e),
         })?;
         let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
-            return Err("couldn't be connected".into());
+            return Err(say("couldn't be connected").into());
         };
 
         let (out, to_send) = sync_channel::<String>(BACKLOG);
@@ -671,7 +672,7 @@ impl Host {
                     Err(TryRecvError::Disconnected) => {
                         ended.push(r.line.id.clone());
                         let words = r.last_words.lock().map(|w| w.clone()).unwrap_or_default();
-                        news.push(if words.is_empty() { format!("{} has stopped", r.name) } else { format!("{} has stopped: {words}", r.name) });
+                        news.push(if words.is_empty() { crate::say!("{extension} has stopped", extension = r.name) } else { crate::say!("{extension} has stopped: {message}", extension = r.name, message = words) });
                         break;
                     }
                 }

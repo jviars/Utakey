@@ -14,7 +14,8 @@ const THREE: Metre = (3, 2);
 const SIX: Metre = (6, 3);
 
 #[rustfmt::skip]
-pub const WRITTEN: [Written; 38] = [
+pub fn written() -> [Written; 38] {
+    [
     ("Ballad", "Slow chords", FOUR, "C", true,
         "c4+e4+g4 - c4+e4+g4, -",
         "c2+c3 - - -"),
@@ -136,4 +137,5 @@ pub const WRITTEN: [Written; 38] = [
     ("Six-eight", "Rolling", SIX, "C", true,
         "c4, e4 g4 c5! g4 e4",
         "c2+g2 - - c3 - -"),
-];
+]
+}

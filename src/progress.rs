@@ -60,21 +60,17 @@ pub fn passages(trouble: &BTreeMap<usize, u32>) -> Vec<(usize, usize, u32)> {
 
 /// "bar 4" or "bars 4 to 6", counted from 1
 pub fn bars_in_words(first: usize, last: usize) -> String {
-    if first == last { format!("bar {}", first + 1) } else { format!("bars {} to {}", first + 1, last + 1) }
+    if first == last { crate::say!("bar {bar}", bar = first + 1) } else { crate::say!("bars {first} to {last}", first = first + 1, last = last + 1) }
 }
 
 /// Bars in a few words, counted from 1: "4, 9 to 12 and 20".
 pub fn in_words(passages: &[(usize, usize, u32)], most: usize) -> String {
-    let name = |(a, b, _): &(usize, usize, u32)| if a == b { format!("{}", a + 1) } else { format!("{} to {}", a + 1, b + 1) };
+    let name = |(a, b, _): &(usize, usize, u32)| if a == b { (a + 1).to_string() } else { crate::say!("{first} to {last}", first = a + 1, last = b + 1) };
     let mut names: Vec<String> = passages.iter().take(most).map(name).collect();
     if passages.len() > most {
-        names.push(format!("{} more", passages.len() - most));
+        names.push(crate::say!("{n} more", n = passages.len() - most));
     }
-    match names.pop() {
-        Some(last) if !names.is_empty() => format!("{} and {last}", names.join(", ")),
-        Some(only) => only,
-        None => String::new(),
-    }
+    crate::i18n::list(&names)
 }
 
 /// A loop that starts slowly and speeds up each time round, once it has gone

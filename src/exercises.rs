@@ -7,6 +7,10 @@
 //! piano class. A scale is known by the finger on its lowest note, those on its
 //! seven steps wherever it goes on, and the one it turns on at the top.
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use crate::i18n::{say, Language};
 use crate::practice::HandChoice;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,9 +39,9 @@ impl Family {
 
     pub fn name(self) -> &'static str {
         match self {
-            Family::Scale => "Scale",
-            Family::Arpeggio => "Arpeggio",
-            Family::Five => "Five fingers",
+            Family::Scale => say("Scale"),
+            Family::Arpeggio => say("Arpeggio"),
+            Family::Five => say("Five fingers"),
         }
     }
 
@@ -58,12 +62,12 @@ impl Kind {
     /// among its own family
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Major | Kind::MajorArpeggio | Kind::MajorFive => "Major",
-            Kind::MinorArpeggio | Kind::MinorFive => "Minor",
-            Kind::Natural => "Natural minor",
-            Kind::Harmonic => "Harmonic minor",
-            Kind::Melodic => "Melodic minor",
-            Kind::Chromatic => "Chromatic",
+            Kind::Major | Kind::MajorArpeggio | Kind::MajorFive => say("Major"),
+            Kind::MinorArpeggio | Kind::MinorFive => say("Minor"),
+            Kind::Natural => say("Natural minor"),
+            Kind::Harmonic => say("Harmonic minor"),
+            Kind::Melodic => say("Melodic minor"),
+            Kind::Chromatic => say("Chromatic"),
         }
     }
 
@@ -209,12 +213,23 @@ impl Exercise {
         if self.kind.family() == Family::Five { 1 } else { self.octaves.clamp(1, 4) as i32 }
     }
 
-    pub fn title(&self) -> String {
+    /// The title written into the MusicXML. It stays English so that one
+    /// exercise is byte-for-byte one file in every language; `title` is what
+    /// the player calls it on screen.
+    pub(crate) fn english_title(&self) -> String {
         let root = self.key().0;
+        let kind = match self.kind {
+            Kind::Major | Kind::MajorArpeggio | Kind::MajorFive => "major",
+            Kind::MinorArpeggio | Kind::MinorFive => "minor",
+            Kind::Natural => "natural minor",
+            Kind::Harmonic => "harmonic minor",
+            Kind::Melodic => "melodic minor",
+            Kind::Chromatic => "chromatic",
+        };
         let mut title = match self.kind {
             Kind::Chromatic => format!("Chromatic scale from {root}"),
-            Kind::MajorFive | Kind::MinorFive => format!("Five fingers in {root} {}", self.kind.name().to_lowercase()),
-            kind => format!("{root} {} {}", kind.name().to_lowercase(), if kind.family() == Family::Scale { "scale" } else { "arpeggio" }),
+            Kind::MajorFive | Kind::MinorFive => format!("Five fingers in {root} {kind}"),
+            which => format!("{root} {kind} {}", if which.family() == Family::Scale { "scale" } else { "arpeggio" }),
         };
         if self.kind.family() != Family::Five {
             title += &format!(", {} octave{}", self.octaves(), if self.octaves() == 1 { "" } else { "s" });
@@ -223,6 +238,34 @@ impl Exercise {
             HandChoice::Both => title,
             HandChoice::Left => title + ", left hand",
             HandChoice::Right => title + ", right hand",
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let root = self.key().0;
+        let root = if crate::i18n::current() == Language::Japanese { crate::labels::japanese_written_name(root) } else { root.to_string() };
+        let kind = match self.kind {
+            Kind::Major | Kind::MajorArpeggio | Kind::MajorFive => crate::say_ctx!("exercise title", "major"),
+            Kind::MinorArpeggio | Kind::MinorFive => crate::say_ctx!("exercise title", "minor"),
+            Kind::Natural => crate::say_ctx!("exercise title", "natural minor"),
+            Kind::Harmonic => crate::say_ctx!("exercise title", "harmonic minor"),
+            Kind::Melodic => crate::say_ctx!("exercise title", "melodic minor"),
+            Kind::Chromatic => crate::say_ctx!("exercise title", "chromatic"),
+        };
+        let mut title = match self.kind {
+            Kind::Chromatic => crate::say!("Chromatic scale from {root}", root = root),
+            Kind::MajorFive | Kind::MinorFive => crate::say!("Five fingers in {root} {kind}", root = root, kind = kind),
+            which if which.family() == Family::Scale => crate::say!("{root} {kind} scale", root = root, kind = kind),
+            _ => crate::say!("{root} {kind} arpeggio", root = root, kind = kind),
+        };
+        if self.kind.family() != Family::Five {
+            let octaves = crate::say!("{n} octaves", n = self.octaves());
+            title = crate::say!("{exercise}, {octaves}", exercise = title, octaves = octaves);
+        }
+        match self.hands {
+            HandChoice::Both => title,
+            HandChoice::Left => crate::say!("{exercise}, {hand}", exercise = title, hand = say("left hand")),
+            HandChoice::Right => crate::say!("{exercise}, {hand}", exercise = title, hand = say("right hand")),
         }
     }
 
@@ -330,8 +373,46 @@ impl Exercise {
             };
             bars += &format!("<measure number=\"{}\">{head}{right}<backup><duration>{full}</duration></backup>{left}</measure>\n", i + 1);
         }
-        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n<work><work-title>{}</work-title></work>\n<part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list>\n<part id=\"P1\">\n{bars}</part>\n</score-partwise>\n", self.title())
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n<work><work-title>{}</work-title></work>\n<part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list>\n<part id=\"P1\">\n{bars}</part>\n</score-partwise>\n", self.english_title())
     }
+}
+
+/// A generated exercise's title in the language of the moment, when its stored
+/// name is the canonical English one written into its MusicXML. The finite set
+/// is small; remembering which parameters made each canonical name keeps this a
+/// lookup rather than a parser of natural language.
+fn generated(name: &str) -> Option<Exercise> {
+    static GENERATED: OnceLock<HashMap<String, Exercise>> = OnceLock::new();
+    let generated = GENERATED.get_or_init(|| {
+        let mut out = HashMap::new();
+        let kinds = [
+            Kind::Major,
+            Kind::Natural,
+            Kind::Harmonic,
+            Kind::Melodic,
+            Kind::Chromatic,
+            Kind::MajorArpeggio,
+            Kind::MinorArpeggio,
+            Kind::MajorFive,
+            Kind::MinorFive,
+        ];
+        for kind in kinds {
+            for root in 0..12 {
+                for octaves in 1..=4 {
+                    for hands in [HandChoice::Both, HandChoice::Left, HandChoice::Right] {
+                        let exercise = Exercise { kind, root, octaves, hands };
+                        out.insert(exercise.english_title(), exercise);
+                    }
+                }
+            }
+        }
+        out
+    });
+    generated.get(name).copied()
+}
+
+pub(crate) fn generated_title(name: &str) -> Option<String> {
+    generated(name).map(|exercise| exercise.title())
 }
 
 #[cfg(test)]
@@ -420,9 +501,17 @@ mod tests {
     }
 
     #[test]
+    fn canonical_titles_name_their_exercise_again() {
+        let exercise = Exercise { kind: Kind::Harmonic, root: 8, octaves: 3, hands: HandChoice::Left };
+        assert_eq!(generated(&exercise.english_title()), Some(exercise));
+        assert_eq!(generated("A title somebody wrote themselves"), None);
+    }
+
+    #[test]
     fn one_hand_leaves_the_other_alone() {
         let exercise = Exercise { hands: HandChoice::Right, ..Default::default() };
         assert_eq!(exercise.title(), "C major scale, 2 octaves, right hand");
+        assert!(exercise.write().contains("<work-title>C major scale, 2 octaves, right hand</work-title>"));
         let score = crate::musicxml::read_musicxml(exercise.write().as_bytes()).unwrap();
         assert!(score.notes.iter().all(|n| n.hand == Hand::R) && score.notes.len() == 29);
         assert_eq!(Kind::Harmonic.within(Family::Arpeggio), Kind::MinorArpeggio);

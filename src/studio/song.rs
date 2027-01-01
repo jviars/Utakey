@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::say;
 use crate::chords::{follow, Chord, Key};
 use crate::lift::Lift;
 use crate::midi::{self, Asks, Hand, Score, SOFTLY};
@@ -219,7 +220,7 @@ fn chance(seed: u32) -> f32 {
 
 impl Default for Song {
     fn default() -> Song {
-        Song::new("New song", 100.0, (4, 2), 8)
+        Song::new(say("New song"), 100.0, (4, 2), 8)
     }
 }
 
@@ -633,9 +634,9 @@ impl Song {
     /// What lies between these two places is a part of its own from now on.
     pub fn make_part(&mut self, from: Tick, to: Tick, name: &str) {
         let part = |at: Tick, name: &str| Part { at, name: name.into() };
-        let around = self.parts.iter().rev().find(|p| p.at <= to).map_or("Part", |p| p.name.as_str()).to_string();
+        let around = self.parts.iter().rev().find(|p| p.at <= to).map_or(say("Part"), |p| p.name.as_str()).to_string();
         if self.parts.is_empty() && from > 0 {
-            self.parts.push(part(0, "Part"));
+            self.parts.push(part(0, say("Part")));
         }
         if to < self.end && !self.parts.iter().any(|p| p.at == to) {
             self.parts.push(part(to, &around));
@@ -746,7 +747,7 @@ impl Song {
             time_sig: self.metres[0].1,
             bars,
             bass: Vec::new(),
-            track_names: vec!["Right hand".into(), "Left hand".into()],
+            track_names: vec![say("Right hand").into(), say("Left hand").into()],
             duration: times.seconds(self.end),
             asks: Asks::default(),
             pedal: steps(self.pedal.iter().map(|(down, up)| (times.seconds(*down), times.seconds(*up))).collect(), 127),

@@ -2,6 +2,7 @@
 //! sort by and to choose your next piece with, not an exam board's opinion:
 //! nobody can count how hard it is to play softly.
 
+use crate::i18n::say;
 use crate::midi::{Hand, Score};
 use crate::render::piano::is_black;
 
@@ -13,7 +14,13 @@ pub fn step(level: f32) -> usize {
 }
 
 pub fn word(level: f32) -> &'static str {
-    WORDS[step(level) - 1]
+    match WORDS[step(level) - 1] {
+        "Beginner" => say("Beginner"),
+        "Easy" => say("Easy"),
+        "Medium" => say("Medium"),
+        "Hard" => say("Hard"),
+        _ => say("Very hard"),
+    }
 }
 
 /// what one hand strikes at once

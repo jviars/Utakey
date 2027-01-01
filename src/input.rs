@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use macroquad::prelude::KeyCode;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::say;
 use crate::audio::Fingers;
 use crate::midi::{SOFTLY, SOFT_PEDAL, SOSTENUTO_PEDAL, SUSTAIN_PEDAL};
 use crate::wire::same_piano;
@@ -107,17 +108,17 @@ impl Role {
 
     pub fn name(self) -> &'static str {
         match self {
-            Role::Nothing => "Does nothing",
-            Role::Sustain => "Sustain pedal",
-            Role::Sostenuto => "Middle pedal",
-            Role::Soft => "Soft pedal",
-            Role::Expression => "Swell",
-            Role::Volume => "Volume",
-            Role::Modulation => "Vibrato",
-            Role::PlayPause => "Play and pause",
-            Role::Record => "Record",
-            Role::NextPiano => "Next piano",
-            Role::PreviousPiano => "Previous piano",
+            Role::Nothing => say("Does nothing"),
+            Role::Sustain => say("Sustain pedal"),
+            Role::Sostenuto => say("Middle pedal"),
+            Role::Soft => say("Soft pedal"),
+            Role::Expression => say("Swell"),
+            Role::Volume => say("Volume"),
+            Role::Modulation => say("Vibrato"),
+            Role::PlayPause => say("Play and pause"),
+            Role::Record => say("Record"),
+            Role::NextPiano => say("Next piano"),
+            Role::PreviousPiano => say("Previous piano"),
         }
     }
 
@@ -151,19 +152,19 @@ impl Touch {
 
     pub fn name(self) -> &'static str {
         match self {
-            Touch::Light => "Light",
-            Touch::Normal => "Normal",
-            Touch::Heavy => "Heavy",
-            Touch::Even => "Even",
+            Touch::Light => crate::say_ctx!("touch", "Light"),
+            Touch::Normal => say("Normal"),
+            Touch::Heavy => say("Heavy"),
+            Touch::Even => say("Even"),
         }
     }
 
     pub fn about(self) -> &'static str {
         match self {
-            Touch::Light => "Loud with little force",
-            Touch::Normal => "As your keyboard sends it",
-            Touch::Heavy => "Loud takes more force",
-            Touch::Even => "Every key equally loud",
+            Touch::Light => say("Loud with little force"),
+            Touch::Normal => say("As your keyboard sends it"),
+            Touch::Heavy => say("Loud takes more force"),
+            Touch::Even => say("Every key equally loud"),
         }
     }
 
@@ -446,7 +447,7 @@ impl InputHub {
         }
         let Some(asker) = &self.asker else { return Vec::new() };
         let named = |port: midir::MidiInputPort| {
-            let name = asker.port_name(&port).unwrap_or_else(|_| "Unknown keyboard".into());
+            let name = asker.port_name(&port).unwrap_or_else(|_| say("Unknown keyboard").into());
             (port, name)
         };
         // on Linux our own ways out are among them, and one that leads nowhere

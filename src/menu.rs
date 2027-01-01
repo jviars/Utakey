@@ -4,6 +4,7 @@ use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::app::incoming::MUSIC;
+use crate::i18n::say;
 use crate::app::App;
 use crate::cards::{open, Card};
 use crate::extension::{Action, Extension};
@@ -42,13 +43,13 @@ impl Order {
 
     pub fn name(self) -> &'static str {
         match self {
-            Order::LastPlayed => "Recently played",
-            Order::Added => "Newest first",
-            Order::Favourites => "Favourites first",
-            Order::Title => "By title",
-            Order::Easiest => "Easiest first",
-            Order::Length => "Longest first",
-            Order::Reached => "Furthest along",
+            Order::LastPlayed => say("Recently played"),
+            Order::Added => say("Newest first"),
+            Order::Favourites => say("Favourites first"),
+            Order::Title => say("By title"),
+            Order::Easiest => say("Easiest first"),
+            Order::Length => say("Longest first"),
+            Order::Reached => say("Furthest along"),
         }
     }
 }
@@ -119,17 +120,17 @@ impl Menu {
     pub fn of_new_things(app: &App, from: Rect) -> Self {
         let item = |icon, name: &str, hint: &str, deed| Item { hint: hint.into(), ..Item::new(Some(icon), name, deed) };
         // there is one theme of your own, and it may be there already
-        let theme = if app.settings.own_theme.is_some() { "Your theme" } else { "New theme" };
+        let theme = if app.settings.own_theme.is_some() { say("Your theme") } else { say("New theme") };
         let mut items = vec![
-            item(Icon::Note, "New song", &format!("Drop in a {} file", app.kinds_of_music()), Deed::Do(Command::NewSong)),
-            item(Icon::Folder, "A folder of music", "Everything in it that can be played", Deed::AddFolder),
-            item(Icon::Keys, "Scales and exercises", "In any key, with the fingering", Deed::Do(Command::Exercises)),
-            item(Icon::Roll, "Studio song", "Write or record something of your own", Deed::Do(Command::StudioSong)),
-            item(Icon::Look, theme, "Your own colours for the whole app", Deed::OwnTheme),
-            item(Icon::Tiles, "New extension", "Start from a small one that works", Deed::Do(Command::MakeExtension)),
-            item(Icon::Fetch, "Add an extension", "A .utaext file somebody gave you", Deed::Do(Command::AddExtension)),
-            item(Icon::Sound, "Add a piano sound", "Any SoundFont with a piano in it", Deed::AddSound),
-            item(Icon::Folder, "Add a wallpaper", "A picture to have behind the notes", Deed::AddPicture),
+            item(Icon::Note, say("New song"), &crate::say!("Drop in a {kinds} file", kinds = app.kinds_of_music()), Deed::Do(Command::NewSong)),
+            item(Icon::Folder, say("A folder of music"), say("Everything in it that can be played"), Deed::AddFolder),
+            item(Icon::Keys, say("Scales and exercises"), say("In any key, with the fingering"), Deed::Do(Command::Exercises)),
+            item(Icon::Roll, say("Studio song"), say("Write or record something of your own"), Deed::Do(Command::StudioSong)),
+            item(Icon::Look, theme, say("Your own colours for the whole app"), Deed::OwnTheme),
+            item(Icon::Tiles, say("New extension"), say("Start from a small one that works"), Deed::Do(Command::MakeExtension)),
+            item(Icon::Fetch, say("Add an extension"), say("A .utaext file somebody gave you"), Deed::Do(Command::AddExtension)),
+            item(Icon::Sound, say("Add a piano sound"), say("Any SoundFont with a piano in it"), Deed::AddSound),
+            item(Icon::Folder, say("Add a wallpaper"), say("A picture to have behind the notes"), Deed::AddPicture),
         ];
         items[6].apart = true;
         Menu { from, items, left: true }
@@ -145,32 +146,32 @@ impl Menu {
         let id = &piece.id;
         let item = |icon, name: &str, deed| Item::new(Some(icon), name, deed);
         let mut items = vec![
-            item(Icon::Chart, "Progress", Deed::Show(Card::Progress(id.clone()))),
-            item(Icon::Heart, if piece.favourite { "No longer a favourite" } else { "Add to favourites" }, Deed::Favourite(id.clone())),
+            item(Icon::Chart, say("Progress"), Deed::Show(Card::Progress(id.clone()))),
+            item(Icon::Heart, if piece.favourite { say("No longer a favourite") } else { say("Add to favourites") }, Deed::Favourite(id.clone())),
         ];
         for extension in &app.extensions {
             for action in extension.actions.iter().filter(|a| a.is_for_a_piece()) {
                 items.push(item(Icon::Outward, &action.label, Deed::Act(extension.clone(), action.clone(), id.clone())));
             }
         }
-        items.push(item(Icon::Roll, "Open in Studio", Deed::ToStudio(id.clone())));
-        items.push(item(Icon::Pencil, "Rename", Deed::Show(Card::Rename { piece: id.clone(), title: piece.title.clone(), composer: piece.subtitle.clone() })));
+        items.push(item(Icon::Roll, say("Open in Studio"), Deed::ToStudio(id.clone())));
+        items.push(item(Icon::Pencil, say("Rename"), Deed::Show(Card::Rename { piece: id.clone(), title: piece.title.clone(), composer: piece.subtitle.clone() })));
         if in_player {
-            items.insert(0, item(Icon::Record, if app.is_recording() { "Stop recording" } else { "Record yourself" }, Deed::Record));
+            items.insert(0, item(Icon::Record, if app.is_recording() { say("Stop recording") } else { say("Record yourself") }, Deed::Record));
         }
         let at = 1 + in_player as usize;
-        items.insert(at, item(Icon::Sound, "Your recordings", Deed::Recordings(id.clone())));
+        items.insert(at, item(Icon::Sound, say("Your recordings"), Deed::Recordings(id.clone())));
         if in_player {
             for extension in app.extensions.iter().filter(|e| app.host.is_running(&e.id)) {
                 for action in extension.actions.iter().filter(|a| a.is_for_the_player()) {
                     items.push(item(Icon::Tiles, &action.label, Deed::Act(extension.clone(), action.clone(), id.clone())));
                 }
             }
-            items.push(item(Icon::Folder, "Open a file", Deed::OpenFile));
-            items.push(item(Icon::Whole, if app.full_screen { "Leave full screen" } else { "Full screen" }, Deed::FullScreen));
+            items.push(item(Icon::Folder, say("Open a file"), Deed::OpenFile));
+            items.push(item(Icon::Whole, if app.full_screen { say("Leave full screen") } else { say("Full screen") }, Deed::FullScreen));
         } else if piece.path.is_some() {
             // the piece that comes with the app stays
-            items.push(item(Icon::Bin, "Remove", Deed::Show(Card::RemovePiece(id.clone()))));
+            items.push(item(Icon::Bin, say("Remove"), Deed::Show(Card::RemovePiece(id.clone()))));
         }
         Menu::under(from, items)
     }
@@ -251,7 +252,7 @@ pub fn update_and_draw(app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32, sh:
             }
             Deed::Favourite(id) => app.toggle_favourite(&id),
             Deed::AddFolder => {
-                let folders = rfd::FileDialog::new().set_title("Which folder?").pick_folders().unwrap_or_default();
+                let folders = rfd::FileDialog::new().set_title(say("Which folder?")).pick_folders().unwrap_or_default();
                 crate::cards::take(app, folders);
             }
             Deed::OpenFile => {
@@ -260,7 +261,7 @@ pub fn update_and_draw(app: &mut App, pane: &mut Pane, ui: &mut Ui, sw: f32, sh:
             }
             Deed::FullScreen => app.toggle_full_screen(),
             Deed::Record => app.toggle_recording(),
-            Deed::Recordings(piece) => app.card = Some(Card::takes(app, &piece)),
+            Deed::Recordings(piece) => app.card = Some(Card::takes(&piece)),
             Deed::Do(command) => perform(command, app, pane, ui),
             Deed::CopySong(id) => app.or_say(|app| app.copy_song(&id)),
             Deed::RemoveSong(id) => app.remove_song(&id),

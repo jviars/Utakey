@@ -13,6 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
+use crate::i18n::say;
 
 pub struct Piano {
     /// what it is called here, and the name of its file
@@ -71,17 +72,39 @@ pub const PIANOS: [Piano; 4] = [
 const LARGEST: u64 = 3 << 30;
 
 impl Piano {
+    /// what it is called where you choose it; its file and API name stays English
+    pub fn display_name(&self) -> &'static str {
+        match self.name {
+            "Salamander Grand" => say("Salamander Grand"),
+            "Disklavier Grand" => say("Disklavier Grand"),
+            "Old Player Piano" => say("Old Player Piano"),
+            "Electric Piano" => say("Electric Piano"),
+            other => other,
+        }
+    }
+
+    /// the instrument that was recorded, in the interface's language
+    pub fn display_about(&self) -> &'static str {
+        match self.about {
+            "Yamaha C5 grand" => say("Yamaha C5 grand"),
+            "Yamaha Disklavier Pro" => say("Yamaha Disklavier Pro"),
+            "Francis Bacon player piano" => say("Francis Bacon player piano"),
+            "Made by a synthesizer" => say("Made by a synthesizer"),
+            other => other,
+        }
+    }
+
     pub fn called(name: &str) -> Option<&'static Piano> {
         PIANOS.iter().find(|p| p.name.eq_ignore_ascii_case(name))
     }
 
     /// the instrument, and who to thank for it
     pub fn credit(&self) -> String {
-        format!("{}. {}, {}", self.about, self.by, self.licence)
+        crate::say!("{about}. {by}. {licence}", about = self.display_about(), by = self.by, licence = self.licence)
     }
 
     pub fn megabytes(&self) -> String {
-        format!("{:.0} MB", self.bytes as f64 / 1e6)
+        crate::say!("{size} MB", size = crate::i18n::fixed(self.bytes as f64 / 1e6, 0))
     }
 
     /// where to fetch it from, and how large that is; elsewhere for a test
@@ -130,7 +153,7 @@ impl Download {
         match self.done.try_recv() {
             Ok(end) => Some(end),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("it stopped halfway".into())),
+            Err(TryRecvError::Disconnected) => Some(Err(say("it stopped halfway").into())),
         }
     }
 }
@@ -186,10 +209,10 @@ fn fetch(url: &str, whole: u64, to: &Path, shared: &Shared) -> Result<(), String
         _ if end.written == whole && !end.more => Ok(()),
         // when there is more than there should be, curl is stopped, and what it
         // says then means nothing
-        code if end.more || code == Some(0) => Err(format!("{host} has a different file there now")),
-        Some(22) => Err(format!("{host} doesn't have it any more")),
-        Some(5..=7) => Err(format!("{host} can't be reached. Is this computer online?")),
-        _ => Err("the connection broke off".into()),
+        code if end.more || code == Some(0) => Err(crate::say!("{host} has a different file there now", host = host)),
+        Some(22) => Err(crate::say!("{host} doesn't have it any more", host = host)),
+        Some(5..=7) => Err(crate::say!("{host} can't be reached. Is this computer online?", host = host)),
+        _ => Err(say("the connection broke off").into()),
     }
 }
 
@@ -203,12 +226,12 @@ fn unpack(from: &Path, to: &Path, largest: u64, shared: &Shared) -> Result<(), S
     tar.arg("-xOf").arg(from).arg("*.sf2");
     let end = pour(tar, to, largest, shared, None)?;
     if end.more {
-        return Err("there is too much in it".into());
+        return Err(say("there is too much in it").into());
     }
     let mut head = [0; 12];
     let read = File::open(to).and_then(|mut file| file.read_exact(&mut head));
     if end.code != Some(0) || read.is_err() || &head[..4] != b"RIFF" || &head[8..] != b"sfbk" {
-        return Err("there is no SoundFont in it that can be unpacked here".into());
+        return Err(say("there is no SoundFont in it that can be unpacked here").into());
     }
     Ok(())
 }
@@ -234,9 +257,9 @@ struct Poured {
 fn pour(mut command: Command, to: &Path, most: u64, shared: &Shared, count: Option<&AtomicU64>) -> Result<Poured, String> {
     #[cfg(target_os = "windows")]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-    let mut out = File::create(to).map_err(|e| e.to_string())?;
+    let mut out = File::create(to).map_err(|e| crate::say!("it can't be written: {error}", error = e))?;
     let started = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
-    let child = started.map_err(|_| format!("this computer has no {}", Path::new(command.get_program()).display()))?;
+    let child = started.map_err(|_| crate::say!("this computer has no {program}", program = Path::new(command.get_program()).display()))?;
     let mut from = {
         let mut working = shared.working.lock().unwrap_or_else(|e| e.into_inner());
         let child = working.insert(child);
@@ -244,14 +267,14 @@ fn pour(mut command: Command, to: &Path, most: u64, shared: &Shared, count: Opti
         if shared.stopped.load(Relaxed) {
             let _ = child.kill();
         }
-        child.stdout.take().ok_or("it can't be read")?
+        child.stdout.take().ok_or(say("it can't be read"))?
     };
     let (mut written, mut more, mut failed) = (0, false, None);
     let mut buffer = vec![0; 1 << 16];
     while let Ok(n @ 1..) = from.read(&mut buffer) {
         let fits = n.min((most - written) as usize);
         if let Err(why) = out.write_all(&buffer[..fits]) {
-            failed = Some(format!("it can't be written: {why}"));
+            failed = Some(crate::say!("it can't be written: {error}", error = why));
             break;
         }
         written += fits as u64;
@@ -272,7 +295,7 @@ fn pour(mut command: Command, to: &Path, most: u64, shared: &Shared, count: Opti
         child.wait().ok()?.code()
     });
     if shared.stopped.load(Relaxed) {
-        return Err("it was stopped".into());
+        return Err(say("it was stopped").into());
     }
     failed.map_or(Ok(Poured { written, more, code }), Err)
 }

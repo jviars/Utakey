@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::say;
 use crate::extension::{config_dir, follow};
 use crate::store;
 
@@ -121,6 +122,18 @@ impl PieceEntry {
         }
     }
 
+    /// what people read in lists and on the player. The stored name stays the
+    /// stable English one; only names that ship with the app or are written by
+    /// the exercise maker have translations.
+    pub fn display_title(&self) -> String {
+        crate::exercises::generated_title(&self.title).unwrap_or_else(|| crate::registry::piece_name(&self.title).to_string())
+    }
+
+    /// the composer or attribution, likewise
+    pub fn display_subtitle(&self) -> &str {
+        crate::registry::piece_name(&self.subtitle)
+    }
+
     pub fn started(&self) -> bool {
         self.furthest_second > 4.0
     }
@@ -148,6 +161,13 @@ impl PieceEntry {
     pub fn practised(&self) -> (f32, usize) {
         (self.practice.values().sum::<f32>() / 60.0, self.practice.len())
     }
+}
+
+/// how adding a piece can fail. Readers return machine-shaped problems so the
+/// caller can make one whole sentence of them.
+#[derive(Debug)]
+pub enum AddFileError {
+    Copy(std::io::Error),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -206,13 +226,13 @@ impl Library {
     /// add a piece, or return the existing entry for the same bytes.
     /// the file is copied into the library folder so moving the original
     /// does not break anything
-    pub fn add_file(&mut self, data: &[u8], title: String, duration: f32, total_bars: usize, now: f64) -> Result<String, String> {
+    pub fn add_file(&mut self, data: &[u8], title: String, duration: f32, total_bars: usize, now: f64) -> Result<String, AddFileError> {
         let id = id_of(data);
         let dir = config_dir().join("pieces");
         let dest = dir.join(format!("{}.{}", &id[5..], ending(data)));
         std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(&dest, data))
-            .map_err(|e| format!("couldn't be copied into the library: {e}"))?;
+            .map_err(AddFileError::Copy)?;
         // adding a piece again also repairs its copy, should that have gone missing
         if self.pieces.iter().any(|p| p.id == id) {
             return Ok(id);
@@ -245,9 +265,9 @@ impl Library {
     /// Take a piece out. Its file stays until `delete_file`, in case you want
     /// it back. The one that ships with the app can't be taken out.
     pub fn take_out(&mut self, id: &str) -> Result<Removed, String> {
-        let at = self.pieces.iter().position(|p| p.id == id).ok_or("That piece isn't in the library")?;
+        let at = self.pieces.iter().position(|p| p.id == id).ok_or(say("That piece isn't in the library"))?;
         if self.pieces[at].path.is_none() {
-            return Err(format!("“{}” comes with the app and stays", self.pieces[at].title));
+            return Err(crate::say!("“{title}” comes with the app and stays", title = self.pieces[at].display_title()));
         }
         let entry = self.pieces.remove(at);
         let was_current = self.current_id == id;
@@ -510,20 +530,20 @@ pub fn day_key_from_days(days: i64) -> String {
 pub fn describe_last_played(ts: Option<f64>, now: f64) -> String {
     let ts = match ts {
         Some(t) => t,
-        None => return "Not yet".into(),
+        None => return say("Not yet").into(),
     };
     let diff = days_since_epoch(now) - days_since_epoch(ts);
     match diff {
-        0 => "Today".into(),
-        1 => "Yesterday".into(),
+        0 => say("Today").into(),
+        1 => say("Yesterday").into(),
         2..=6 => {
-            let names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+            let names = [say("Monday"), say("Tuesday"), say("Wednesday"), say("Thursday"), say("Friday"), say("Saturday"), say("Sunday")];
             names[weekday(days_since_epoch(ts)) as usize].to_string()
         }
-        7..=13 => "Last week".into(),
-        14..=29 => format!("{} weeks ago", diff / 7),
-        30..=364 => format!("{} months ago", diff / 30),
-        _ => "Long ago".into(),
+        7..=13 => say("Last week").into(),
+        14..=29 => crate::say!("{n} weeks ago", n = diff / 7),
+        30..=364 => crate::say!("{n} months ago", n = diff / 30),
+        _ => say("Long ago").into(),
     }
 }
 
@@ -536,14 +556,14 @@ pub fn fmt_duration(secs: f32) -> String {
 pub fn fmt_hours_minutes(minutes: f32) -> String {
     let total = minutes.round() as u32;
     if total < 60 {
-        format!("{} min", total)
+        crate::say!("{n} min", n = total)
     } else {
         let h = total / 60;
         let m = total % 60;
         if m == 0 {
-            format!("{} h", h)
+            crate::say!("{n} h", n = h)
         } else {
-            format!("{} h {} min", h, m)
+            crate::say!("{h} h {m} min", h = h, m = m)
         }
     }
 }

@@ -133,9 +133,9 @@ cargo run --release
 
 ## Taking part
 
-Ideas, bug reports and changes are welcome: [how to help](CONTRIBUTING.md). Spanish,
-Japanese and Mandarin are [planned](docs/languages.md), and need people who speak
-them and play the piano.
+Ideas, bug reports and changes are welcome: [how to help](CONTRIBUTING.md). The app
+is in English and Japanese; Spanish and Mandarin are [planned](docs/languages.md),
+and every translation needs people who speak it and play the piano.
 
 ## Licence
 

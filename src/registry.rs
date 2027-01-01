@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use macroquad::prelude::Color;
 
+use crate::i18n::say;
 use crate::library::id_of;
 use crate::render::gfx::rgb;
 use crate::render::palette::{on_white, Palette, LIME};
@@ -51,6 +52,12 @@ impl WallpaperDef {
     /// a picture the app knows nothing about: neutral colours, well darkened
     pub fn picture(id: String, name: String, path: PathBuf, origin: String) -> Self {
         WallpaperDef { id, name, source: WallpaperSource::Picture(path), origin, palette: Palette::new(0x15181A, 0xFF9C7D, 0xFFDD8F), dark: 0.45 }
+    }
+
+    /// what it is called where you choose it. Extension names are theirs;
+    /// your own picture has a stable English name and a translated label.
+    pub fn display_name(&self) -> &str {
+        if self.id == YOUR_PICTURE { say("Your picture") } else { builtin_name(&self.origin, &self.name) }
     }
 }
 
@@ -144,7 +151,7 @@ impl PieceOffer {
     pub fn read(&self) -> Result<Vec<u8>, String> {
         match &self.source {
             PieceSource::Bundled(bytes) => Ok(bytes.to_vec()),
-            PieceSource::File(path) => std::fs::read(path).map_err(|_| format!("the file of “{}” couldn't be read", self.title)),
+            PieceSource::File(path) => std::fs::read(path).map_err(|_| crate::say!("the file of “{title}” couldn't be read", title = self.title)),
         }
     }
 }
@@ -170,6 +177,95 @@ pub struct Registry {
     pub sounds: Vec<SoundDef>,
     pub pieces: Vec<PieceOffer>,
     pub patterns: Vec<Rc<Pattern>>,
+}
+
+impl ColorPairDef {
+    /// what it is called where you choose it. Extension names are theirs.
+    pub fn display_name(&self) -> &str {
+        builtin_name(&self.origin, &self.name)
+    }
+}
+
+impl SoundDef {
+    /// what it is called where you choose it. Extension and file names are theirs.
+    pub fn display_name(&self) -> &str {
+        builtin_name(&self.origin, &self.name)
+    }
+}
+
+impl ThemeDef {
+    /// what it is called where you choose it. Extension names are theirs.
+    pub fn display_name(&self) -> &str {
+        builtin_name(&self.origin, &self.name)
+    }
+}
+
+impl PieceOffer {
+    /// a starter's title where it is offered. Extension pieces keep their own names.
+    pub fn display_title(&self) -> &str {
+        if self.origin == "builtin" { piece_name(&self.title) } else { &self.title }
+    }
+
+    /// a starter's attribution where it is offered. Extension pieces keep their own.
+    pub fn display_composer(&self) -> &str {
+        if self.origin == "builtin" { piece_name(&self.composer) } else { &self.composer }
+    }
+}
+
+/// The English name is the machine-facing and API-facing one. Only the few
+/// names that ship with the app have translations; everything else is already
+/// somebody's own name for their content.
+fn builtin_name<'a>(origin: &str, name: &'a str) -> &'a str {
+    if origin != "builtin" {
+        return name;
+    }
+    shipped_name(name)
+}
+
+/// one of the names that ship with the app, translated for reading. Content
+/// that comes from elsewhere, or a name somebody wrote, passes through as it is.
+pub(crate) fn shipped_name(name: &str) -> &str {
+    match name {
+        "Built-in piano" => say("Built-in piano"),
+        "Light" => say("Light"),
+        "Dark" => say("Dark"),
+        "Paper" => say("Paper"),
+        "Moss" => say("Moss"),
+        "Misty hills" => say("Misty hills"),
+        "Pines" => say("Pines"),
+        "Still water" => say("Still water"),
+        "Dunes" => say("Dunes"),
+        "Afternoon" => say("Afternoon"),
+        "Marbled ink" => say("Marbled ink"),
+        "Plain" => say("Plain"),
+        "Match the wallpaper" => say("Match the wallpaper"),
+        "Black and white" => say("Black and white"),
+        "Coral and gold" => say("Coral and gold"),
+        "Mint and cream" => say("Mint and cream"),
+        "Rose and butter" => say("Rose and butter"),
+        "Lilac and lime" => say("Lilac and lime"),
+        other => other,
+    }
+}
+
+/// a piece title or attribution that ships with the app, or the attribution
+/// given to music of your own until you name it otherwise
+pub(crate) fn piece_name(name: &str) -> &str {
+    match name {
+        "Canon in D" => say("Canon in D"),
+        "Johann Pachelbel" => say("Johann Pachelbel"),
+        "Your music" => say("Your music"),
+        "Exercise" => say("Exercise"),
+        "Twinkle, Twinkle, Little Star" => say("Twinkle, Twinkle, Little Star"),
+        "Ode to Joy" => say("Ode to Joy"),
+        "Minuet in G" => say("Minuet in G"),
+        "Für Elise" => say("Für Elise"),
+        "French folk song, easy" => say("French folk song, easy"),
+        "Ludwig van Beethoven, easy" => say("Ludwig van Beethoven, easy"),
+        "Christian Petzold, first part" => say("Christian Petzold, first part"),
+        "Ludwig van Beethoven, the beginning" => say("Ludwig van Beethoven, the beginning"),
+        other => other,
+    }
 }
 
 pub fn hex_color(s: &str) -> Option<Color> {

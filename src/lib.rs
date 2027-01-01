@@ -15,6 +15,7 @@ pub mod hand;
 pub mod harness;
 pub mod host;
 pub mod input;
+pub mod i18n;
 pub mod keys;
 pub mod labels;
 pub mod level;

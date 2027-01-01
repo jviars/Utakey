@@ -12,6 +12,7 @@ mod seek;
 use macroquad::prelude::*;
 
 use crate::app::incoming::{Arrived, PICTURES};
+use crate::i18n::say;
 use crate::app::looks::PARTS;
 use crate::app::{piano_of, App, Screen};
 use crate::cards;
@@ -71,7 +72,23 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 9] = [Tab::General, Tab::Practice, Tab::Look, Tab::Sound, Tab::Keyboard, Tab::Shortcuts, Tab::Extensions, Tab::Data, Tab::About];
 
+    /// what the section is called in the interface
     pub fn name(self) -> &'static str {
+        match self {
+            Tab::General => say("General"),
+            Tab::Practice => say("Practice"),
+            Tab::Look => say("Look"),
+            Tab::Sound => say("Sound"),
+            Tab::Keyboard => say("Keyboard"),
+            Tab::Shortcuts => say("Shortcuts"),
+            Tab::Extensions => say("Extensions"),
+            Tab::Data => say("Your data"),
+            Tab::About => say("About"),
+        }
+    }
+
+    /// the stable English name extensions and assistants use
+    pub fn machine_name(self) -> &'static str {
         match self {
             Tab::General => "General",
             Tab::Practice => "Practice",
@@ -430,7 +447,7 @@ impl Pane {
         }
         let (found, go) = (page.seek.found, page.seek.go);
         if found == 0 && page.seek.is_on() {
-            let words = format!("Nothing here for “{}”.", self.wanted.trim());
+            let words = crate::say!("Nothing here for “{query}”.", query = self.wanted.trim());
             page.y = page.ui.paragraph(&words, page.x, page.y + 6.0, page.w, 14.0, SOFT) + 6.0;
         }
         let foot = page.y;
@@ -447,10 +464,11 @@ impl Pane {
     /// The field above the sections.
     fn field(&mut self, ui: &mut Ui, rect: Rect) {
         let escapes = ui.types_in(SEEK) && crate::keys::pressed(KeyCode::Escape);
-        ui.search_field(SEEK, rect, &mut self.wanted, "Search");
+        ui.search_field(SEEK, rect, &mut self.wanted, say("Search"));
         if escapes {
             self.step_back();
         }
+
     }
 
     /// The sections down the side and the name of the one you are in. Gives
@@ -463,7 +481,7 @@ impl Pane {
         ui_side(rect, side);
         draw_rectangle(rect.x + side - 1.0, rect.y + 1.0, 1.0, rect.h - 2.0, theme().line);
         if words {
-            ui.text("Settings", rect.x + 22.0, rect.y + 41.0, 20.0, Weight::Semi, 1.0);
+            ui.text(say("Settings"), rect.x + 22.0, rect.y + 41.0, 20.0, Weight::Semi, 1.0);
             self.field(ui, Rect::new(rect.x + 14.0, rect.y + 62.0, side - 29.0, FIELD));
         }
         let seeking = self.is_seeking();
@@ -492,7 +510,7 @@ impl Pane {
             }
         }
         let right = Rect::new(rect.x + side, rect.y, rect.w - side, rect.h);
-        ui.text(if seeking { "Found" } else { tab.name() }, right.x + 28.0, rect.y + 41.0, 20.0, Weight::Semi, 1.0);
+        ui.text(if seeking { say("Found") } else { tab.name() }, right.x + 28.0, rect.y + 41.0, 20.0, Weight::Semi, 1.0);
         if ui.icon(rect.x + rect.w - 32.0, rect.y + 34.0, Icon::Close) {
             self.close();
         }
@@ -658,12 +676,14 @@ impl<'a> Page<'a> {
         if self.wide() {
             let rect = Rect::new(self.x + self.w - control, self.y, control, h);
             let room = self.w - control - 24.0;
-            self.ui.text(label, self.x, self.y + 24.0, 14.0, Weight::Regular, 1.0);
+            let label = self.ui.fonts.fit(label, 14.0, Weight::Regular, room);
+            self.ui.text(&label, self.x, self.y + 24.0, 14.0, Weight::Regular, 1.0);
             let foot = if hint.is_empty() { 0.0 } else { self.ui.paragraph(hint, self.x, self.y + 30.0, room, 13.0, SOFT) - self.y };
             self.y += h.max(foot) + 16.0;
             return rect;
         }
-        self.ui.text(label, self.x, self.y + 14.0, 14.0, Weight::Regular, 1.0);
+        let label = self.ui.fonts.fit(label, 14.0, Weight::Regular, self.w);
+        self.ui.text(&label, self.x, self.y + 14.0, 14.0, Weight::Regular, 1.0);
         let rect = Rect::new(self.x, self.y + 24.0, self.w, h);
         self.y += 24.0 + h + 8.0;
         if !hint.is_empty() {
@@ -695,10 +715,14 @@ impl<'a> Page<'a> {
         }
         if self.wide() {
             let rect = self.place(label, "", 38.0);
-            self.ui.text_right(words, rect.x + rect.w, rect.y + 24.0, 14.0, Weight::Regular, SOFT);
-            return self.ui.slider(id, rect.x, rect.y + 19.0, rect.w - 58.0, value);
+            let words = self.ui.fonts.fit(words, 14.0, Weight::Regular, rect.w - 92.0);
+            let width = self.ui.fonts.width(&words, 14.0, Weight::Regular);
+            self.ui.text_right(&words, rect.x + rect.w, rect.y + 24.0, 14.0, Weight::Regular, SOFT);
+            return self.ui.slider(id, rect.x, rect.y + 19.0, rect.w - (width + 12.0).max(58.0), value);
         }
-        self.ui.text(label, self.x, self.y + 14.0, 14.0, Weight::Regular, 1.0);
+        let width = self.ui.fonts.width(words, 14.0, Weight::Regular);
+        let label = self.ui.fonts.fit(label, 14.0, Weight::Regular, (self.w - width - 16.0).max(0.0));
+        self.ui.text(&label, self.x, self.y + 14.0, 14.0, Weight::Regular, 1.0);
         self.ui.text_right(words, self.x + self.w, self.y + 14.0, 14.0, Weight::Regular, SOFT);
         self.y += 56.0;
         self.ui.slider(id, self.x, self.y - 22.0, self.w, value)
@@ -713,7 +737,8 @@ impl<'a> Page<'a> {
         let shape = Shape::new(rect, 10.0);
         shape.fill(theme().page);
         shape.outline(1.0, theme().edge);
-        self.ui.centred(words, rect.x + rect.w / 2.0, rect.y + 19.0, 14.0, Weight::Medium, 1.0);
+        let words = self.ui.fonts.fit(words, 14.0, Weight::Medium, (rect.w - 96.0).max(0.0));
+        self.ui.centred(&words, rect.x + rect.w / 2.0, rect.y + 19.0, 14.0, Weight::Medium, 1.0);
         let mut to = None;
         for (x, sign, by) in [(rect.x, "−", -1), (rect.x + rect.w - 44.0, "+", 1)] {
             let place = Rect::new(x, rect.y, 44.0, 38.0);
@@ -774,25 +799,25 @@ impl<'a> Page<'a> {
 fn practice(app: &mut App, page: &mut Page) {
     let mut changed = false;
     let hint = match app.settings.practice_mode {
-        PracticeMode::Watch => "The music plays by itself.",
-        PracticeMode::Melody => "The music waits until you play the right notes.",
-        PracticeMode::Rhythm => "Play along. Your notes and timing are graded.",
-        PracticeMode::Recital => "The whole piece at full speed, graded more strictly.",
+        PracticeMode::Watch => say("The music plays by itself."),
+        PracticeMode::Melody => say("The music waits until you play the right notes."),
+        PracticeMode::Rhythm => say("Play along. Your notes and timing are graded."),
+        PracticeMode::Recital => say("The whole piece at full speed, graded more strictly."),
     };
-    let modes = [(PracticeMode::Watch, "Watch"), (PracticeMode::Melody, "Melody"), (PracticeMode::Rhythm, "Rhythm"), (PracticeMode::Recital, "Recital")];
-    if page.pick("How to practise", hint, &modes, &mut app.settings.practice_mode) {
+    let modes = [(PracticeMode::Watch, say("Watch")), (PracticeMode::Melody, say("Melody")), (PracticeMode::Rhythm, say("Rhythm")), (PracticeMode::Recital, say("Recital"))];
+    if page.pick(say("How to practise"), hint, &modes, &mut app.settings.practice_mode) {
         if app.settings.practice_mode == PracticeMode::Recital {
             app.settings.tempo = 1.0;
         }
         app.apply_practice_setup();
         changed = true;
     }
-    if page.pick("You play", "", &[(HandChoice::Both, "Both hands"), (HandChoice::Left, "Left"), (HandChoice::Right, "Right")], &mut app.settings.hand_choice) {
+    if page.pick(say("You play"), "", &[(HandChoice::Both, say("Both hands")), (HandChoice::Left, say("Left")), (HandChoice::Right, say("Right"))], &mut app.settings.hand_choice) {
         app.apply_practice_setup();
         changed = true;
     }
     let tempo = app.settings.tempo;
-    if let Some(v) = page.slider("tempo", "Speed", (tempo - 0.25) / 1.25, &format!("{:.0}%", tempo * 100.0)) {
+    if let Some(v) = page.slider("tempo", say("Speed"), (tempo - 0.25) / 1.25, &crate::i18n::percent(tempo * 100.0)) {
         // full speed is easy to land on
         let percent = ((25.0 + v * 125.0) / 5.0).round() * 5.0;
         app.settings.tempo = percent / 100.0;
@@ -804,41 +829,41 @@ fn practice(app: &mut App, page: &mut Page) {
     }
 
     page.rule();
-    page.heading("Loop");
+    page.heading(say("Loop"));
     let looped = app.looped_bars().filter(|_| app.screen == Screen::Player);
     if app.screen == Screen::Player {
         let words = match looped {
-            Some((a, b)) if a == b => format!("Bar {} goes round and round.", a + 1),
-            Some((a, b)) => format!("Bars {} to {} go round and round.", a + 1, b + 1),
+            Some((a, b)) if a == b => crate::say!("Bar {bar} goes round and round.", bar = a + 1),
+            Some((a, b)) => crate::say!("Bars {first} to {last} go round and round.", first = a + 1, last = b + 1),
             // one line, like the bars: the buttons mustn't move as you press them
-            None if app.settings.sheet_music => "Drag over bars in the sheet music, or use these.".into(),
-            None => "Repeat a passage until it sits.".into(),
+            None if app.settings.sheet_music => say("Drag over bars in the sheet music, or use these.").into(),
+            None => say("Repeat a passage until it sits.").into(),
         };
         page.fact(&words);
-        let buttons = [(None, "Start here"), (None, "End here"), (None, "Clear")];
+        let buttons = [(None, say("Start here")), (None, say("End here")), (None, say("Clear"))];
         if let Some(i) = page.buttons(&buttons[..if looped.is_some() { 3 } else { 2 }]) {
             loop_here(app, i);
         }
     } else {
-        page.fact("Open a piece to choose the bars that repeat.");
+        page.fact(say("Open a piece to choose the bars that repeat."));
     }
-    let hint = "Each time round that goes well is 5% faster, up to the speed you chose above.";
-    if page.switch("Begin slowly and speed up", hint, &mut app.settings.trainer) {
+    let hint = say("Each time round that goes well is 5% faster, up to the speed you chose above.");
+    if page.switch(say("Begin slowly and speed up"), hint, &mut app.settings.trainer) {
         app.set_up_trainer(true);
         changed = true;
     }
     if app.settings.trainer {
         let from = app.settings.trainer_from;
-        if let Some(v) = page.slider("trainer", "Begin at", (from - 0.3) / 0.65, &format!("{:.0}%", from * 100.0)) {
+        if let Some(v) = page.slider("trainer", say("Begin at"), (from - 0.3) / 0.65, &crate::i18n::percent(from * 100.0)) {
             app.settings.trainer_from = ((30.0 + v * 65.0) / 5.0).round() * 5.0 / 100.0;
             app.set_up_trainer(true);
             changed = true;
         }
         if let Some(trainer) = app.trainer {
-            page.note(&if trainer.there() { "This loop is up to speed.".to_string() } else { format!("This loop goes at {:.0}% now.", trainer.speed * 100.0) });
+            page.note(&if trainer.there() { say("This loop is up to speed.").to_string() } else { crate::say!("This loop goes at {speed}% now.", speed = crate::i18n::fixed(trainer.speed * 100.0, 0)) });
         }
     }
-    if page.pick("Start over after this many mistakes", "", &[(0, "Never"), (3, "3"), (5, "5"), (10, "10")], &mut app.settings.max_loop_errors) {
+    if page.pick(say("Start over after this many mistakes"), "", &[(0, say("Never")), (3, "3"), (5, "5"), (10, "10")], &mut app.settings.max_loop_errors) {
         app.practice.max_loop_errors = app.settings.max_loop_errors;
         changed = true;
     }
@@ -853,19 +878,20 @@ fn practice(app: &mut App, page: &mut Page) {
 
 /// what is allowed for between a key and the app hearing of it
 fn timing(app: &mut App, page: &mut Page) {
-    page.heading("Timing");
+    page.heading(say("Timing"));
     let late = app.settings.key_delay;
-    if let Some(v) = page.slider("key-delay", "My keys arrive", (late + 0.1) / 0.4, &lateness(late)) {
+    if let Some(v) = page.slider("key-delay", say("My keys arrive"), (late + 0.1) / 0.4, &lateness(late)) {
         // on time is easy to find again
         let to = v * 0.4 - 0.1;
         app.allow_for(if to.abs() < 0.008 { 0.0 } else { to });
     }
-    page.note("Wireless headphones and some keyboards take a moment. Rhythm, Recital and your recordings allow for this much.");
+    page.note(say("Wireless headphones and some keyboards take a moment. Rhythm, Recital and your recordings allow for this much."));
     // a hundredth of a second here or there is only human
     if let Some(lean) = app.leaning.filter(|lean| (lean - late).abs() >= 0.015) {
-        let words = lateness(lean);
-        page.fact(&format!("In your last pass they came {}.", if words == "On time" { "on time" } else { &words }));
-        if page.buttons(&[(None, "Allow for that")]).is_some() {
+        let ms = (lean * 200.0).round() as i32 * 5;
+        let words = if ms == 0 { say("on time").into() } else { lateness(lean) };
+        page.fact(&crate::say!("In your last pass they came {lateness}.", lateness = words));
+        if page.buttons(&[(None, say("Allow for that"))]).is_some() {
             app.allow_for(lean.clamp(-0.1, 0.3));
         }
     }
@@ -874,9 +900,9 @@ fn timing(app: &mut App, page: &mut Page) {
 /// so many thousandths of a second, in words
 fn lateness(late: f32) -> String {
     match (late * 200.0).round() as i32 * 5 {
-        0 => "On time".into(),
-        ms if ms > 0 => format!("{ms} ms late"),
-        ms => format!("{} ms early", -ms),
+        0 => say("On time").into(),
+        ms if ms > 0 => crate::say!("{ms} ms late", ms = ms),
+        ms => crate::say!("{ms} ms early", ms = -ms),
     }
 }
 
@@ -884,22 +910,27 @@ fn lateness(late: f32) -> String {
 fn key(app: &mut App, page: &mut Page) {
     let by = app.transposed() as i32;
     let words = match by {
-        0 => "As written".to_string(),
-        12 | -12 => format!("An octave {}", if by > 0 { "higher" } else { "lower" }),
-        _ => format!("{} half step{} {}", by.abs(), if by.abs() == 1 { "" } else { "s" }, if by > 0 { "higher" } else { "lower" }),
+        0 => say("As written").to_string(),
+        12 => say("An octave higher").to_string(),
+        -12 => say("An octave lower").to_string(),
+        n if n > 0 => crate::say!("{n} half steps higher", n = n),
+        n => crate::say!("{n} half steps lower", n = n.abs()),
     };
-    let mut to = page.stepper("Key", "", &words, by, -12..=12);
+    let mut to = page.stepper(crate::say_ctx!("transpose", "Key"), "", &words, by, -12..=12);
     let easiest = app.song.score.easiest_shift(by as i8) as i32;
-    let buttons = [(None, "Fewest black keys"), (None, "As written")];
-    let shown = match (easiest != by, by != 0) {
-        (true, true) => &buttons[..],
-        (true, false) => &buttons[..1],
-        (false, true) => &buttons[1..],
-        (false, false) => &[],
-    };
-    if !shown.is_empty() {
-        if let Some(i) = page.buttons(shown) {
-            to = Some(if shown[i].1 == "As written" { 0 } else { easiest });
+    let mut buttons = Vec::new();
+    let mut targets = Vec::new();
+    if easiest != by {
+        buttons.push((None, say("Fewest black keys")));
+        targets.push(easiest);
+    }
+    if by != 0 {
+        buttons.push((None, say("As written")));
+        targets.push(0);
+    }
+    if !buttons.is_empty() {
+        if let Some(i) = page.buttons(&buttons) {
+            to = Some(targets[i]);
         }
     }
     if let Some(to) = to {
@@ -911,7 +942,7 @@ fn key(app: &mut App, page: &mut Page) {
 }
 
 fn bookmarks(app: &mut App, page: &mut Page) {
-    page.heading("Bookmarks");
+    page.heading(say("Bookmarks"));
     let id = app.song.piece_id.clone();
     let marks = app.library.piece(&id).map(|p| p.bookmarks.clone()).unwrap_or_default();
     let (x, w) = (page.x, page.w);
@@ -927,7 +958,7 @@ fn bookmarks(app: &mut App, page: &mut Page) {
         }
         let line = row.y + 25.0;
         ui.text(&fmt_duration(mark), x, line, 14.0, Weight::Medium, 1.0);
-        ui.text(&format!("Bar {}", app.sheet.eng.measure_at(mark) + 1), x + 58.0, line, 14.0, Weight::Regular, SOFT);
+        ui.text(&crate::say!("Bar {bar}", bar = app.sheet.eng.measure_at(mark) + 1), x + 58.0, line, 14.0, Weight::Regular, SOFT);
         if ui.icon(x + w - 9.0, row.y + 20.0, Icon::Close) {
             app.library.remove_bookmark(&id, mark);
             app.library.save();
@@ -936,7 +967,7 @@ fn bookmarks(app: &mut App, page: &mut Page) {
         }
         page.y += 42.0;
     }
-    if page.buttons(&[(Some(Icon::Plus), "Mark this moment")]).is_some() {
+    if page.buttons(&[(Some(Icon::Plus), say("Mark this moment"))]).is_some() {
         app.library.add_bookmark(&id, app.position());
         app.library.save();
     }
@@ -966,69 +997,69 @@ fn new_loop(button: usize, now: Option<(usize, usize)>, here: usize, bars: usize
 // ---- the look ----
 
 fn look(app: &mut App, page: &mut Page) {
-    page.heading("Theme");
+    page.heading(say("Theme"));
     themes(app, page);
     page.rule();
-    let mut changed = page.switch("Sheet music", "The page above the falling notes.", &mut app.settings.sheet_music);
+    let mut changed = page.switch(say("Sheet music"), say("The page above the falling notes."), &mut app.settings.sheet_music);
 
     page.rule();
-    page.heading("Falling notes");
+    page.heading(say("Falling notes"));
     let look = &mut app.settings;
-    changed |= page.pick("Shape", "", &[(NoteShape::Slanted, "Slanted"), (NoteShape::Straight, "Straight")], &mut look.note_shape);
-    changed |= page.pick("Finish", "", &[(NoteStyle::Solid, "Solid"), (NoteStyle::Shaded, "Shaded"), (NoteStyle::Glass, "Glass")], &mut look.note_style);
+    changed |= page.pick(say("Shape"), "", &[(NoteShape::Slanted, say("Slanted")), (NoteShape::Straight, say("Straight"))], &mut look.note_shape);
+    changed |= page.pick(say("Finish"), "", &[(NoteStyle::Solid, say("Solid")), (NoteStyle::Shaded, say("Shaded")), (NoteStyle::Glass, say("Glass"))], &mut look.note_style);
     changed |= hand_colours(app, page);
     let look = &mut app.settings;
-    changed |= written(page, "Written on the notes", &LabelKind::note_choices(), &mut look.note_labels);
+    changed |= written(page, say("Written on the notes"), &LabelKind::note_choices(), &mut look.note_labels);
     if look.note_labels == LabelKind::FingerHints || page.seek.is_on() {
         let bare = app.song.score.notes.iter().filter(|n| n.finger.is_none()).count();
         let beyond = app.song.score.notes.iter().zip(&app.song.fingers).any(|(n, f)| n.finger.is_none() && *f == 0);
         let words = match (bare, look.suggest_fingers) {
-            _ if app.screen != Screen::Player => "They fit most hands. What a file says comes first.",
-            (0, _) => "This file has all of its own fingering.",
-            (_, true) if beyond => "Not all of this can be played by two hands, and those notes get no finger.",
-            (n, true) if n == app.song.score.notes.len() => "This file has no fingering in it, so these are suggestions. They fit most hands, not every one.",
-            (n, false) if n == app.song.score.notes.len() => "This file has no fingering in it.",
-            _ => "This file has some fingering of its own, which comes first.",
+            _ if app.screen != Screen::Player => say("They fit most hands. What a file says comes first."),
+            (0, _) => say("This file has all of its own fingering."),
+            (_, true) if beyond => say("Not all of this can be played by two hands, and those notes get no finger."),
+            (n, true) if n == app.song.score.notes.len() => say("This file has no fingering in it, so these are suggestions. They fit most hands, not every one."),
+            (n, false) if n == app.song.score.notes.len() => say("This file has no fingering in it."),
+            _ => say("This file has some fingering of its own, which comes first."),
         };
-        changed |= page.switch("Suggest fingers", words, &mut look.suggest_fingers);
+        changed |= page.switch(say("Suggest fingers"), words, &mut look.suggest_fingers);
     }
     // as easy to double as to halve, with the usual speed in the middle
-    if let Some(v) = page.slider("note-speed", "How fast they fall", look.note_speed.log2() / 2.0 + 0.5, &format!("{:.0}%", look.note_speed * 100.0)) {
+    if let Some(v) = page.slider("note-speed", say("How fast they fall"), look.note_speed.log2() / 2.0 + 0.5, &crate::i18n::percent(look.note_speed * 100.0)) {
         let percent = (2f32.powf((v - 0.5) * 2.0) * 10.0).round() * 10.0;
         look.note_speed = (percent / 100.0).clamp(0.5, 2.0);
         changed = true;
     }
-    changed |= page.switch("Paler when quiet", "Loud notes stand out from soft ones.", &mut look.show_loudness);
-    changed |= page.switch("Lines between the bars", "", &mut look.bar_lines);
-    changed |= page.switch("Lines between the octaves", "The upright ones, from the keys to the top.", &mut look.octave_lines);
-    let effects = [(NoteEffect::None, "None"), (NoteEffect::Ripples, "Ripples"), (NoteEffect::Petals, "Petals"), (NoteEffect::Dust, "Dust")];
-    changed |= page.pick("When a note is played", "", &effects, &mut look.note_effect);
+    changed |= page.switch(say("Paler when quiet"), say("Loud notes stand out from soft ones."), &mut look.show_loudness);
+    changed |= page.switch(say("Lines between the bars"), "", &mut look.bar_lines);
+    changed |= page.switch(say("Lines between the octaves"), say("The upright ones, from the keys to the top."), &mut look.octave_lines);
+    let effects = [(NoteEffect::None, say("None")), (NoteEffect::Ripples, say("Ripples")), (NoteEffect::Petals, say("Petals")), (NoteEffect::Dust, say("Dust"))];
+    changed |= page.pick(say("When a note is played"), "", &effects, &mut look.note_effect);
 
     page.rule();
-    page.heading("Wallpaper");
+    page.heading(say("Wallpaper"));
     wallpapers(app, page);
     let plain = app.settings.wallpaper_id == PAPER;
     let look = &mut app.settings;
     if !plain {
-        changed |= page.pick("Shading", "", &[(Shading::Even, "Even"), (Shading::Fade, "Fade"), (Shading::Edges, "Edges")], &mut look.shading);
-        if let Some(v) = page.slider("darken", "Darkness", look.darken / 0.8, &format!("{:.0}%", look.darken * 100.0)) {
+        changed |= page.pick(say("Shading"), "", &[(Shading::Even, say("Even")), (Shading::Fade, say("Fade")), (Shading::Edges, say("Edges"))], &mut look.shading);
+        if let Some(v) = page.slider("darken", say("Darkness"), look.darken / 0.8, &crate::i18n::percent(look.darken * 100.0)) {
             look.darken = (v * 80.0).round() / 100.0;
             changed = true;
         }
-        let words = if look.blur > 0.0 { format!("{:.0}", look.blur * 24.0) } else { "None".into() };
-        if let Some(v) = page.slider("blur", "Blur", look.blur, &words) {
+        let words = if look.blur > 0.0 { crate::i18n::fixed(look.blur * 24.0, 0) } else { say("None").into() };
+        if let Some(v) = page.slider("blur", say("Blur"), look.blur, &words) {
             look.blur = (v * 24.0).round() / 24.0;
             changed = true;
         }
     }
-    let airs = [(AirEffect::None, "None"), (AirEffect::Mist, "Mist"), (AirEffect::Rain, "Rain"), (AirEffect::Snow, "Snow")];
-    changed |= page.pick("In the air", "", &airs, &mut look.air_effect);
+    let airs = [(AirEffect::None, say("None")), (AirEffect::Mist, say("Mist")), (AirEffect::Rain, say("Rain")), (AirEffect::Snow, say("Snow"))];
+    changed |= page.pick(say("In the air"), "", &airs, &mut look.air_effect);
 
     page.rule();
-    page.heading("Piano keys");
-    let kinds = LabelKind::key_choices().map(|kind| (kind, kind.name()));
-    changed |= page.pick("Written on the keys", "", &kinds, &mut look.key_labels);
-    changed |= page.switch("Only the keys the piece needs", "There are fewer of them, and they are wider.", &mut look.fitted_keys);
+    page.heading(say("Piano keys"));
+    let kinds: Vec<_> = LabelKind::key_choices().into_iter().map(|kind| (kind, kind.name())).collect();
+    changed |= page.pick(say("Written on the keys"), "", &kinds, &mut look.key_labels);
+    changed |= page.switch(say("Only the keys the piece needs"), say("There are fewer of them, and they are wider."), &mut look.fitted_keys);
     if changed {
         app.look_changed();
     }
@@ -1053,13 +1084,13 @@ fn hand_colours(app: &mut App, page: &mut Page) -> bool {
     const STEP: f32 = 46.0;
     let ground = app.ground();
     let pairs = app.registry.color_pairs.clone();
-    if !page.finds(&[&["Hand colours"], &pairs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()[..]].concat()) {
+    if !page.finds(&[&[say("Hand colours")], &pairs.iter().map(|p| p.display_name()).collect::<Vec<_>>()[..]].concat()) {
         return false;
     }
     let room = if page.wide() { (page.w * 0.54).round() } else { page.w };
     let columns = ((room + 8.0) / STEP) as usize;
-    let name = pairs.iter().find(|p| p.id == app.settings.color_pair_id).map(|p| p.name.clone()).unwrap_or_default();
-    let rect = page.place("Hand colours", &name, pairs.len().div_ceil(columns) as f32 * STEP - 6.0);
+    let name = pairs.iter().find(|p| p.id == app.settings.color_pair_id).map(|p| p.display_name().to_string()).unwrap_or_default();
+    let rect = page.place(say("Hand colours"), &name, pairs.len().div_ceil(columns) as f32 * STEP - 6.0);
     let ui = &mut *page.ui;
     let mut changed = false;
     for (i, def) in pairs.iter().enumerate() {
@@ -1093,7 +1124,8 @@ const ACCENTS: [&str; 8] = ["#cdff0b", "#ffc02e", "#ff8f5c", "#ff7aa8", "#a78bfa
 fn themes(app: &mut App, page: &mut Page) {
     const GAP: f32 = 12.0;
     let all = app.themes();
-    if page.finds(&[&["Theme"], &all.iter().map(|t| t.name.as_str()).collect::<Vec<_>>()[..]].concat()) {
+    let names: Vec<&str> = all.iter().map(|t| t.name.as_str()).collect();
+    if page.finds(&[&[say("Theme")], &names[..]].concat()) {
         let columns = if page.wide() { 5 } else { 4 };
         let w = (page.w - GAP * (columns - 1) as f32) / columns as f32;
         let (x, y) = (page.x, page.y + 2.0);
@@ -1106,19 +1138,19 @@ fn themes(app: &mut App, page: &mut Page) {
         page.y += all.len().div_ceil(columns) as f32 * 88.0 + 6.0;
     }
     if let (Some(by), _) = app.panels.changed_by() {
-        page.note(&format!("{} changes the colours for now. Choose one here to have yours back.", app.host.name(by)));
+        page.note(&crate::say!("{extension} changes the colours for now. Choose one here to have yours back.", extension = app.host.name(by)));
     }
     let Some(before) = app.own_colours().filter(|_| app.theme_id() == YOUR_THEME) else { return };
     let mut own = before.clone();
     // what was made for the old page may not be read on the new one
-    if colour_row(page, "Page", "Words follow by themselves, dark or light.", "own-page", &PAGES, &mut own.page) {
+    if colour_row(page, say("Page"), say("Words follow by themselves, dark or light."), "own-page", &PAGES, &mut own.page) {
         own = Colours { page: own.page, accent: own.accent, ..Default::default() };
     }
     let mut accent = own.accent.clone().unwrap_or_else(|| hex(LIME));
-    colour_row(page, "Here and now", "The bar you are in, and the keys that sound.", "own-accent", &ACCENTS, &mut accent);
+    colour_row(page, say("Here and now"), say("The bar you are in, and the keys that sound."), "own-accent", &ACCENTS, &mut accent);
     own.accent = Some(accent);
     if let Err(why) = own.theme() {
-        page.note(&format!("Not used yet: {why}."));
+        page.note(&crate::say!("Not used yet: {why}.", why = why));
     }
     if own != before {
         app.set_own_colours(own);
@@ -1200,12 +1232,12 @@ fn chosen_tile(ui: &mut Ui, rect: Rect, face: Shape, name: &str, chosen: bool) -
 
 /// what there is to see on Home and in the player's top row
 fn parts(app: &mut App, page: &mut Page) {
-    for (heading, home) in [("What Home shows", true), ("What the player shows", false)] {
+    for (heading, home) in [(say("What Home shows"), true), (say("What the player shows"), false)] {
         page.rule();
         page.heading(heading);
         for part in PARTS.iter().filter(|p| p.home == home) {
             let mut shown = app.shows(part.id);
-            if page.switch(part.name, "", &mut shown) {
+            if page.switch(part.label(), "", &mut shown) {
                 app.show_part(part.id, shown);
             }
         }
@@ -1213,7 +1245,7 @@ fn parts(app: &mut App, page: &mut Page) {
     let (_, hiding) = app.panels.changed_by();
     if !hiding.is_empty() {
         let names: Vec<&str> = hiding.iter().map(|by| app.host.name(by)).collect();
-        page.note(&format!("{} keeps some of these away for now. Switch them on here to have them back.", names.join(" and ")));
+        page.note(&if names.len() == 1 { crate::say!("{extension} keeps some of these away for now. Switch them on here to have them back.", extension = names[0]) } else { crate::say!("{extensions} keep some of these away for now. Switch them on here to have them back.", extensions = crate::i18n::list(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>())) });
     }
 }
 
@@ -1251,13 +1283,13 @@ fn wallpapers(app: &mut App, page: &mut Page) {
     let (x, y) = (page.x, page.y + 2.0);
     let place = |i: usize| Rect::new(x + (i % columns) as f32 * (w + GAP), y + (i / columns) as f32 * 88.0, w, 76.0);
     let defs = app.registry.wallpapers.clone();
-    if !page.finds(&[&["Wallpaper", "Your picture"], &defs.iter().map(|d| d.name.as_str()).collect::<Vec<_>>()[..]].concat()) {
+    if !page.finds(&[&[say("Wallpaper"), say("Your picture")], &defs.iter().map(|d| d.display_name()).collect::<Vec<_>>()[..]].concat()) {
         return;
     }
     let mut choose = false;
     let mut count = defs.len();
     for (i, def) in defs.iter().enumerate() {
-        if wallpaper_tile(app, page.ui, Some(def), place(i), &def.name) {
+        if wallpaper_tile(app, page.ui, Some(def), place(i), def.display_name()) {
             // a second click on your own picture swaps it for another
             if def.id == YOUR_PICTURE && app.settings.wallpaper_id == def.id {
                 choose = true;
@@ -1269,12 +1301,12 @@ fn wallpapers(app: &mut App, page: &mut Page) {
     }
     let has_own = defs.iter().any(|d| d.id == YOUR_PICTURE);
     if !has_own {
-        choose |= wallpaper_tile(app, page.ui, None, place(count), "Your picture");
+        choose |= wallpaper_tile(app, page.ui, None, place(count), say("Your picture"));
         count += 1;
     }
     page.y += count.div_ceil(columns) as f32 * 88.0 + 6.0;
     if has_own {
-        choose |= page.buttons(&[(Some(Icon::Plus), "Choose another picture")]).is_some();
+        choose |= page.buttons(&[(Some(Icon::Plus), say("Choose another picture"))]).is_some();
     }
     if choose {
         add_picture(app);
@@ -1283,7 +1315,7 @@ fn wallpapers(app: &mut App, page: &mut Page) {
 
 /// a wallpaper of your own
 pub fn add_picture(app: &mut App) {
-    if let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &PICTURES).pick_file() {
+    if let Some(path) = rfd::FileDialog::new().add_filter(say("Pictures"), &PICTURES).pick_file() {
         cards::take(app, vec![path]);
     }
 }
@@ -1293,14 +1325,14 @@ pub fn add_picture(app: &mut App) {
 fn sound(app: &mut App, page: &mut Page) {
     let mut changed = false;
     let volume = app.settings.volume;
-    if let Some(v) = page.slider("volume", "Volume", volume, &format!("{:.0}%", volume * 100.0)) {
+    if let Some(v) = page.slider("volume", say("Volume"), volume, &crate::i18n::percent(volume * 100.0)) {
         app.settings.volume = (v * 100.0).round() / 100.0;
         app.audio.set_volume(app.settings.volume);
         changed = true;
     }
     let tone = app.settings.tone;
-    let words = if tone == 0.0 { "0%".into() } else { format!("{:+.0}%", tone * 100.0).replace('-', "−") };
-    if let Some(v) = page.slider("tone", "Tone, warm to bright", (tone + 1.0) / 2.0, &words) {
+    let words = crate::i18n::signed_percent(tone * 100.0);
+    if let Some(v) = page.slider("tone", say("Tone, warm to bright"), (tone + 1.0) / 2.0, &words) {
         // it is easy to find the middle again
         let v = v * 2.0 - 1.0;
         app.settings.tone = if v.abs() < 0.07 { 0.0 } else { (v * 100.0).round() / 100.0 };
@@ -1309,11 +1341,11 @@ fn sound(app: &mut App, page: &mut Page) {
     // beside the music it is about the piece there, on Home about all of them
     let here = app.screen == Screen::Player;
     let quiet = match Lift::of(&app.song.score).lifts() {
-        _ if !here => "Some files are written very softly. This way they are played as loud as others, and the files stay as they are.".into(),
-        true => format!("“{}” is written very softly. This way it is played as loud as other pieces, and its file stays as it is.", app.song.title),
-        false => format!("“{}” is loud enough as it is written.", app.song.title),
+        _ if !here => say("Some files are written very softly. This way they are played as loud as others, and the files stay as they are.").into(),
+        true => crate::say!("“{title}” is written very softly. This way it is played as loud as other pieces, and its file stays as it is.", title = app.shown_title()),
+        false => crate::say!("“{title}” is loud enough as it is written.", title = app.shown_title()),
     };
-    if page.switch("Play quiet pieces louder", &quiet, &mut app.settings.lift_quiet) {
+    if page.switch(say("Play quiet pieces louder"), &quiet, &mut app.settings.lift_quiet) {
         app.apply_practice_setup();
         changed = true;
     }
@@ -1322,56 +1354,56 @@ fn sound(app: &mut App, page: &mut Page) {
     page.rule();
     outside(app, page);
     page.rule();
-    page.heading("Piano");
+    page.heading(say("Piano"));
     sounds(app, page);
     page.rule();
-    page.heading("Reverb");
+    page.heading(say("Reverb"));
     let asks = if here { app.song.score.asks } else { Default::default() };
     let wants = match (asks.room, asks.reverb) {
-        _ if !here => "Some files ask for a room and a reverb of their own.".into(),
-        (None, None) => format!("“{}” asks for nothing itself, so what you choose here is heard.", app.song.title),
-        (Some(Room::None), _) => format!("“{}” asks for none.", app.song.title),
-        (Some(room), None) => format!("“{}” asks for a {}.", app.song.title, room.name().to_lowercase()),
-        (None, Some(level)) => format!("“{}” asks for {:.0}%.", app.song.title, level * 100.0),
-        (Some(room), Some(level)) => format!("“{}” asks for a {}, {:.0}%.", app.song.title, room.name().to_lowercase(), level * 100.0),
+        _ if !here => say("Some files ask for a room and a reverb of their own.").into(),
+        (None, None) => crate::say!("“{title}” asks for nothing itself, so what you choose here is heard.", title = app.shown_title()),
+        (Some(Room::None), _) => crate::say!("“{title}” asks for none.", title = app.shown_title()),
+        (Some(room), None) => crate::say!("“{title}” asks for a {room}.", title = app.shown_title(), room = room.in_sentence()),
+        (None, Some(level)) => crate::say!("“{title}” asks for {amount}%.", title = app.shown_title(), amount = crate::i18n::fixed(level * 100.0, 0)),
+        (Some(room), Some(level)) => crate::say!("“{title}” asks for a {room}, {amount}%.", title = app.shown_title(), room = room.in_sentence(), amount = crate::i18n::fixed(level * 100.0, 0)),
     };
-    changed |= page.switch("As the piece asks", &wants, &mut app.settings.piece_reverb);
+    changed |= page.switch(say("As the piece asks"), &wants, &mut app.settings.piece_reverb);
     // to touch these is to choose for yourself
     let (mut room, amount) = app.settings.reverb_for(&asks);
-    if page.pick("The piano stands in", "", &Room::ALL.map(|room| (room, room.name())), &mut room) {
+    if page.pick(say("The piano stands in"), "", &Room::ALL.map(|room| (room, room.name())), &mut room) {
         app.settings.choose_reverb(&asks, room, amount);
         changed = true;
     }
     if room != Room::None {
-        if let Some(v) = page.slider("reverb", "How much you hear of it", amount, &format!("{:.0}%", amount * 100.0)) {
+        if let Some(v) = page.slider("reverb", say("How much you hear of it"), amount, &crate::i18n::percent(amount * 100.0)) {
             app.settings.choose_reverb(&asks, room, (v * 100.0).round() / 100.0);
             changed = true;
         }
     }
     page.rule();
-    page.heading("Pedals");
+    page.heading(say("Pedals"));
     let pedalled = app.song.score.notes.iter().any(|n| n.soft || n.s > n.d + 0.01);
-    let pedals = if !here { "They hold and soften its notes, if it has any written in it.".into() } else if pedalled { "They hold and soften its notes. Without them a note stops with its key.".into() } else { format!("“{}” has none written in it.", app.song.title) };
-    if page.switch("The pedals in the piece", &pedals, &mut app.settings.piece_pedal) {
+    let pedals = if !here { say("They hold and soften its notes, if it has any written in it.").into() } else if pedalled { say("They hold and soften its notes. Without them a note stops with its key.").into() } else { crate::say!("“{title}” has none written in it.", title = app.shown_title()) };
+    if page.switch(say("The pedals in the piece"), &pedals, &mut app.settings.piece_pedal) {
         app.apply_practice_setup();
         changed = true;
     }
-    changed |= page.switch("My pedal is the wrong way round", "For one that holds the notes while your foot is off it.", &mut app.settings.contrary_pedal);
-    page.fact("All three pedals of a MIDI piano work. On the typing keys, hold Tab for the sustain pedal.");
+    changed |= page.switch(say("My pedal is the wrong way round"), say("For one that holds the notes while your foot is off it."), &mut app.settings.contrary_pedal);
+    page.fact(say("All three pedals of a MIDI piano work. On the typing keys, hold Tab for the sustain pedal."));
     page.rule();
-    page.heading("Keeping time");
-    if page.switch("Metronome", "", &mut app.settings.metronome) {
+    page.heading(say("Keeping time"));
+    if page.switch(say("Metronome"), "", &mut app.settings.metronome) {
         app.set_metronome(app.settings.metronome);
     }
-    if page.switch("Count a bar in before the music", "", &mut app.settings.count_in) {
+    if page.switch(say("Count a bar in before the music"), "", &mut app.settings.count_in) {
         app.apply_loop();
         changed = true;
     }
     page.rule();
-    page.heading("Hands you hear");
-    changed |= page.switch("Left hand", "", &mut app.settings.left_hand);
-    changed |= page.switch("Right hand", "", &mut app.settings.right_hand);
-    page.note("A hand that is off is silent, and its notes turn faint.");
+    page.heading(say("Hands you hear"));
+    changed |= page.switch(say("Left hand"), "", &mut app.settings.left_hand);
+    changed |= page.switch(say("Right hand"), "", &mut app.settings.right_hand);
+    page.note(say("A hand that is off is silent, and its notes turn faint."));
     page.rule();
     changed |= finer(app, page);
     app.unsaved |= changed;
@@ -1379,7 +1411,7 @@ fn sound(app: &mut App, page: &mut Page) {
 
 /// a share, and how it is written
 fn share(page: &mut Page, id: &'static str, label: &str, value: &mut f32) -> bool {
-    let to = page.slider(id, label, *value, &format!("{:.0}%", *value * 100.0)).map(|v| (v * 100.0).round() / 100.0);
+    let to = page.slider(id, label, *value, &crate::i18n::percent(*value * 100.0)).map(|v| (v * 100.0).round() / 100.0);
     let moved = to.is_some_and(|to| to != *value);
     *value = to.unwrap_or(*value);
     moved
@@ -1387,25 +1419,29 @@ fn share(page: &mut Page, id: &'static str, label: &str, value: &mut f32) -> boo
 
 /// How a person would play what is written. True if any of it was changed.
 fn cover(app: &mut App, page: &mut Page) -> bool {
-    page.heading("Cover mode");
-    let mut changed = page.switch("Play it like a person would", "The tune stands out, phrases rise and fall, and the pedal joins in. The files stay as they are.", &mut app.settings.cover);
+    page.heading(say("Cover mode"));
+    let mut changed = page.switch(say("Play it like a person would"), say("The tune stands out, phrases rise and fall, and the pedal joins in. The files stay as they are."), &mut app.settings.cover);
     if app.settings.cover {
         let set = &mut app.settings;
-        changed |= share(page, "cover-melody", "Bring out the tune", &mut set.cover_melody);
-        changed |= share(page, "cover-phrasing", "Rise and fall", &mut set.cover_phrasing);
-        changed |= share(page, "cover-timing", "Give and take in time", &mut set.cover_timing);
-        changed |= share(page, "cover-pedal", "Pedal where none is written", &mut set.cover_pedal);
-        let title = &app.song.title;
+        changed |= share(page, "cover-melody", say("Bring out the tune"), &mut set.cover_melody);
+        changed |= share(page, "cover-phrasing", say("Rise and fall"), &mut set.cover_phrasing);
+        changed |= share(page, "cover-timing", say("Give and take in time"), &mut set.cover_timing);
+        changed |= share(page, "cover-pedal", say("Pedal where none is written"), &mut set.cover_pedal);
+        let title = app.shown_title();
         let leaves = Leaves::of(&app.song.score);
         let here = match (leaves.nothing(), leaves.touch == 0.0 && leaves.timing == 0.0, leaves.pedal) {
-            _ if app.screen != Screen::Player => "What somebody played already stays the way they played it.".into(),
-            (true, ..) => format!("Somebody played “{title}” already, pedal and all, so it stays as it is."),
-            (_, true, _) => format!("Somebody played “{title}” already, so only the pedal is new."),
-            (.., false) => format!("“{title}” has a pedal of its own and keeps it."),
+            _ if app.screen != Screen::Player => say("What somebody played already stays the way they played it.").into(),
+            (true, ..) => crate::say!("Somebody played “{title}” already, pedal and all, so it stays as it is.", title = title),
+            (_, true, _) => crate::say!("Somebody played “{title}” already, so only the pedal is new.", title = title),
+            (.., false) => crate::say!("“{title}” has a pedal of its own and keeps it.", title = title),
             _ => String::new(),
         };
-        let exact = "While you practise or record, and with the metronome on, every note comes exactly on time.";
-        page.note(format!("{here} {exact}").trim_start());
+        let exact = say("While you practise or record, and with the metronome on, every note comes exactly on time.");
+        let words = match crate::i18n::current() {
+            crate::i18n::Language::Japanese => format!("{here}{exact}"),
+            crate::i18n::Language::English | crate::i18n::Language::Pseudo => format!("{here} {exact}"),
+        };
+        page.note(words.trim_start());
     }
     if changed {
         app.manner_changed();
@@ -1415,22 +1451,23 @@ fn cover(app: &mut App, page: &mut Page) -> bool {
 
 /// What few people look for. True if any of it was changed.
 fn finer(app: &mut App, page: &mut Page) -> bool {
-    page.heading("Advanced");
-    let half = page.switch("Follow a half-pressed pedal", "Where a piece says how deep the pedal is, its notes fade sooner the higher it comes.", &mut app.settings.half_pedal);
+    page.heading(say("Advanced"));
+    let half = page.switch(say("Follow a half-pressed pedal"), say("Where a piece says how deep the pedal is, its notes fade sooner the higher it comes."), &mut app.settings.half_pedal);
     let set = &mut app.settings;
-    let mut changed = half | share(page, "strings", "Strings that ring along", &mut set.strings);
-    page.note("With the pedal down, the other strings of a piano hum quietly with the ones you play.");
-    changed |= share(page, "felt", "Soft pedal makes notes rounder", &mut set.soft_felt);
-    page.note("At 0% it only makes them quieter.");
+    let mut changed = half | share(page, "strings", say("Strings that ring along"), &mut set.strings);
+    page.note(say("With the pedal down, the other strings of a piano hum quietly with the ones you play."));
+    changed |= share(page, "felt", say("Soft pedal makes notes rounder"), &mut set.soft_felt);
+    page.note(say("At 0% it only makes them quieter."));
     let pause = set.echo_pause;
-    if let Some(v) = page.slider("echo-pause", "Pause before the reverb", pause / Answer::LONGEST, &format!("{:.0} ms", pause * 1000.0)) {
+    let words = crate::say!("{ms} ms", ms = crate::i18n::fixed(pause * 1000.0, 0));
+    if let Some(v) = page.slider("echo-pause", say("Pause before the reverb"), pause / Answer::LONGEST, &words) {
         set.echo_pause = (v * Answer::LONGEST * 1000.0).round() / 1000.0;
         changed = true;
     }
-    changed |= share(page, "echo-width", "Width of the reverb", &mut set.echo_width);
-    changed |= share(page, "echo-bass", "Bass taken out of the reverb", &mut set.echo_bass);
+    changed |= share(page, "echo-width", say("Width of the reverb"), &mut set.echo_width);
+    changed |= share(page, "echo-bass", say("Bass taken out of the reverb"), &mut set.echo_bass);
     let mut reset = false;
-    if set.finer() != Settings::default().finer() && page.buttons(&[(Some(Icon::Undo), "Set these back")]).is_some() {
+    if set.finer() != Settings::default().finer() && page.buttons(&[(Some(Icon::Undo), say("Set these back"))]).is_some() {
         set.set_finer(Settings::default().finer());
         reset = true;
     }
@@ -1447,7 +1484,7 @@ fn sounds(app: &mut App, page: &mut Page) {
         let yours = sound.origin == "user";
         let from = app.extensions.iter().find(|e| e.id == sound.origin).map(|e| e.name.clone());
         let credit = piano_of(&sound).map(Piano::credit).unwrap_or_default();
-        if !page.finds(&[&sound.name, &credit]) {
+        if !page.finds(&[sound.display_name(), &credit]) {
             continue;
         }
         let keep = if yours { 34.0 } else { 0.0 };
@@ -1456,12 +1493,12 @@ fn sounds(app: &mut App, page: &mut Page) {
         // taken first: it lies on the row
         let gone = yours && page.ui.clicked(bin);
         let state = match (chosen, app.sound_is_coming()) {
-            (true, true) => "Loading",
-            (true, false) => "In use",
+            (true, true) => say("Loading"),
+            (true, false) => say("In use"),
             _ => "",
         };
         let said = from.filter(|_| state.is_empty()).unwrap_or(state.to_string());
-        let pressed = tall_row(page, &sound.name, &credit, &said, chosen, keep);
+        let pressed = tall_row(page, sound.display_name(), &credit, &said, chosen, keep);
         page.mark(&sound.id, row, 11.0);
         if yours {
             let hover = page.ui.hover(bin);
@@ -1474,16 +1511,17 @@ fn sounds(app: &mut App, page: &mut Page) {
             app.unsaved = true;
         }
     }
-    if page.buttons(&[(Some(Icon::Plus), "Add a SoundFont")]).is_some() {
+    if page.buttons(&[(Some(Icon::Plus), say("Add a SoundFont"))]).is_some() {
         add_sound(app);
     }
-    page.note("Any .sf2 file with a piano in it. The app keeps a copy.");
+    page.y -= 4.0;
+    page.note(say("Any .sf2 file with a piano in it. The app keeps a copy."));
     more_pianos(app, page);
 }
 
 /// a piano of your own
 pub fn add_sound(app: &mut App) {
-    if let Some(file) = rfd::FileDialog::new().add_filter("SoundFonts", &["sf2"]).pick_file() {
+    if let Some(file) = rfd::FileDialog::new().add_filter(say("SoundFonts"), &["sf2"]).pick_file() {
         cards::take(app, vec![file]);
     }
 }
@@ -1495,10 +1533,10 @@ fn more_pianos(app: &mut App, page: &mut Page) {
         return;
     }
     page.rule();
-    page.heading("More pianos");
-    page.note("Free, recorded by others and shared for everyone. Each is downloaded only if you want it.");
+    page.heading(say("More pianos"));
+    page.note(say("Free, recorded by others and shared for everyone. Each is downloaded only if you want it."));
     for piano in &offers {
-        if !page.finds(&[piano.name, &piano.credit()]) {
+        if !page.finds(&[piano.display_name(), &piano.credit()]) {
             continue;
         }
         let row = Rect::new(page.x, page.y, page.w, row_height(page, &piano.credit(), 34.0));
@@ -1508,10 +1546,10 @@ fn more_pianos(app: &mut App, page: &mut Page) {
         let stop = coming.is_some() && page.ui.clicked(button);
         let said = match coming {
             None => piano.megabytes(),
-            Some(Some(part)) => format!("{:.0}%", (part * 100.0).floor()),
-            Some(None) => "Unpacking".into(),
+            Some(Some(part)) => crate::i18n::percent((part * 100.0).floor()),
+            Some(None) => say("Unpacking").into(),
         };
-        let pressed = tall_row(page, piano.name, &piano.credit(), &said, false, 34.0);
+        let pressed = tall_row(page, piano.display_name(), &piano.credit(), &said, false, 34.0);
         let icon = if coming.is_some() { Icon::Close } else { Icon::Fetch };
         let hover = page.ui.hover(if coming.is_some() { button } else { row });
         draw_icon(icon, button.x + 19.0, button.y + 19.0, 16.0, page.ui.ink(SOFT + (1.0 - SOFT) * hover));
@@ -1526,7 +1564,7 @@ fn more_pianos(app: &mut App, page: &mut Page) {
             app.download_piano(piano);
         }
     }
-    if page.buttons(&[(Some(Icon::Outward), "Where they come from")]).is_some() {
+    if page.buttons(&[(Some(Icon::Outward), say("Where they come from"))]).is_some() {
         extensions::visit(app, offers[0].page);
     }
 }
@@ -1536,73 +1574,73 @@ fn more_pianos(app: &mut App, page: &mut Page) {
 /// where the music comes from: this computer, or a piano with a sound of its own
 fn outside(app: &mut App, page: &mut Page) {
     app.find_devices();
-    page.heading("Play through");
+    page.heading(say("Play through"));
     let chosen = app.settings.sound_device.clone();
     let mut names: Vec<String> = app.devices.lights.iter().map(|d| d.name.clone()).collect();
     // one that is switched off stays chosen
     names.extend(chosen.clone().filter(|name| !names.contains(name)));
     if names.is_empty() {
-        page.fact("Connect a digital piano over USB or Bluetooth, and it can play the music with its own sound.");
+        page.fact(say("Connect a digital piano over USB or Bluetooth, and it can play the music with its own sound."));
         return;
     }
-    if choice_row(page, "This computer", if chosen.is_none() { "In use" } else { "" }, chosen.is_none(), 0.0) {
+    if choice_row(page, say("This computer"), if chosen.is_none() { say("In use") } else { "" }, chosen.is_none(), 0.0) {
         app.play_through(None);
     }
     for name in names {
         let picked = chosen.as_ref() == Some(&name);
         let said = match picked {
             false => "",
-            true if app.outside.as_ref() == Some(&name) => "In use",
-            true => "Not there",
+            true if app.outside.as_ref() == Some(&name) => say("In use"),
+            true => say("Not there"),
         };
         if choice_row(page, &name, said, picked, 0.0) && !picked && !app.play_through(Some(name.clone())) {
-            app.say(format!("“{name}” didn't answer. Another app may be using it"));
+            app.say(crate::say!("“{name}” didn't answer. Another app may be using it", name = name));
         }
     }
     if chosen.is_some() {
-        page.note("It plays with its own sound, as loud as you set it there. What you choose below is for this computer, and the metronome clicks here.");
+        page.note(say("It plays with its own sound, as loud as you set it there. What you choose below is for this computer, and the metronome clicks here."));
     }
 }
 
 fn keyboard(app: &mut App, page: &mut Page) {
     // the lower row; the upper one is where the octave counts from
     let octave = app.base_octave - 1;
-    let words = format!("Z X C V start at C{octave} and Q W E R an octave higher. Comma and full stop move them down and up, and Tab is the pedal.");
-    app.unsaved |= page.switch("Play with the typing keys", &words, &mut app.settings.virtual_piano);
+    let words = crate::say!("Z X C V start at C{octave} and Q W E R an octave higher. Comma and full stop move them down and up, and Tab is the pedal.", octave = octave);
+    app.unsaved |= page.switch(say("Play with the typing keys"), &words, &mut app.settings.virtual_piano);
 
     app.find_devices();
     page.rule();
-    page.heading("Piano");
+    page.heading(say("Piano"));
     if app.devices.pianos.is_empty() {
-        page.fact("None found. Plug one in and it works at once.");
+        page.fact(say("None found. Plug one in and it works at once."));
     }
     let one = app.settings.input_device.clone();
     // with only one there is nothing to choose, unless another was chosen
-    if (app.devices.pianos.len() > 1 || one.is_some()) && choice_row(page, "All of them", if one.is_none() { "In use" } else { "" }, one.is_none(), 0.0) {
+    if (app.devices.pianos.len() > 1 || one.is_some()) && choice_row(page, say("All of them"), if one.is_none() { say("In use") } else { "" }, one.is_none(), 0.0) {
         app.choose_keyboard(None);
     }
     for device in app.devices.pianos.clone() {
         let connected = app.input.listening().any(|name| name == device.name);
         let chosen = connected && (one.is_some() || app.devices.pianos.len() == 1);
-        if choice_row(page, &device.name, if connected { "Connected" } else { "" }, chosen, 0.0) && !app.choose_keyboard(Some(device.name.clone())) {
-            app.say(format!("“{}” didn't answer. Another app may be using it", device.name));
+        if choice_row(page, &device.name, if connected { say("Connected") } else { "" }, chosen, 0.0) && !app.choose_keyboard(Some(device.name.clone())) {
+            app.say(crate::say!("“{name}” didn't answer. Another app may be using it", name = device.name));
         }
     }
-    app.unsaved |= page.pick("Touch", app.settings.touch.about(), &Touch::ALL.map(|touch| (touch, touch.name())), &mut app.settings.touch);
+    app.unsaved |= page.pick(say("Touch"), app.settings.touch.about(), &Touch::ALL.map(|touch| (touch, touch.name())), &mut app.settings.touch);
 
     page.rule();
-    page.heading("Pedals, knobs and buttons");
+    page.heading(say("Pedals, knobs and buttons"));
     controls(app, page);
 
     page.rule();
-    page.heading("Light up the keys on");
+    page.heading(say("Light up the keys on"));
     if app.devices.lights.is_empty() {
-        page.fact("No keyboard with lights found.");
+        page.fact(say("No keyboard with lights found."));
     }
     for device in app.devices.lights.clone() {
         let connected = app.lights.connected_name.as_deref() == Some(device.name.as_str());
         if device_row(page, &device.name, connected) && !app.light_up((!connected).then(|| device.name.clone())) {
-            app.say(format!("“{}” didn't answer. Another app may be using it", device.name));
+            app.say(crate::say!("“{name}” didn't answer. Another app may be using it", name = device.name));
         }
     }
 }
@@ -1612,12 +1650,13 @@ fn keyboard(app: &mut App, page: &mut Page) {
 fn controls(app: &mut App, page: &mut Page) {
     let moved = app.input.moved();
     let Some(Moved { control, value }) = moved else {
-        page.fact("Sustain, middle, soft and swell pedals work by themselves, half way down as well. To have something else do a job, move it now and it shows up here.");
+        page.fact(say("Sustain, middle, soft and swell pedals work by themselves, half way down as well. To have something else do a job, move it now and it shows up here."));
         changed_controls(app, page, None);
         return;
     };
     let now = app.settings.controls.get(&control).copied().unwrap_or(Role::usual(control));
-    page.fact(&format!("You moved control {control}, which is at {:.0}%. It does this:", value as f32 / 1.27));
+    let words = crate::say!("You moved control {control}, which is at {value}%. It does this:", control = control, value = crate::i18n::fixed(value as f32 / 1.27, 0));
+    page.fact(&words);
     if !page.finds(&Role::ALL.map(Role::name)) {
         return;
     }
@@ -1641,7 +1680,7 @@ fn give_role(app: &mut App, control: u8, role: Role) {
 /// those you gave another job, but for the one that shows already
 fn changed_controls(app: &mut App, page: &mut Page, but: Option<u8>) {
     for (control, role) in app.settings.controls.clone() {
-        let name = format!("Control {control}");
+        let name = crate::say!("Control {control}", control = control);
         if Some(control) == but || !page.finds(&[&name, role.name()]) {
             continue;
         }
@@ -1654,7 +1693,7 @@ fn changed_controls(app: &mut App, page: &mut Page, but: Option<u8>) {
 }
 
 fn device_row(page: &mut Page, name: &str, connected: bool) -> bool {
-    choice_row(page, name, if connected { "In use" } else { "" }, connected, 0.0)
+    choice_row(page, name, if connected { say("In use") } else { "" }, connected, 0.0)
 }
 
 /// one of several to choose from, with a word at its end and `keep` free

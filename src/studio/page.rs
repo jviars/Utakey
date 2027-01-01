@@ -4,6 +4,7 @@
 
 use macroquad::prelude::*;
 
+use crate::i18n::say;
 use crate::app::studio::{bar_and_beat, GRIDS};
 use crate::app::App;
 use crate::cards::Card;
@@ -66,9 +67,9 @@ impl StudioPage {
         }
         right -= 46.0;
         let words = end - x > 620.0;
-        let export_w = if words { ui.button_width(Some(Icon::Outward), "Export") } else { 38.0 };
+        let export_w = if words { ui.button_width(Some(Icon::Outward), say("Export")) } else { 38.0 };
         let export = Rect::new(right - export_w, ROW - 19.0, export_w, 38.0);
-        if ui.button(export, Some(Icon::Outward), if words { "Export" } else { "" }, Face::Plain) {
+        if ui.button(export, Some(Icon::Outward), if words { say("Export") } else { "" }, Face::Plain) {
             app.menu = Some(Menu::under(whole(export), ways_out()));
         }
         right -= export_w + 16.0;
@@ -80,7 +81,9 @@ impl StudioPage {
                 }
                 let spot = Rect::new(at - 17.0, ROW - 17.0, 34.0, 34.0);
                 if ui.hovering(spot) {
-                    self.side.tip = Some((format!("{} “{}”", if redo { "Do again" } else { "Undo" }, there.unwrap_or_default().to_lowercase()), at, ROW + 24.0));
+                    let change = crate::studio::undo_step(there.as_deref().unwrap_or_default());
+                    let change = if matches!(crate::i18n::current(), crate::i18n::Language::English | crate::i18n::Language::Pseudo) { change.to_lowercase() } else { change.to_string() };
+                    self.side.tip = Some((if redo { crate::say!("Do “{change}” again", change = change) } else { crate::say!("Undo “{change}”", change = change) }, at, ROW + 24.0));
                 }
             } else {
                 draw_icon(icon, at, ROW, 18.0, ui.ink(0.24));
@@ -104,18 +107,18 @@ impl StudioPage {
     }
 
     fn head_of_list(&mut self, app: &mut App, ui: &mut Ui, x: f32, end: f32) {
-        ui.text("Studio", x, ROW + 8.5, 24.0, Weight::Semi, 1.0);
+        ui.text(say("Studio"), x, ROW + 8.5, 24.0, Weight::Semi, 1.0);
         // with no song yet, the card below has these buttons
         if app.studio.songs().is_empty() {
             return;
         }
-        let new_w = ui.button_width(Some(Icon::Plus), "New song");
+        let new_w = ui.button_width(Some(Icon::Plus), say("New song"));
         let new = Rect::new(end - new_w, ROW - 19.0, new_w, 38.0);
-        if ui.button(new, Some(Icon::Plus), "New song", Face::Primary) {
+        if ui.button(new, Some(Icon::Plus), say("New song"), Face::Primary) {
             app.new_song();
         }
-        let keep_w = ui.button_width(None, KEEP);
-        if app.memory.has_music() && end - x > 420.0 && ui.button(Rect::new(new.x - 10.0 - keep_w, ROW - 19.0, keep_w, 38.0), None, KEEP, Face::Plain) {
+        let keep_w = ui.button_width(None, keep_label());
+        if app.memory.has_music() && end - x > 420.0 && ui.button(Rect::new(new.x - 10.0 - keep_w, ROW - 19.0, keep_w, 38.0), None, keep_label(), Face::Plain) {
             app.keep_playing();
         }
     }
@@ -157,8 +160,8 @@ impl StudioPage {
         // any piece can be the beginning of a song
         let pieces: Vec<_> = app.library.recent().into_iter().take(6).cloned().collect();
         if !pieces.is_empty() {
-            ui.text("Start from one of your pieces", x, y + 18.0, 17.0, Weight::Semi, 1.0);
-            ui.text("The Studio works on a copy. The piece itself stays as it is.", x, y + 41.0, 13.0, Weight::Regular, SOFT);
+            ui.text(say("Start from one of your pieces"), x, y + 18.0, 17.0, Weight::Semi, 1.0);
+            ui.text(say("The Studio works on a copy. The piece itself stays as it is."), x, y + 41.0, 13.0, Weight::Regular, SOFT);
             y += 58.0;
             for piece in &pieces {
                 let row = Rect::new(x - 14.0, y, w + 28.0, 46.0);
@@ -172,10 +175,10 @@ impl StudioPage {
                 let portrait = app.portrait(&piece.id);
                 crate::portrait::draw_orb(portrait.as_deref(), x, cy - 14.0, 28.0);
                 let room = w - 160.0;
-                let name = ui.fonts.fit(&piece.title, 14.5, Weight::Medium, room);
+                let name = ui.fonts.fit(&piece.display_title(), 14.5, Weight::Medium, room);
                 let used = ui.text(&name, x + 44.0, cy + 5.0, 14.5, Weight::Medium, 1.0);
-                ui.text(&ui.fonts.fit(&piece.subtitle, 13.0, Weight::Regular, (room - used).max(0.0)), x + 44.0 + used + 12.0, cy + 5.0, 13.0, Weight::Regular, SOFT);
-                ui.text_right("Make a copy", x + w, cy + 5.0, 13.0, Weight::Medium, hover);
+                ui.text(&ui.fonts.fit(piece.display_subtitle(), 13.0, Weight::Regular, (room - used).max(0.0)), x + 44.0 + used + 12.0, cy + 5.0, 13.0, Weight::Regular, SOFT);
+                ui.text_right(say("Make a copy"), x + w, cy + 5.0, 13.0, Weight::Medium, hover);
                 if ui.clicked(row) {
                     let id = piece.id.clone();
                     app.or_say(|app| app.piece_to_song(&id).map(|_| ()));
@@ -202,15 +205,15 @@ impl StudioPage {
                 }
             });
         }
-        ui.text("Make something of your own", x + 32.0, y + 66.0, 26.0, Weight::Semi, 1.0);
+        ui.text(say("Make something of your own"), x + 32.0, y + 66.0, 26.0, Weight::Semi, 1.0);
         let room = if w > 820.0 { left - x - 72.0 } else { w - 64.0 };
-        ui.paragraph("Write notes with the mouse, record them, or start with what you just played. Change anything later, as often as you like.", x + 32.0, y + 82.0, room.min(430.0), 14.5, SOFT);
-        let first = ui.button_width(Some(Icon::Plus), "New song");
-        if ui.button(Rect::new(x + 32.0, y + 178.0, first, 38.0), Some(Icon::Plus), "New song", Face::Primary) {
+        ui.paragraph(say("Write notes with the mouse, record them, or start with what you just played. Change anything later, as often as you like."), x + 32.0, y + 82.0, room.min(430.0), 14.5, SOFT);
+        let first = ui.button_width(Some(Icon::Plus), say("New song"));
+        if ui.button(Rect::new(x + 32.0, y + 178.0, first, 38.0), Some(Icon::Plus), say("New song"), Face::Primary) {
             app.new_song();
         }
-        let second = ui.button_width(None, KEEP);
-        if app.memory.has_music() && ui.button(Rect::new(x + 42.0 + first, y + 178.0, second, 38.0), None, KEEP, Face::Plain) {
+        let second = ui.button_width(None, keep_label());
+        if app.memory.has_music() && ui.button(Rect::new(x + 42.0 + first, y + 178.0, second, 38.0), None, keep_label(), Face::Plain) {
             app.keep_playing();
         }
         card.y + card.h
@@ -304,7 +307,7 @@ impl StudioPage {
         let song = work.song();
         let now = app.song_tick();
         let (bar, beat) = bar_and_beat(work, now);
-        let (metre, bpm, key) = (song.metre_at(now), song.bpm_at(now), song.key.name());
+        let (metre, bpm, key) = (song.metre_at(now), song.bpm_at(now), song.key.display_name());
         let looped = work.looped.is_some();
         let stretch = work.stretch().filter(|_| !matches!(work.picked, Picked::Nothing));
         let all = (0, song.end);
@@ -353,14 +356,14 @@ impl StudioPage {
 
         // ---- where we are, and how the song goes ----
         let lead = app.audio.clock.lead_seconds();
-        let place = if lead > 0.0 { "Count in".to_string() } else { format!("{bar}.{beat}") };
+        let place = if lead > 0.0 { say("Count in").to_string() } else { crate::say!("{bar}.{beat}", bar = bar, beat = beat) };
         ui.text(&place, x, cy + 2.0, 20.0, Weight::Semi, 1.0);
         let seconds = app.position();
-        ui.text(&format!("{} of {}", fmt_duration(seconds), fmt_duration(app.song_end())), x, cy + 20.0, 12.0, Weight::Regular, SOFT);
+        ui.text(&crate::say!("{position} of {duration}", position = fmt_duration(seconds), duration = fmt_duration(app.song_end())), x, cy + 20.0, 12.0, Weight::Regular, SOFT);
         if w > 760.0 {
             let mut left = x + 112.0;
             let (over, under) = metre;
-            let said = [("Tempo", format!("{bpm:.0}")), ("Beats", format!("{over}/{}", 1u32 << under)), ("Key", key)];
+            let said = [(say("Tempo"), format!("{bpm:.0}")), (say("Beats"), format!("{over}/{}", 1u32 << under)), (say("Key"), key)];
             for (name, value) in said {
                 let value_w = ui.fonts.width(&value, 14.0, Weight::Medium).max(ui.fonts.width(name, 12.0, Weight::Regular));
                 let spot = Rect::new(left - 10.0, cy - 20.0, value_w + 20.0, 42.0);
@@ -399,7 +402,7 @@ impl StudioPage {
         }
         if right - mid > 250.0 {
             let (name, _) = GRIDS[self.lanes.grid];
-            let label = format!("Snap {name}");
+            let label = crate::say!("Snap {name}", name = name);
             let snap_w = ui.fonts.width(&label, 13.5, Weight::Medium) + 40.0;
             let snap = Rect::new(right - snap_w, cy - 17.0, snap_w, 34.0);
             let hover = ui.hover(snap);
@@ -415,7 +418,7 @@ impl StudioPage {
         if let Some(i) = app.studio.snap.take() {
             self.lanes.grid = i;
         }
-        for (icon, on, tip) in [(Icon::Pencil, self.lanes.pencil, "Draw notes with one click"), (Icon::Note, self.lanes.in_key, "Only notes of the key")] {
+        for (icon, on, tip) in [(Icon::Pencil, self.lanes.pencil, say("Draw notes with one click")), (Icon::Note, self.lanes.in_key, say("Only notes of the key"))] {
             if right - 40.0 < mid + 136.0 {
                 break;
             }
@@ -441,28 +444,30 @@ impl StudioPage {
     }
 }
 
-pub const KEEP: &str = "Keep what I just played";
+pub fn keep_label() -> &'static str {
+    say("Keep what I just played")
+}
 
 /// what a grid is called in words
 fn grid_name(written: &str) -> String {
     let name = match written {
-        "1/1" => "Bars of four",
-        "1/2" => "Half notes",
-        "1/4" => "Quarter notes",
-        "1/8" => "Eighth notes",
-        "1/8T" => "Eighth triplets",
-        "1/16" => "Sixteenth notes",
-        "1/16T" => "Sixteenth triplets",
-        _ => "Thirty-second notes",
+        "1/1" => say("Whole notes"),
+        "1/2" => say("Half notes"),
+        "1/4" => say("Quarter notes"),
+        "1/8" => say("Eighth notes"),
+        "1/8T" => say("Eighth triplets"),
+        "1/16" => say("Sixteenth notes"),
+        "1/16T" => say("Sixteenth triplets"),
+        _ => say("Thirty-second notes"),
     };
     name.into()
 }
 
 fn ways_out() -> Vec<Item> {
     vec![
-        Item::new(Some(Icon::Note), "MIDI file", Deed::Do(Command::ExportMidi)),
-        Item::new(Some(Icon::Sound), "Sound file (WAV)", Deed::Do(Command::ExportSound)),
-        Item::new(Some(Icon::Plus), "Add to your pieces", Deed::Do(Command::ToPieces)),
+        Item::new(Some(Icon::Note), say("MIDI file"), Deed::Do(Command::ExportMidi)),
+        Item::new(Some(Icon::Sound), say("Sound file (WAV)"), Deed::Do(Command::ExportSound)),
+        Item::new(Some(Icon::Plus), say("Add to your pieces"), Deed::Do(Command::ToPieces)),
     ]
 }
 
@@ -488,18 +493,18 @@ fn song_line(app: &mut App, ui: &mut Ui, song: &Entry, row: Rect, x: f32, w: f32
         portrait.wave.draw(wave, 4.0, 0.0, 1.0);
     }
     let room = wave.x - x - 70.0;
-    let bars = if song.bars == 1 { "1 bar".into() } else { format!("{} bars", song.bars) };
+    let bars = crate::say!("{n} bars", n = song.bars);
     ui.text(&ui.fonts.fit(&song.title, 15.0, Weight::Semi, room), x + 50.0, cy - 2.0, 15.0, Weight::Semi, 1.0);
     let when = crate::library::describe_last_played(Some(song.changed), macroquad::miniquad::date::now());
-    ui.text(&ui.fonts.fit(&format!("{bars}, {when}"), 13.0, Weight::Regular, room), x + 50.0, cy + 17.0, 13.0, Weight::Regular, SOFT);
+    ui.text(&ui.fonts.fit(&crate::say!("{bars}, {when}", bars = bars, when = when), 13.0, Weight::Regular, room), x + 50.0, cy + 17.0, 13.0, Weight::Regular, SOFT);
     if more {
         let item = |icon, name: &str, deed| Item::new(Some(icon), name, deed);
         app.menu = Some(Menu::under(
             dots,
             vec![
-                item(Icon::Pencil, "Rename", Deed::Show(Card::NameSong { song: song.id.clone(), title: song.title.clone() })),
-                item(Icon::Plus, "Make a copy", Deed::CopySong(song.id.clone())),
-                item(Icon::Bin, "Remove", Deed::RemoveSong(song.id.clone())),
+                item(Icon::Pencil, say("Rename"), Deed::Show(Card::NameSong { song: song.id.clone(), title: song.title.clone() })),
+                item(Icon::Plus, say("Make a copy"), Deed::CopySong(song.id.clone())),
+                item(Icon::Bin, say("Remove"), Deed::RemoveSong(song.id.clone())),
             ],
         ));
     } else if ui.clicked(row) {

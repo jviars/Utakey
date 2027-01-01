@@ -33,6 +33,11 @@
 //!                                 for both, and text in quotes
 //!   UTAKEY_BUTTONS=close       the buttons that a window has on Windows, with
 //!                                 the mouse on this one; 1 for none of them
+//!   UTAKEY_MAC_IME="1=mark:かの;2=commit:カノ"
+//!                                 on a Mac, the calls an input method makes;
+//!                                 key:k sends a real key through it, with
+//!                                 opt-, ctrl- or cmd- before its name
+//!   UTAKEY_MAC_INPUT=ja         on a Mac, use this input source for the test
 //!   UTAKEY_STILL="1920x1080,12.5"
 //!                                 the picture is this moment of a film, with
 //!                                 the name of the piece if UTAKEY_TITLE=1;
@@ -92,6 +97,14 @@ enum Typing {
     Text(String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum MacIme {
+    Mark(String),
+    Commit(String),
+    Cancel,
+    Key { code: u16, modifiers: u8 },
+}
+
 #[derive(Default)]
 pub struct Harness {
     shot: Option<String>,
@@ -112,6 +125,8 @@ pub struct Harness {
     pointer: Pointer,
     drops: Vec<(f32, PathBuf)>,
     typing: Vec<(f32, Typing)>,
+    key_script: bool,
+    mac_ime: Vec<(f32, MacIme)>,
     keys_down: Vec<KeyCode>,
     autopilot: bool,
     waiting_since: Option<f32>,
@@ -122,6 +137,17 @@ pub struct Harness {
 
 impl Harness {
     pub fn new() -> Self {
+        #[cfg(target_os = "macos")]
+        if let Some(input) = var("MAC_INPUT") {
+            let id = match input.as_str() {
+                "ja" => "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese",
+                "us" => "com.apple.keylayout.US",
+                other => other,
+            };
+            if !crate::window::select_input_source(id) {
+                eprintln!("mac input source {id} was not selected");
+            }
+        }
         Harness {
             shot: var("SHOT"),
             frames: var("FRAMES").and_then(|n| n.parse().ok()).unwrap_or(12),
@@ -133,6 +159,8 @@ impl Harness {
             mouse: var("MOUSE").map(|s| read_mouse(&s)).unwrap_or_default(),
             drops: var("DROP").iter().flat_map(|s| s.split(';')).filter_map(|one| one.split_once('=').and_then(|(at, path)| Some((at.parse().ok()?, path.into())))).collect(),
             typing: var("KEYS").map(|s| read_typing(&s)).unwrap_or_default(),
+            key_script: var("KEYS").is_some(),
+            mac_ime: var("MAC_IME").map(|s| read_mac_ime(&s)).unwrap_or_default(),
             pointer: Pointer { at: vec2(-10.0, -10.0), ..Default::default() },
             autopilot: var("AUTOPILOT").is_some(),
             ..Default::default()
@@ -250,7 +278,18 @@ impl Harness {
                 Typing::Text(text) => letters = text,
             }
         }
-        keys::play(self.keys_down.clone(), letters);
+        if self.key_script {
+            keys::play(self.keys_down.clone(), letters);
+        }
+        // the input method's own calls, before the frame's letters are read
+        while self.mac_ime.first().is_some_and(|t| t.0 <= self.clock) {
+            match self.mac_ime.remove(0).1 {
+                MacIme::Mark(text) => feign_marked(&text),
+                MacIme::Commit(text) => feign_commit(&text),
+                MacIme::Cancel => feign_cancel(),
+                MacIme::Key { code, modifiers } => feign_key(code, modifiers),
+            }
+        }
         // one thing at a time, so a press and its release are never one frame
         if self.mouse.first().is_some_and(|m| m.0 <= self.clock) {
             let (_, at, what) = self.mouse.remove(0);
@@ -388,6 +427,110 @@ fn read_bytes(text: &str) -> Vec<(f32, Vec<u8>)> {
         Some((time.trim().parse().ok()?, bytes.split_whitespace().map(|b| u8::from_str_radix(b, 16).ok()).collect::<Option<_>>()?))
     };
     text.split(',').filter_map(read).collect()
+}
+
+#[cfg(target_os = "macos")]
+fn feign_marked(text: &str) {
+    crate::window::feign_ime_marked(text);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn feign_marked(_: &str) {}
+
+#[cfg(target_os = "macos")]
+fn feign_commit(text: &str) {
+    crate::window::feign_ime_commit(text);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn feign_commit(_: &str) {}
+
+#[cfg(target_os = "macos")]
+fn feign_cancel() {
+    crate::window::feign_ime_cancel();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn feign_cancel() {}
+
+#[cfg(target_os = "macos")]
+fn feign_key(code: u16, modifiers: u8) {
+    crate::window::feign_key(code, modifiers);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn feign_key(_: u16, _: u8) {}
+
+fn mac_key(name: &str) -> Option<(u16, u8)> {
+    let mut rest = name;
+    let mut modifiers = 0;
+    loop {
+        if let Some(next) = rest.strip_prefix("opt-") {
+            modifiers |= 1;
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("ctrl-") {
+            modifiers |= 2;
+            rest = next;
+        } else if let Some(next) = rest.strip_prefix("cmd-") {
+            modifiers |= 4;
+            rest = next;
+        } else {
+            break;
+        }
+    }
+    let code = match rest {
+        "enter" => 36,
+        "escape" => 53,
+        "space" => 49,
+        "delete" => 51,
+        "a" => 0,
+        "s" => 1,
+        "d" => 2,
+        "f" => 3,
+        "h" => 4,
+        "g" => 5,
+        "z" => 6,
+        "x" => 7,
+        "c" => 8,
+        "v" => 9,
+        "b" => 11,
+        "q" => 12,
+        "w" => 13,
+        "e" => 14,
+        "r" => 15,
+        "y" => 16,
+        "t" => 17,
+        "o" => 31,
+        "u" => 32,
+        "i" => 34,
+        "p" => 35,
+        "l" => 37,
+        "j" => 38,
+        "k" => 40,
+        "n" => 45,
+        "m" => 46,
+        _ => return None,
+    };
+    Some((code, modifiers))
+}
+
+fn read_mac_ime(s: &str) -> Vec<(f32, MacIme)> {
+    s.split(';')
+        .filter_map(|one| {
+            let (at, what) = one.trim().split_once('=')?;
+            let at = at.trim().parse().ok()?;
+            if let Some(text) = what.strip_prefix("mark:") {
+                Some((at, MacIme::Mark(text.to_string())))
+            } else if let Some(text) = what.strip_prefix("commit:") {
+                Some((at, MacIme::Commit(text.to_string())))
+            } else if let Some(key) = what.strip_prefix("key:").and_then(mac_key) {
+                let (code, modifiers) = key;
+                Some((at, MacIme::Key { code, modifiers }))
+            } else {
+                (what == "cancel").then_some((at, MacIme::Cancel))
+            }
+        })
+        .collect()
 }
 
 /// "1=Q+;2=Q-;3=Space;4='canon'"

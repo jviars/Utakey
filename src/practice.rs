@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use crate::i18n::say;
 use crate::input::InputNote;
 use crate::midi::{Hand, Score};
 
@@ -26,10 +27,10 @@ pub enum PracticeMode {
 impl PracticeMode {
     pub fn name(self) -> &'static str {
         match self {
-            PracticeMode::Watch => "Watch",
-            PracticeMode::Melody => "Melody practice",
-            PracticeMode::Rhythm => "Rhythm practice",
-            PracticeMode::Recital => "Recital",
+            PracticeMode::Watch => say("Watch"),
+            PracticeMode::Melody => say("Melody practice"),
+            PracticeMode::Rhythm => say("Rhythm practice"),
+            PracticeMode::Recital => say("Recital"),
         }
     }
     /// does this mode judge you at all
@@ -48,9 +49,9 @@ pub enum HandChoice {
 impl HandChoice {
     pub fn name(self) -> &'static str {
         match self {
-            HandChoice::Both => "Both hands",
-            HandChoice::Left => "Left hand",
-            HandChoice::Right => "Right hand",
+            HandChoice::Both => say("Both hands"),
+            HandChoice::Left => say("Left hand"),
+            HandChoice::Right => say("Right hand"),
         }
     }
     pub fn practices(self, hand: Hand) -> bool {

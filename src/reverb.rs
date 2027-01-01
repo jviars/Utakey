@@ -3,6 +3,7 @@
 //! each side, and four more smear them until no single one can be told.
 
 use serde::{Deserialize, Serialize};
+use crate::i18n::say;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Room {
@@ -19,10 +20,20 @@ impl Room {
 
     pub fn name(self) -> &'static str {
         match self {
-            Room::None => "None",
-            Room::Room => "Room",
-            Room::Hall => "Hall",
-            Room::Church => "Church",
+            Room::None => say("None"),
+            Room::Room => say("Room"),
+            Room::Hall => say("Hall"),
+            Room::Church => say("Church"),
+        }
+    }
+
+    /// inside a sentence, where English writes it small
+    pub fn in_sentence(self) -> &'static str {
+        match self {
+            Room::None => say("none"),
+            Room::Room => say("room"),
+            Room::Hall => say("hall"),
+            Room::Church => say("church"),
         }
     }
 

@@ -54,6 +54,7 @@ use crate::settings::{Quality, Settings};
 use crate::studio::{patterns, Studio};
 pub use sounding::piano_of;
 use sounding::Sounds;
+use crate::i18n::say;
 
 pub const CANON: &[u8] = include_bytes!("../assets/canon-mids/canon_per_3_violini_e_basso.mid");
 
@@ -133,14 +134,15 @@ impl Reply {
     pub fn name(self) -> &'static str {
         match self {
             Reply::None => "",
-            Reply::Undo | Reply::UndoSong | Reply::UndoReset => "Undo",
-            Reply::Listen => "Listen",
-            Reply::Open => "Open",
-            Reply::Faster => "Use faster graphics",
+            Reply::Undo | Reply::UndoSong | Reply::UndoReset => say("Undo"),
+            Reply::Listen => say("Listen"),
+            Reply::Open => say("Open"),
+            Reply::Faster => say("Use faster graphics"),
         }
     }
 
-    /// what the menus call it, if it undoes something
+    /// what the menus call it, if it undoes something. Stable English: the
+    /// menu translates it only where it is drawn.
     pub fn undoes(self) -> Option<&'static str> {
         match self {
             Reply::Undo | Reply::UndoSong => Some("Undo Remove"),
@@ -301,7 +303,7 @@ pub struct App {
     /// the key the mouse is holding on the on-screen piano, if any
     pub mouse_key: Option<u8>,
     /// the attempt currently on the results card, if one is showing
-    pub results: Option<(PassScore, String)>,
+    pub results: Option<(PassScore, PracticeMode)>,
     notice: Option<Notice>,
     pace: Pace,
     /// what the window was made for
@@ -325,6 +327,26 @@ fn fall_back(registry: &Registry, settings: &mut Settings) {
     }
 }
 
+/// Readers answer in small, stable English reasons so callers can compare
+/// them. What a person reads is one whole sentence built here, never those
+/// pieces joined after the fact.
+fn music_problem(name: &str, why: &str) -> String {
+    match why {
+        "is damaged" => crate::say!("“{name}” is damaged", name = name),
+        "is empty" => crate::say!("“{name}” is empty", name = name),
+        "isn't sheet music" => crate::say!("“{name}” isn't sheet music", name = name),
+        "not a MIDI file" => crate::say!("“{name}” isn't a MIDI file", name = name),
+        "has no music in it" => crate::say!("“{name}” has no music in it", name = name),
+        "has no piano notes in it" => crate::say!("“{name}” has no piano notes in it", name = name),
+        "has no timing in it" => crate::say!("“{name}” has no timing in it", name = name),
+        "has no notes in it" => crate::say!("“{name}” has no notes in it", name = name),
+        "uses film timecode timing, which is not supported" => crate::say!("“{name}” uses film timecode timing, which is not supported", name = name),
+        "is packed in a way this app can't open" => crate::say!("“{name}” is packed in a way this app can't open", name = name),
+        "is missing its file. Add it again to repair it" => crate::say!("“{name}” is missing its file. Add it again to repair it", name = name),
+        _ => crate::say!("“{name}” isn't music this app can read", name = name),
+    }
+}
+
 fn read_score(data: &[u8], settings: &Settings) -> Result<Score, String> {
     let score = if is_musicxml(data) { read_musicxml(data)? } else { read_midi(data, &MidiOptions { split: settings.split })? };
     if score.notes.is_empty() {
@@ -336,6 +358,7 @@ fn read_score(data: &[u8], settings: &Settings) -> Result<Score, String> {
 impl App {
     pub fn new(audio: AudioEngine, sound_font: Arc<SoundFont>, bus: EventBus) -> Self {
         let mut settings = Settings::load();
+        crate::i18n::apply(settings.language);
         let mut registry = Registry::with_builtins();
         if let Some(picture) = settings.picture.clone().filter(|p| p.exists()) {
             registry.add_wallpaper(your_picture(picture));
@@ -428,7 +451,7 @@ impl App {
             audio,
         };
         if app.audio.silent {
-            app.say("No sound output was found, so the music will play silently");
+            app.say(say("No sound output was found, so the music will play silently"));
         }
         app.start_extensions();
         app
@@ -466,7 +489,7 @@ impl App {
             Some(Reply::Faster) => {
                 self.settings.quality = Quality::Fast;
                 self.unsaved = true;
-                self.say("Graphics are set to Fast. Open the app again to finish");
+                self.say(say("Graphics are set to Fast. Open the app again to finish"));
             }
             _ => {}
         }
@@ -494,7 +517,7 @@ impl App {
         if !in_front || !self.is_playing() || self.shoot.is_some() || self.settings.quality == Quality::Fast {
             self.pace = Pace { told: self.pace.told, ..Default::default() };
         } else if self.pace.is_poor(took) {
-            self.tell("This computer can't keep the notes smooth", Reply::Faster);
+            self.tell(say("This computer can't keep the notes smooth"), Reply::Faster);
         }
     }
 
@@ -530,7 +553,7 @@ impl App {
         match self.wallpapers.full(&def, self.settings.blur) {
             Ok(paper) => Some(paper),
             Err(_) => {
-                self.say(format!("The picture for “{}” couldn't be opened", def.name));
+                self.say(crate::say!("The picture for “{name}” couldn't be opened", name = def.display_name()));
                 self.choose_wallpaper(PAPER);
                 None
             }
@@ -555,7 +578,7 @@ impl App {
             std::fs::write(&kept, jpeg).map_err(|e| e.to_string())
         });
         if made.is_err() {
-            return Err(format!("“{}” couldn't be used as a wallpaper. PNG and JPEG pictures work", file_name(from)));
+            return Err(crate::say!("“{name}” couldn't be used as a wallpaper. PNG and JPEG pictures work", name = file_name(from)));
         }
         self.registry.add_wallpaper(your_picture(kept.clone()));
         self.wallpapers.forget(YOUR_PICTURE);
@@ -864,7 +887,7 @@ impl App {
     /// loop the bars that went wrong, of one passage
     pub fn work_on(&mut self, from: usize, to: usize) {
         self.loop_bars(Some((from, to)));
-        self.say(format!("Going over {}", bars_in_words(from, to)));
+        self.say(crate::say!("Going over {bars}", bars = bars_in_words(from, to)));
     }
 
     /// Has the loop gone round? To be asked before the position is read: see
@@ -888,7 +911,7 @@ impl App {
         if self.trainer.as_mut().is_some_and(|trainer| trainer.lap(clean)) {
             self.audio.set_tempo(self.speed());
             if self.trainer.is_some_and(|trainer| trainer.there()) {
-                self.say("The loop is up to speed");
+                self.say(say("The loop is up to speed"));
             }
         }
         self.practice.go_round(from);
@@ -929,7 +952,7 @@ impl App {
         });
         self.library.record_attempt(&self.song.piece_id, attempt);
         self.library.save();
-        self.results = Some((pass, mode.name().to_string()));
+        self.results = Some((pass, mode));
     }
 
     pub fn loop_region(&self) -> Option<(f32, f32)> {
@@ -965,27 +988,39 @@ impl App {
     /// how you practise, in a few words
     pub fn practice_words(&self) -> String {
         if self.is_recording() {
-            return "Recording".into();
+            return say("Recording").into();
         }
         if self.comparing.is_some() {
-            return "Listening to your recording".into();
+            return say("Listening to your recording").into();
         }
         let s = &self.settings;
         let hands = match (s.practice_mode, s.hand_choice, s.left_hand, s.right_hand) {
-            (PracticeMode::Watch, _, true, false) => "left hand",
-            (PracticeMode::Watch, _, false, true) => "right hand",
-            (PracticeMode::Watch, ..) | (_, HandChoice::Both, ..) => "both hands",
-            (_, HandChoice::Left, ..) => "left hand",
-            (_, HandChoice::Right, ..) => "right hand",
+            (PracticeMode::Watch, _, true, false) => say("left hand"),
+            (PracticeMode::Watch, _, false, true) => say("right hand"),
+            (PracticeMode::Watch, ..) | (_, HandChoice::Both, ..) => say("both hands"),
+            (_, HandChoice::Left, ..) => say("left hand"),
+            (_, HandChoice::Right, ..) => say("right hand"),
         };
-        let mut words = if s.practice_mode == PracticeMode::Watch { hands.to_string() } else { format!("{}, {hands}", s.practice_mode.name()) };
-        if self.speed() != 1.0 {
-            words += &format!(", {:.0}% speed", self.speed() * 100.0);
-        } else if s.practice_mode == PracticeMode::Watch {
-            words += ", full speed";
-        }
-        words[..1].make_ascii_uppercase();
-        words
+        let speed = crate::i18n::fixed(self.speed() * 100.0, 0);
+        let fast = self.speed() != 1.0;
+        let words = match (s.practice_mode, fast) {
+            (PracticeMode::Watch, true) => crate::say!("{hands}, {speed}% speed", hands = hands, speed = speed),
+            (PracticeMode::Watch, false) => crate::say!("{hands}, full speed", hands = hands),
+            (_, true) => crate::say!("{mode}, {hands}, {speed}% speed", mode = s.practice_mode.name(), hands = hands, speed = speed),
+            (_, false) => crate::say!("{mode}, {hands}", mode = s.practice_mode.name(), hands = hands),
+        };
+        let mut letters = words.chars();
+        letters.next().map(|first| first.to_uppercase().collect::<String>() + letters.as_str()).unwrap_or(words)
+    }
+
+    /// the open piece's name for reading, following the language as it changes
+    pub fn shown_title(&self) -> String {
+        self.library.piece(&self.song.piece_id).map_or_else(|| self.song.title.clone(), |entry| entry.display_title().to_string())
+    }
+
+    /// its composer or attribution for reading, likewise
+    pub fn shown_subtitle(&self) -> String {
+        self.library.piece(&self.song.piece_id).map_or_else(|| self.song.subtitle.clone(), |entry| entry.display_subtitle().to_string())
     }
 
     /// does the music just play, all of it, as fast as it was written?
@@ -997,13 +1032,13 @@ impl App {
     // ---- the library ----
 
     fn read_piece(&self, id: &str) -> Result<(PieceEntry, Score), String> {
-        let entry = self.library.piece(id).cloned().ok_or("That piece isn't in the library")?;
+        let entry = self.library.piece(id).cloned().ok_or(say("That piece isn't in the library"))?;
         let score = match &entry.path {
             None => read_score(CANON, &self.settings),
             Some(path) => std::fs::read(path).map_err(|_| "is missing its file. Add it again to repair it".into()).and_then(|data| read_score(&data, &self.settings)),
         }
-        .map_err(|why| format!("“{}” {why}", entry.title))?;
-        let score = score.transposed(entry.transpose)?;
+        .map_err(|why| music_problem(&entry.display_title(), &why))?;
+        let score = score.transposed(entry.transpose).map_err(|why| if why == "There aren't enough keys on a piano for that" { crate::i18n::say("There aren't enough keys on a piano for that").to_string() } else { why })?;
         Ok((entry, score))
     }
 
@@ -1016,7 +1051,7 @@ impl App {
     /// on. The picture, the sound, the sheet music and what practice wants from
     /// you all follow.
     pub fn transpose(&mut self, piece: &str, by: i8) -> Result<(), String> {
-        let before = self.library.piece(piece).ok_or("That piece isn't in the library")?.transpose;
+        let before = self.library.piece(piece).ok_or(say("That piece isn't in the library"))?.transpose;
         if before == by {
             return Ok(());
         }
@@ -1126,7 +1161,7 @@ impl App {
         self.forget_removed();
         match self.library.take_out(id) {
             Ok(removed) => {
-                let title = removed.entry.title.clone();
+                let title = removed.entry.display_title().to_string();
                 let now = miniquad::date::now();
                 self.removed = Some((removed, now));
                 self.library.save();
@@ -1137,7 +1172,7 @@ impl App {
                         self.hold(entry, score);
                     }
                 }
-                self.tell(format!("“{title}” is removed"), Reply::Undo);
+                self.tell(crate::say!("“{title}” is removed", title = title), Reply::Undo);
             }
             Err(why) => self.say(why),
         }
@@ -1146,10 +1181,10 @@ impl App {
     /// the piece that was just removed is back, as if nothing had happened
     pub fn undo_remove(&mut self) {
         let Some((removed, _)) = self.removed.take() else { return };
-        let title = removed.entry.title.clone();
+        let title = removed.entry.display_title().to_string();
         self.library.put_back(removed);
         self.library.save();
-        self.say(format!("“{title}” is back"));
+        self.say(crate::say!("“{title}” is back", title = title));
     }
 
     /// nobody wanted it back: its file can go
@@ -1173,7 +1208,7 @@ impl App {
             Ok(id) => {
                 self.library.rename(&id, None, Some(&offer.composer));
                 self.library.save();
-                self.say(format!("“{}” is in your library", offer.title));
+                self.say(crate::say!("“{title}” is in your library", title = offer.display_title()));
             }
             Err(why) => self.say(why),
         }
@@ -1182,7 +1217,7 @@ impl App {
     /// add a file of music to the library; returns its id there, or why not
     pub fn import_music(&mut self, path: &Path) -> Result<String, String> {
         let name = file_name(path);
-        let data = std::fs::read(path).map_err(|_| format!("“{name}” couldn't be read"))?;
+        let data = std::fs::read(path).map_err(|_| crate::say!("“{name}” couldn't be read", name = name))?;
         let count = self.library.pieces.len();
         let id = self.import_bytes(&data, &name, title_from_filename(path))?;
         // notation says what it is and who wrote it, which beats its file name.
@@ -1198,15 +1233,14 @@ impl App {
     }
 
     fn import_bytes(&mut self, data: &[u8], name: &str, title: String) -> Result<String, String> {
-        let score = read_score(data, &self.settings).map_err(|why| {
-            // what the reader found wrong is of no use to a pianist
-            if ["has ", "is "].iter().any(|start| why.starts_with(start)) { format!("“{name}” {why}") } else { format!("“{name}” isn't music this app can read") }
-        })?;
+        let score = read_score(data, &self.settings).map_err(|why| music_problem(name, &why))?;
         let bars = engrave(&score).bars;
         let id = self
             .library
             .add_file(data, title, score.duration, bars, miniquad::date::now())
-            .map_err(|why| format!("“{name}” {why}"))?;
+            .map_err(|why| match why {
+                crate::library::AddFileError::Copy(error) => crate::say!("“{name}” couldn't be copied into the library: {error}", name = name, error = error),
+            })?;
         self.library.set_level(&id, level(&score));
         // of many, only the last writes them all down
         if !self.is_adding() {
@@ -1220,8 +1254,8 @@ impl App {
     /// Write this out as a piece and open it. One you had before is that one.
     pub fn play_exercise(&mut self, exercise: Exercise) {
         self.exercise = exercise;
-        let (title, count) = (exercise.title(), self.library.pieces.len());
-        match self.import_bytes(exercise.write().as_bytes(), &title, title.clone()) {
+        let (shown, canonical, count) = (exercise.title(), exercise.english_title(), self.library.pieces.len());
+        match self.import_bytes(exercise.write().as_bytes(), &shown, canonical) {
             Ok(id) => {
                 if self.library.pieces.len() > count {
                     self.library.rename(&id, None, Some("Exercise"));
@@ -1239,9 +1273,9 @@ impl App {
     pub fn add_music(&mut self, path: &Path, opens: bool) -> Result<(), String> {
         let id = self.import_music(path)?;
         if !opens {
-            let title = self.library.piece(&id).map(|p| p.title.clone()).unwrap_or_default();
+            let title = self.library.piece(&id).map(|p| p.display_title().to_string()).unwrap_or_default();
+            self.tell(crate::say!("“{title}” is in your library", title = title), Reply::Open);
             self.added = Some(id);
-            self.tell(format!("“{title}” is in your library"), Reply::Open);
         } else if id != self.song.piece_id {
             self.leave_piece();
             self.open_or_say(&id);
@@ -1524,10 +1558,7 @@ pub fn file_name(path: &Path) -> String {
 
 /// "MIDI, MusicXML or MP3"
 pub fn in_a_row(names: &[String]) -> String {
-    match names {
-        [most @ .., last] if !most.is_empty() => format!("{} or {last}", most.join(", ")),
-        _ => names.concat(),
-    }
+    crate::i18n::choice(names)
 }
 
 /// "fuer_elise.mid" becomes "Fuer Elise"
@@ -1540,7 +1571,7 @@ pub fn title_from_filename(path: &Path) -> String {
             letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
         })
         .collect();
-    if words.is_empty() { "Untitled".into() } else { words.join(" ") }
+    if words.is_empty() { say("Untitled").into() } else { words.join(" ") }
 }
 
 #[cfg(test)]
@@ -1568,7 +1599,7 @@ mod tests {
     #[test]
     fn names_in_a_row() {
         let row = |names: &[&str]| in_a_row(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
-        assert_eq!([row(&[]), row(&["MIDI"]), row(&["MIDI", "MP3"]), row(&["MIDI", "MusicXML", "MP3"])], ["", "MIDI", "MIDI or MP3", "MIDI, MusicXML or MP3"]);
+        assert_eq!([row(&[]), row(&["MIDI"]), row(&["MIDI", "MP3"]), row(&["MIDI", "MusicXML", "MP3"])], ["", "MIDI", say("MIDI or MP3"), say("MIDI, MusicXML or MP3")]);
     }
 
     #[test]

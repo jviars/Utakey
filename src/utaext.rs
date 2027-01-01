@@ -10,14 +10,13 @@ use std::path::{Component, Path, PathBuf};
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::{Compression, Crc};
+use crate::i18n::say;
 
 /// the file itself, and everything in it once unpacked
 pub const LARGEST: u64 = 512 * 1024 * 1024;
 const MOST_ENTRIES: usize = 4000;
 /// a zip file counts no further than this
 const MOST_IN_A_BACKUP: usize = u16::MAX as usize - 1;
-const DAMAGED: &str = "it is damaged or isn't a file of this kind";
-
 struct Entry {
     name: String,
     packed: bool,
@@ -35,11 +34,11 @@ pub fn is_utaext(path: &Path) -> bool {
 /// Unpack into the empty folder `to`. Returns where in it the extension is:
 /// people zip a folder as often as what is in it.
 pub fn unpack(file: &Path, to: &Path) -> Result<PathBuf, String> {
-    let size = std::fs::metadata(file).map_err(|e| e.to_string())?.len();
+    let size = std::fs::metadata(file).map_err(|e| crate::say!("it couldn't be read: {error}", error = e))?.len();
     if size > LARGEST {
-        return Err("it is too large".into());
+        return Err(say("it is too large").into());
     }
-    let data = std::fs::read(file).map_err(|e| e.to_string())?;
+    let data = std::fs::read(file).map_err(|e| crate::say!("it couldn't be read: {error}", error = e))?;
     unpack_data(&data, to, LARGEST)
 }
 
@@ -54,31 +53,31 @@ fn unpack_data(data: &[u8], to: &Path, largest: u64) -> Result<PathBuf, String> 
     if has_manifest(to) {
         return Ok(to.to_path_buf());
     }
-    let mut folders = std::fs::read_dir(to).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).filter(|p| has_manifest(p));
-    folders.next().ok_or_else(|| "there is no extension.toml in it".to_string())
+    let mut folders = std::fs::read_dir(to).map_err(|e| crate::say!("it couldn't be read: {error}", error = e))?.flatten().map(|e| e.path()).filter(|p| has_manifest(p));
+    folders.next().ok_or_else(|| say("there is no extension.toml in it").to_string())
 }
 
 fn open(data: &[u8], to: &Path, largest: u64, most: usize) -> Result<(), String> {
-    let damaged = || DAMAGED.to_string();
+    let damaged = || say("it is damaged or isn't a file of this kind").to_string();
     let entries = entries(data, most).ok_or_else(damaged)??;
     let mut room = largest;
     for entry in &entries {
         let Some(place) = place(&entry.name)? else { continue };
         let target = to.join(place);
         if entry.mode.is_some_and(|m| m & 0o170000 == 0o120000) {
-            return Err(format!("“{}” is a link to somewhere else", entry.name));
+            return Err(crate::say!("“{name}” is a link to somewhere else", name = entry.name));
         }
         if entry.name.ends_with('/') {
-            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(&target).map_err(|e| crate::say!("it couldn't be written: {error}", error = e))?;
             continue;
         }
         let raw = data.get(entry.from..entry.from.checked_add(entry.length).ok_or_else(damaged)?).ok_or_else(damaged)?;
         let contents = contents(entry, raw, room)?;
         room -= contents.len() as u64;
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent).map_err(|e| crate::say!("it couldn't be written: {error}", error = e))?;
         }
-        std::fs::write(&target, contents).map_err(|e| e.to_string())?;
+        std::fs::write(&target, contents).map_err(|e| crate::say!("it couldn't be written: {error}", error = e))?;
         if entry.mode.is_some_and(|m| m & 0o111 != 0) {
             let_run(&target);
         }
@@ -88,7 +87,7 @@ fn open(data: &[u8], to: &Path, largest: u64, most: usize) -> Result<(), String>
 
 /// what one entry holds, no more than `room`
 fn contents(entry: &Entry, raw: &[u8], room: u64) -> Result<Vec<u8>, String> {
-    let damaged = || DAMAGED.to_string();
+    let damaged = || say("it is damaged or isn't a file of this kind").to_string();
     // what the file says about its own size is not to be believed
     let mut contents = Vec::new();
     let read = if entry.packed {
@@ -98,7 +97,7 @@ fn contents(entry: &Entry, raw: &[u8], room: u64) -> Result<Vec<u8>, String> {
     };
     read.map_err(|_| damaged())?;
     if contents.len() as u64 > room {
-        return Err("there is too much in it".into());
+        return Err(say("there is too much in it").into());
     }
     let mut check = Crc::new();
     check.update(&contents);
@@ -107,10 +106,10 @@ fn contents(entry: &Entry, raw: &[u8], room: u64) -> Result<Vec<u8>, String> {
 
 /// the first file with a name like that in a zip file, if there is one
 pub fn one_file(data: &[u8], largest: u64, wanted: impl Fn(&str) -> bool) -> Result<Option<Vec<u8>>, String> {
-    let entries = entries(data, MOST_ENTRIES).ok_or("it is damaged")??;
+    let entries = entries(data, MOST_ENTRIES).ok_or(say("it is damaged or isn't a file of this kind"))??;
     let Some(entry) = entries.iter().find(|e| wanted(&e.name)) else { return Ok(None) };
-    let end = entry.from.checked_add(entry.length).ok_or("it is damaged")?;
-    contents(entry, data.get(entry.from..end).ok_or("it is damaged")?, largest).map(Some)
+    let end = entry.from.checked_add(entry.length).ok_or(say("it is damaged"))?;
+    contents(entry, data.get(entry.from..end).ok_or(say("it is damaged"))?, largest).map(Some)
 }
 
 /// is there a file of exactly this name in a zip file?
@@ -123,7 +122,7 @@ fn place(name: &str) -> Result<Option<PathBuf>, String> {
     let path = Path::new(name);
     let inside = !name.contains(['\\', ':', '\0']) && path.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
     if !inside || name.is_empty() {
-        return Err(format!("“{name}” would land outside its folder"));
+        return Err(crate::say!("“{name}” would land outside its folder", name = name));
     }
     // the Mac's own notes, and whatever was hidden where it was packed
     let hidden = |c: Component| c.as_os_str().to_string_lossy().starts_with('.') && c != Component::CurDir;
@@ -137,8 +136,8 @@ fn place(name: &str) -> Result<Option<PathBuf>, String> {
 /// hidden, links, and what python leaves behind stay at home.
 pub fn pack(folder: &Path, to: &Path) -> Result<(), String> {
     let mut files = Vec::new();
-    collect(folder, "", &mut files).map_err(|e| e.to_string())?;
-    pack_files(files, MOST_ENTRIES).and_then(|data| std::fs::write(to, data).map_err(|e| e.to_string()))
+    collect(folder, "", &mut files).map_err(|e| crate::say!("it couldn't be read: {error}", error = e))?;
+    pack_files(files, MOST_ENTRIES).and_then(|data| std::fs::write(to, data).map_err(|e| crate::say!("it couldn't be written: {error}", error = e)))
 }
 
 /// Pack those of these files and folders that there are in `folder`.
@@ -147,7 +146,7 @@ pub fn pack_some(folder: &Path, names: &[&str]) -> Result<Vec<u8>, String> {
     for name in names {
         let path = folder.join(name);
         if path.is_dir() {
-            collect(&path, &format!("{name}/"), &mut files).map_err(|e| e.to_string())?;
+            collect(&path, &format!("{name}/"), &mut files).map_err(|e| crate::say!("it couldn't be read: {error}", error = e))?;
         } else if path.is_file() {
             files.push((name.to_string(), path));
         }
@@ -157,21 +156,21 @@ pub fn pack_some(folder: &Path, names: &[&str]) -> Result<Vec<u8>, String> {
 
 fn pack_files(files: Vec<(String, PathBuf)>, most: usize) -> Result<Vec<u8>, String> {
     if files.len() > most {
-        return Err("there are too many files in it".into());
+        return Err(say("there are too many files in it").into());
     }
     let mut whole = 0;
     let mut read = Vec::with_capacity(files.len());
     for (name, file) in files {
         whole += std::fs::metadata(&file).map_or(0, |m| m.len());
         if whole > LARGEST {
-            return Err("there is too much in it".into());
+            return Err(say("there is too much in it").into());
         }
-        let contents = std::fs::read(&file).map_err(|e| format!("“{name}” couldn't be read: {e}"))?;
+        let contents = std::fs::read(&file).map_err(|e| crate::say!("“{name}” couldn't be read: {error}", name = name, error = e))?;
         // on unix, files say whether they are programs
         let mode = if is_program(&file) { 0o100755 } else { 0o100644 };
         read.push((name, contents, mode));
     }
-    zip(&read).map_err(|e| e.to_string())
+    zip(&read).map_err(|e| crate::say!("it couldn't be written: {error}", error = e))
 }
 
 /// a zip file of these names, contents and unix permissions
@@ -253,7 +252,7 @@ fn entries(data: &[u8], most: usize) -> Option<Result<Vec<Entry>, String>> {
     let count = u16_at(end + 10)? as usize;
     let mut at = u32_at(end + 16)? as usize;
     if count > most {
-        return Some(Err("there are too many files in it".into()));
+        return Some(Err(say("there are too many files in it").into()));
     }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
@@ -266,10 +265,10 @@ fn entries(data: &[u8], most: usize) -> Option<Result<Vec<Entry>, String>> {
         let (attributes, header) = (u32_at(at + 38)?, u32_at(at + 42)? as usize);
         let name = std::str::from_utf8(data.get(at + 46..at + 46 + name_length)?).ok()?.to_string();
         if flags & 1 != 0 {
-            return Some(Err("it is locked with a password".into()));
+            return Some(Err(say("it is locked with a password").into()));
         }
         if method != 0 && method != 8 {
-            return Some(Err("it is packed in a way this app can't open. Use an ordinary zip program".into()));
+            return Some(Err(say("it is packed in a way this app can't open. Use an ordinary zip program").into()));
         }
         if u32_at(header)? != 0x0403_4B50 {
             return None;

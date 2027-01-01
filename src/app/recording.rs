@@ -10,6 +10,7 @@ use macroquad::miniquad;
 use serde::{Deserialize, Serialize};
 
 use super::{App, Reply, Screen};
+use crate::i18n::say;
 use crate::events::AppEvent;
 use crate::extension::config_dir;
 use crate::input::Input;
@@ -272,7 +273,7 @@ impl App {
         let Some(recorder) = self.recorder.take() else { return };
         self.sound_out();
         let Some(mut take) = recorder.finish(end, miniquad::date::now()) else {
-            self.say("You played nothing, so there is no recording");
+            self.say(say("You played nothing, so there is no recording"));
             return;
         };
         let went = take.against(&self.song.score, take.by);
@@ -284,7 +285,7 @@ impl App {
         takes.insert(0, take);
         takes.truncate(MOST);
         keep(&piece, &takes);
-        self.tell("Your recording is kept", Reply::Listen);
+        self.tell(say("Your recording is kept"), Reply::Listen);
     }
 
     /// play a take of the open piece back
@@ -367,14 +368,14 @@ impl App {
             let score = score.cut_before(from);
             let notes: Vec<Struck> = take.moved(entry.transpose).into_iter().map(|n| Struck { t: (n.t - start).max(0.0), ..n }).collect();
             let data = write_midi(&take.as_score(&notes, &fits, &score, take.to - start));
-            let title = format!("{}, as I played it", entry.title);
+            let title = crate::say!("{title}, as I played it", title = entry.title);
             self.import_bytes(&data, &title, title.clone())
         });
         match made {
             Ok(id) => {
                 self.library.rename(&id, None, Some(&entry.subtitle));
                 self.library.save();
-                self.say("It is among your pieces");
+                self.say(say("It is among your pieces"));
             }
             Err(why) => self.say(why),
         }

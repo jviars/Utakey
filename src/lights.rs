@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use crate::i18n::say;
 use crate::input::MidiDeviceInfo;
 
 pub struct KeyLights {
@@ -32,7 +33,7 @@ impl KeyLights {
             .enumerate()
             .map(|(index, p)| MidiDeviceInfo {
                 index,
-                name: output.port_name(p).unwrap_or_else(|_| "Unknown device".into()),
+                name: output.port_name(p).unwrap_or_else(|_| say("Unknown device").into()),
             })
             .collect()
     }
@@ -44,8 +45,8 @@ impl KeyLights {
         let Some(index) = index else { return Ok(None) };
         let output = midir::MidiOutput::new("utakey").map_err(|e| e.to_string())?;
         let ports = output.ports();
-        let port = ports.get(index).ok_or_else(|| "device went away".to_string())?;
-        let name = output.port_name(port).unwrap_or_else(|_| "Unknown device".into());
+        let port = ports.get(index).ok_or_else(|| say("device went away").to_string())?;
+        let name = output.port_name(port).unwrap_or_else(|_| say("Unknown device").into());
         let conn = output.connect(port, "utakey-lights").map_err(|e| e.to_string())?;
         self.connection = Some(conn);
         self.connected_name = Some(name.clone());

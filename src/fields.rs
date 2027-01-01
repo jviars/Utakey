@@ -7,6 +7,7 @@ use macroquad::prelude::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::i18n::say;
 use crate::render::palette::SOFT;
 use crate::render::words::Weight;
 use crate::ui::Ui;
@@ -67,12 +68,12 @@ impl Field {
     pub fn wrong(&self) -> Option<&'static str> {
         let short = |text: &str| (1..=40).contains(&text.chars().count());
         if self.id.is_empty() || !short(&self.label) {
-            return Some("needs an id and a short label");
+            return Some(say("needs an id and a short label"));
         }
         match self.kind {
-            Kind::Options if !(2..=MOST_OPTIONS).contains(&self.options.len()) || !self.options.iter().all(|o| short(o)) => Some("needs two to twelve short options"),
-            Kind::Slider if self.min >= self.max || self.step <= 0.0 => Some("needs a min below its max, and a step above 0"),
-            _ if self.default.as_ref().is_some_and(|d| !self.fits(d)) => Some("has a default it can't be set to"),
+            Kind::Options if !(2..=MOST_OPTIONS).contains(&self.options.len()) || !self.options.iter().all(|o| short(o)) => Some(say("needs two to twelve short options")),
+            Kind::Slider if self.min >= self.max || self.step <= 0.0 => Some(say("needs a min below its max, and a step above 0")),
+            _ if self.default.as_ref().is_some_and(|d| !self.fits(d)) => Some(say("has a default it can't be set to")),
             _ => None,
         }
     }
@@ -109,7 +110,7 @@ impl Field {
     }
 
     fn in_words(&self, value: f32) -> String {
-        let number = if self.step.fract() == 0.0 && self.min.fract() == 0.0 { format!("{value:.0}") } else { format!("{value:.1}") };
+        let number = if self.step.fract() == 0.0 && self.min.fract() == 0.0 { crate::i18n::fixed(value, 0) } else { crate::i18n::fixed(value, 1) };
         // "80%", but "20 minutes"
         let gap = if self.unit.chars().next().is_some_and(char::is_alphabetic) { " " } else { "" };
         format!("{number}{gap}{}", self.unit)

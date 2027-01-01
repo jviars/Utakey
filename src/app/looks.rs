@@ -2,6 +2,7 @@
 //! Settings; an extension may change them too, for as long as it is on.
 
 use super::App;
+use crate::i18n::say;
 use crate::motion::{settle, towards};
 use crate::registry::{HandColours, WallpaperSource, DARK, LIGHT, LIKE_SYSTEM, YOUR_THEME};
 use crate::render::palette::Palette;
@@ -10,9 +11,27 @@ use crate::render::theme::{hex, theme, wear, Colours, Theme};
 /// a part of the app that can be put away
 pub struct Part {
     pub id: &'static str,
+    /// its stable English name, also used by callers outside the interface
     pub name: &'static str,
     /// on Home, or while a piece plays?
     pub home: bool,
+}
+
+impl Part {
+    /// what you read where it can be hidden
+    pub fn label(&self) -> &'static str {
+        match self.name {
+            "The piece you left off at" => say("The piece you left off at"),
+            "Search" => say("Search"),
+            "Recent pieces at the side" => say("Recent pieces at the side"),
+            "This week's practice" => say("This week's practice"),
+            "Name of the piece" => say("Name of the piece"),
+            "Record button" => say("Record button"),
+            "Timeline" => say("Timeline"),
+            "How you are doing, over the notes" => say("How you are doing, over the notes"),
+            other => other,
+        }
+    }
 }
 
 const fn part(id: &'static str, name: &'static str, home: bool) -> Part {
@@ -50,7 +69,10 @@ const LOOK_OUTSIDE: f64 = 2.0;
 /// a theme there is to choose
 pub struct ThemeChoice {
     pub id: String,
+    /// what people read, translated
     pub name: String,
+    /// the stable English name extensions and assistants use
+    pub machine: String,
     /// what it looks like: two for one that is now this, now that, and nothing
     /// while there is none yet
     pub looks: Vec<Theme>,
@@ -76,12 +98,12 @@ impl App {
     /// computer wears, those of extensions, and your own
     pub fn themes(&self) -> Vec<ThemeChoice> {
         let known = |id: &str| self.registry.themes.iter().find(|t| t.id == id).map(|t| t.theme);
-        let mut all: Vec<ThemeChoice> = self.registry.themes.iter().map(|t| ThemeChoice { id: t.id.clone(), name: t.name.clone(), looks: vec![t.theme] }).collect();
+        let mut all: Vec<ThemeChoice> = self.registry.themes.iter().map(|t| ThemeChoice { id: t.id.clone(), name: t.display_name().to_string(), machine: t.name.clone(), looks: vec![t.theme] }).collect();
         let after = all.iter().position(|t| t.id == DARK).map_or(0, |i| i + 1);
         let both = [LIGHT, DARK].into_iter().filter_map(known).collect();
-        all.insert(after, ThemeChoice { id: LIKE_SYSTEM.into(), name: "System".into(), looks: both });
+        all.insert(after, ThemeChoice { id: LIKE_SYSTEM.into(), name: say("System").into(), machine: "System".into(), looks: both });
         let own = self.settings.own_theme.as_ref().and_then(|own| own.theme().ok());
-        all.push(ThemeChoice { id: YOUR_THEME.into(), name: "Your own".into(), looks: own.into_iter().collect() });
+        all.push(ThemeChoice { id: YOUR_THEME.into(), name: say("Your own").into(), machine: "Your own".into(), looks: own.into_iter().collect() });
         all
     }
 

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use macroquad::prelude::*;
 
+use crate::i18n::say;
 use crate::app::studio::bar_and_beat;
 use crate::app::App;
 use crate::midi::Hand;
@@ -141,9 +142,9 @@ impl App {
             _ => None,
         };
         let count = self.registry.patterns.iter().filter(|p| p.origin == "user").count();
-        match self.save_pattern(&named.unwrap_or(format!("Pattern {}", count + 1))) {
+        match self.save_pattern(&named.unwrap_or(crate::say!("Pattern {n}", n = count + 1))) {
             Some(kept) => self.studio.fresh = Some(kept.id.clone()),
-            None => self.say("There are no notes in those bars"),
+            None => self.say(say("There are no notes in those bars")),
         }
     }
 
@@ -206,17 +207,17 @@ impl Shelf {
         let ((bar, beat), (last, _)) = (bar_and_beat(work, from), bar_and_beat(work, (to - 1).max(from)));
         let metre = song.metre_at(from);
         let place = match () {
-            _ if matches!(work.picked, Picked::Chord(_)) => format!("the chord at bar {bar}, beat {beat}"),
-            _ if bar == last => format!("bar {bar}"),
-            _ => format!("bars {bar} to {last}"),
+            _ if matches!(work.picked, Picked::Chord(_)) => crate::say!("the chord at bar {bar}, beat {beat}", bar = bar, beat = beat),
+            _ if bar == last => crate::say!("bar {bar}", bar = bar),
+            _ => crate::say!("bars {bar} to {last}", bar = bar, last = last),
         };
         if self.naming.is_some() && !ui.typing() {
             self.name_it(app);
         }
 
-        page.y = ui.paragraph(&format!("Click a pattern to put it into {place}. It plays the chords that are written there."), page.x, page.y - 4.0, page.w, 13.0, SOFT) + 14.0;
+        page.y = ui.paragraph(&crate::say!("Click a pattern to put it into {place}. It plays the chords that are written there.", place = place), page.x, page.y - 4.0, page.w, 13.0, SOFT) + 14.0;
         let hand = HANDS.iter().position(|h| *h == self.hands).unwrap_or(0);
-        if let Some(i) = ui.segments(Rect::new(page.x, page.y, page.w, 36.0), &["Both hands", "Left", "Right"], hand) {
+        if let Some(i) = ui.segments(Rect::new(page.x, page.y, page.w, 36.0), &[say("Both hands"), say("Left"), say("Right")], hand) {
             self.hands = HANDS[i];
             app.stop_trying();
         }
@@ -230,14 +231,14 @@ impl Shelf {
         let mut shown: Vec<Rc<Pattern>> = if self.taps.is_some() {
             self.tapped(app, ui, page, &fitting)
         } else {
-            let mut groups: Vec<&str> = Vec::new();
-            fitting.iter().for_each(|p| if !groups.contains(&p.group.as_str()) { groups.push(&p.group) });
-            let first = groups.iter().find(|g| **g != YOURS).copied().unwrap_or(YOURS);
-            let now = groups.iter().position(|g| *g == self.group).or(groups.iter().position(|g| *g == first));
-            if let Some(i) = page.chips(ui, groups.iter().copied(), now) {
-                self.group = groups[i].into();
+            let mut groups: Vec<(&str, &str)> = Vec::new();
+            fitting.iter().for_each(|p| if !groups.iter().any(|(key, _)| *key == p.group) { groups.push((&p.group, p.display_group())) });
+            let first = groups.iter().find(|(key, _)| *key != YOURS).map(|(key, _)| *key).unwrap_or(YOURS);
+            let now = groups.iter().position(|(key, _)| *key == self.group).or(groups.iter().position(|(key, _)| *key == first));
+            if let Some(i) = page.chips(ui, groups.iter().map(|(_, name)| *name), now) {
+                self.group = groups[i].0.into();
             }
-            let group = now.map_or("", |i| groups[i]).to_string();
+            let group = now.map_or("", |i| groups[i].0).to_string();
             fitting.iter().filter(|p| p.group == group).cloned().collect()
         };
         page.y += 2.0;
@@ -246,13 +247,13 @@ impl Shelf {
             self.line(app, ui, page, &pattern, heard.as_deref() == Some(&pattern.id));
         }
         page.y += 10.0;
-        if self.taps.is_none() && page.line(ui, Icon::Note, "Find one by tapping its rhythm", "") {
+        if self.taps.is_none() && page.line(ui, Icon::Note, say("Find one by tapping its rhythm"), "") {
             self.taps = Some(Vec::new());
             self.heard = app.memory.count();
             app.stop_trying();
         }
         page.y += 10.0;
-        page.y = ui.paragraph(&format!("These are in {}, like the song here. Songs in another metre have others.", metre_name(metre)), page.x, page.y, page.w, 12.5, SOFT);
+        page.y = ui.paragraph(&crate::say!("These are in {metre}, like the song here. Songs in another metre have others.", metre = metre_name(metre)), page.x, page.y, page.w, 12.5, SOFT);
     }
 
     /// Tap here, on the space bar, or on the piano.
@@ -281,19 +282,20 @@ impl Shelf {
         shape.fill(ui.tone(mix(theme().panel, theme().chosen, hover)));
         let (count, cx) = (taps.len(), pad.x + pad.w / 2.0);
         if count == 0 {
-            ui.centred("Tap a rhythm here,", cx, pad.y + 33.0, 13.5, Weight::Medium, 1.0);
-            ui.centred("or on your piano", cx, pad.y + 53.0, 13.5, Weight::Medium, 1.0);
+            for (i, line) in ui.fonts.wrap(say("Tap a rhythm here, or on your piano"), 13.5, Weight::Medium, pad.w - 20.0).iter().enumerate() {
+                ui.centred(line, cx, pad.y + 33.0 + i as f32 * 20.0, 13.5, Weight::Medium, 1.0);
+            }
         } else {
             let (first, long) = (taps[0], (taps[count - 1] - taps[0]).max(1.0));
             for at in taps.iter() {
                 let fresh = 1.0 - ((now - at) as f32 / 0.3).clamp(0.0, 1.0);
                 disc(pad.x + 24.0 + (pad.w - 48.0) * ((at - first) / long) as f32, pad.y + 32.0, 4.0 + 3.0 * fresh, ui.ink(0.85));
             }
-            let words = if count < TAPS { format!("{} more", TAPS - count) } else { "Those that go like it".into() };
+            let words = if count < TAPS { crate::say_ctx!("rhythm search", "{n} more", n = TAPS - count) } else { say("Those that go like it").into() };
             ui.centred(&words, cx, pad.y + 62.0, 12.5, Weight::Regular, SOFT);
         }
         let taps: Vec<f32> = taps.iter().map(|at| (at - taps[0]) as f32).collect();
-        if page.line(ui, Icon::Close, "Back to all of them", "") {
+        if page.line(ui, Icon::Close, say("Back to all of them"), "") {
             self.taps = None;
         }
         if taps.len() < TAPS {
@@ -319,11 +321,11 @@ impl Shelf {
         let naming = self.naming.as_ref().is_some_and(|n| n.0 == pattern.id);
         if naming {
             let mut name = self.naming.take().map(|n| n.1).unwrap_or_default();
-            ui.text_field("pattern-name", Rect::new(left - 4.0, cy - 17.0, row.x + row.w - left - 4.0, 34.0), &mut name, "Its name", None);
+            ui.text_field("pattern-name", Rect::new(left - 4.0, cy - 17.0, row.x + row.w - left - 4.0, 34.0), &mut name, say("Its name"), None);
             self.naming = Some((pattern.id.clone(), name));
         } else {
             let small = Rect::new(row.x + row.w - 84.0, cy - 13.0, 76.0, 26.0);
-            ui.text(&ui.fonts.fit(&pattern.name, 14.0, Weight::Medium, small.x - left - 8.0), left, cy + 5.0, 14.0, Weight::Medium, 1.0);
+            ui.text(&ui.fonts.fit(pattern.display_name(), 14.0, Weight::Medium, small.x - left - 8.0), left, cy + 5.0, 14.0, Weight::Medium, 1.0);
             let yours = pattern.origin == "user" && hover > 0.4;
             if yours {
                 if ui.icon(small.x + 30.0, cy, Icon::Pencil) {

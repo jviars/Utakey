@@ -18,7 +18,7 @@ use crate::extension::config_dir;
 use crate::midi::{read_midi, Hand, MidiOptions};
 use crate::store;
 use crate::studio::song::{Bar, Metre, Note, Song, Tick, QUARTER};
-use crate::studio::written::{Written, WRITTEN};
+use crate::studio::written::{written, Written};
 use crate::studio::{Seen, Sung};
 
 /// the group of those you saved yourself
@@ -116,7 +116,19 @@ fn read_hand(song: &mut Song, text: &str, hand: Hand) -> Option<()> {
 }
 
 impl Pattern {
+    /// what people read where it is offered. Yours and extensions keep the names they were given.
+    pub fn display_name(&self) -> &str {
+        if self.origin == "builtin" { crate::i18n::say(&self.name) } else { &self.name }
+    }
+
+    /// the group its name is shown under
+    pub fn display_group(&self) -> &str {
+        if self.origin == "builtin" || self.origin == "user" && self.group == YOURS { crate::i18n::say(&self.group) } else { &self.group }
+    }
+
     fn read((group, name, metre, chord, pedal, right, left): &Written) -> Option<Pattern> {
+        // the written English name makes the id; what people read is translated later
+        let id = format!("builtin.{}", name.to_lowercase().replace(' ', "-").replace(',', ""));
         let mut song = Song::new(name, 100.0, *metre, 1);
         read_hand(&mut song, right, Hand::R)?;
         read_hand(&mut song, left, Hand::L)?;
@@ -126,12 +138,11 @@ impl Pattern {
         }
         song.name_chord(0, song.end, Chord::read(chord)?);
         song.tidy();
-        let id = format!("builtin.{}", name.to_lowercase().replace(' ', "-").replace(',', ""));
         Some(Pattern { id, name: name.to_string(), group: group.to_string(), origin: "builtin".into(), song })
     }
 
     pub fn built_in() -> Vec<Rc<Pattern>> {
-        WRITTEN.iter().filter_map(Pattern::read).map(Rc::new).collect()
+        written().into_iter().filter_map(|line| Pattern::read(&line)).map(Rc::new).collect()
     }
 
     /// Some bars of a song, with the chords they were played to.
@@ -151,16 +162,23 @@ impl Pattern {
 
     /// from a MIDI file, as a pack brings them
     pub fn of_midi(bytes: &[u8], name: &str, chord: Option<&str>) -> Result<Pattern, String> {
-        let score = read_midi(bytes, &MidiOptions::default()).map_err(|why| format!("the pattern “{name}” {why}"))?;
+        let problem = |why: &str| match why {
+            "not a MIDI file" => crate::say!("the pattern “{name}” isn't a MIDI file", name = name),
+            "uses film timecode timing, which is not supported" => crate::say!("the pattern “{name}” uses film timecode timing, which is not supported", name = name),
+            "has no timing in it" => crate::say!("the pattern “{name}” has no timing in it", name = name),
+            "has no piano notes in it" => crate::say!("the pattern “{name}” has no piano notes in it", name = name),
+            _ => crate::say!("the pattern “{name}” isn't music this app can read", name = name),
+        };
+        let score = read_midi(bytes, &MidiOptions::default()).map_err(|why| problem(&why))?;
         let mut song = Song::of_score(&score, name, &Manner::WRITTEN.lift);
         song.from = None;
         if song.notes.is_empty() || song.bars().len() > LONGEST {
-            return Err(format!("the pattern “{name}” must have notes, and no more than {LONGEST} bars"));
+            return Err(crate::say!("the pattern “{name}” must have notes, and no more than {longest} bars", name = name, longest = LONGEST));
         }
         let end = song.end;
         match chord.map(Chord::read) {
             Some(Some(chord)) => song.name_chord(0, end, chord),
-            Some(None) => return Err(format!("the pattern “{name}”: that isn't a chord this version knows")),
+            Some(None) => return Err(crate::say!("the pattern “{name}”: that isn't a chord this version knows", name = name)),
             None => {
                 let seen = Seen::of(&song);
                 under(&song, &seen.chords, 0, end).into_iter().for_each(|(at, until, chord)| song.name_chord(at, until, chord));
@@ -486,7 +504,7 @@ mod tests {
     #[test]
     fn every_pattern_can_be_read() {
         let all = Pattern::built_in();
-        assert_eq!(all.len(), WRITTEN.len());
+        assert_eq!(all.len(), written().len());
         let ids: BTreeSet<&str> = all.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids.len(), all.len());
         for p in &all {

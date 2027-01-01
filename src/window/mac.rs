@@ -11,14 +11,16 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, Imp, NSObject, Sel};
-use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
+use objc2::encode::{Encoding, RefEncode};
+use objc2::{class, define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSEventTrackingRunLoopMode, NSImage, NSMenu,
     NSMenuItem, NSPasteboard, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{ns_string, NSArray, NSBundle, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSUserDefaults, NSURL};
+use objc2_foundation::{ns_string, NSArray, NSBundle, NSPoint, NSRange, NSRect, NSRunLoop, NSSize, NSString, NSUserDefaults, NSURL};
 
 use crate::menubar::{Command, Entry, Key, Menu, System};
+use crate::i18n::say;
 
 /// from the edge of the window to the first coloured button
 const LEFT: f64 = 20.0;
@@ -36,6 +38,7 @@ thread_local! {
     static APART: Cell<f64> = const { Cell::new(20.0) };
     static DARK: Cell<bool> = const { Cell::new(false) };
     static DRESSED: Cell<bool> = const { Cell::new(false) };
+    static CG_SOURCE: Cell<*mut std::ffi::c_void> = const { Cell::new(std::ptr::null_mut()) };
     /// is the icon in the Dock the dark one?
     static WORN: Cell<bool> = const { Cell::new(false) };
     /// frames until the next look at what the Mac is set to
@@ -371,9 +374,9 @@ pub fn show_menus(menus: &[Menu]) {
                 item.setTitle(&NSString::from_str(&menu.name));
                 item.setSubmenu(Some(&inside));
                 bar.addItem(&item);
-                match menu.name.as_str() {
-                    "Window" => app.setWindowsMenu(Some(&inside)),
-                    "Help" => app.setHelpMenu(Some(&inside)),
+                match menu.id.as_str() {
+                    "window" => app.setWindowsMenu(Some(&inside)),
+                    "help" => app.setHelpMenu(Some(&inside)),
                     _ => {}
                 }
             }
@@ -402,7 +405,7 @@ fn fill(menu: &NSMenu, lines: &[Entry], does: &mut Vec<Command>, afresh: bool, m
                     menu.addItem(&NSMenuItem::separatorItem(mtm));
                 }
             }
-            Entry::Item { name, does: command, key, ticked, on } => {
+            Entry::Item { name, does: command, key, ticked, on, .. } => {
                 let item = old.unwrap_or_else(|| {
                     let item = item(name, Some(sel!(picked:)), key.as_ref(), mtm);
                     let hand = hand();
@@ -415,7 +418,7 @@ fn fill(menu: &NSMenu, lines: &[Entry], does: &mut Vec<Command>, afresh: bool, m
                 item.setTag(does.len() as isize);
                 does.push(command.clone());
             }
-            Entry::More { name, lines } => match old {
+            Entry::More { name, lines, .. } => match old {
                 Some(item) => {
                     if let Some(inside) = item.submenu() {
                         fill(&inside, lines, does, false, mtm);
@@ -470,16 +473,16 @@ pub fn stay_awake(on: bool) {
 /// what the system does by itself
 fn own(what: System) -> (&'static str, Sel, Option<Key>) {
     match what {
-        System::About => ("About Utakey", sel!(orderFrontStandardAboutPanel:), None),
-        System::Hide => ("Hide Utakey", sel!(hide:), Some(Key::of('h'))),
-        System::HideOthers => ("Hide Others", sel!(hideOtherApplications:), Some(Key { option: true, ..Key::of('h') })),
-        System::ShowAll => ("Show All", sel!(unhideAllApplications:), None),
-        System::Quit => ("Quit Utakey", sel!(terminate:), Some(Key::of('q'))),
-        System::Close => ("Close Window", sel!(performClose:), Some(Key::of('w'))),
-        System::Minimize => ("Minimize", sel!(performMiniaturize:), Some(Key::of('m'))),
-        System::Zoom => ("Zoom", sel!(performZoom:), None),
-        System::FullScreen(now) => (if now { "Exit Full Screen" } else { "Enter Full Screen" }, sel!(toggleFullScreen:), Some(Key { control: true, ..Key::of('f') })),
-        System::Front => ("Bring All to Front", sel!(arrangeInFront:), None),
+        System::About => (say("About Utakey"), sel!(orderFrontStandardAboutPanel:), None),
+        System::Hide => (say("Hide Utakey"), sel!(hide:), Some(Key::of('h'))),
+        System::HideOthers => (say("Hide Others"), sel!(hideOtherApplications:), Some(Key { option: true, ..Key::of('h') })),
+        System::ShowAll => (say("Show All"), sel!(unhideAllApplications:), None),
+        System::Quit => (say("Quit Utakey"), sel!(terminate:), Some(Key::of('q'))),
+        System::Close => (say("Close Window"), sel!(performClose:), Some(Key::of('w'))),
+        System::Minimize => (say("Minimize"), sel!(performMiniaturize:), Some(Key::of('m'))),
+        System::Zoom => (say("Zoom"), sel!(performZoom:), None),
+        System::FullScreen(now) => (if now { say("Exit Full Screen") } else { say("Enter Full Screen") }, sel!(toggleFullScreen:), Some(Key { control: true, ..Key::of('f') })),
+        System::Front => (say("Bring All to Front"), sel!(arrangeInFront:), None),
     }
 }
 
@@ -494,6 +497,115 @@ fn item(name: &str, action: Option<Sel>, key: Option<&Key>, mtm: MainThreadMarke
         item.setKeyEquivalentModifierMask(with);
     }
     item
+}
+
+/// The picture-taking harness can send the input-client calls an input method
+/// sends, without needing the computer's permission to type into other apps.
+/// They reach exactly the same view methods; only the road there is shorter.
+fn input_view() -> Option<&'static NSView> {
+    // SAFETY: miniquad keeps this view for as long as the app runs
+    unsafe { (macroquad::miniquad::window::apple_view() as *const NSView).as_ref() }
+}
+
+pub fn feign_ime_marked(text: &str) {
+    let Some(view) = input_view() else { return };
+    let string = NSString::from_str(text);
+    let selected = NSRange::new(string.len(), 0);
+    let replacement = NSRange::new(isize::MAX as usize, 0);
+    unsafe { msg_send![view, setMarkedText: &*string, selectedRange: selected, replacementRange: replacement] }
+}
+
+pub fn feign_ime_commit(text: &str) {
+    let Some(view) = input_view() else { return };
+    let string = NSString::from_str(text);
+    let replacement = NSRange::new(isize::MAX as usize, 0);
+    unsafe { msg_send![view, insertText: &*string, replacementRange: replacement] }
+}
+
+pub fn feign_ime_cancel() {
+    if let Some(view) = input_view() {
+        unsafe { msg_send![view, unmarkText] }
+    }
+}
+
+#[repr(C)]
+struct CGEvent {
+    _private: [u8; 0],
+}
+
+unsafe impl RefEncode for CGEvent {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceCreate(state: i32) -> *mut std::ffi::c_void;
+    fn CGEventCreateKeyboardEvent(source: *mut std::ffi::c_void, keycode: u16, down: bool) -> *mut CGEvent;
+    fn CGEventSetFlags(event: *mut CGEvent, flags: u64);
+    fn CFRelease(value: *const std::ffi::c_void);
+}
+
+/// a private event-source state, so its dead keys and input-method state are
+/// the harness's own rather than shared with the computer's other events
+const PRIVATE_EVENT_SOURCE: i32 = -1;
+const OPTION_FLAG: u64 = 1 << 19;
+const CONTROL_FLAG: u64 = 1 << 18;
+const COMMAND_FLAG: u64 = 1 << 20;
+
+fn cg_source() -> *mut std::ffi::c_void {
+    CG_SOURCE.with(|source| {
+        let mut event_source = source.get();
+        if event_source.is_null() {
+            event_source = unsafe { CGEventSourceCreate(PRIVATE_EVENT_SOURCE) };
+            source.set(event_source);
+        }
+        event_source
+    })
+}
+
+pub fn select_input_source(id: &str) -> bool {
+    let Some(view) = input_view() else { return false };
+    unsafe {
+        let context: *mut AnyObject = msg_send![view, inputContext];
+        if context.is_null() {
+            return false;
+        }
+        let wanted = NSString::from_str(id);
+        let () = msg_send![context, setSelectedKeyboardInputSource: &*wanted];
+        let selected: *mut AnyObject = msg_send![context, selectedKeyboardInputSource];
+        !selected.is_null() && (*(selected as *const NSString)).to_string() == wanted.to_string()
+    }
+}
+
+pub fn feign_key(keycode: u16, modifiers: u8) {
+    let Some(view) = input_view() else { return };
+    if let Some(window) = window() {
+        unsafe {
+            let sender: Option<&AnyObject> = None;
+            let () = msg_send![&*window, makeKeyAndOrderFront: sender];
+            let _: bool = msg_send![&*window, makeFirstResponder: view];
+        }
+    }
+    for down in [true, false] {
+        let cg = unsafe { CGEventCreateKeyboardEvent(cg_source(), keycode, down) };
+        if cg.is_null() {
+            continue;
+        }
+        unsafe {
+            CGEventSetFlags(cg, if modifiers & 1 != 0 { OPTION_FLAG } else { 0 } | if modifiers & 2 != 0 { CONTROL_FLAG } else { 0 } | if modifiers & 4 != 0 { COMMAND_FLAG } else { 0 });
+        }
+        let event: *mut AnyObject = unsafe { msg_send![class!(NSEvent), eventWithCGEvent: cg] };
+        if !event.is_null() {
+            unsafe {
+                if down {
+                    let () = msg_send![view, keyDown: event];
+                } else {
+                    let () = msg_send![view, keyUp: event];
+                }
+            }
+        }
+        unsafe { CFRelease(cg.cast()) };
+    }
 }
 
 /// The drawing library gives up its turn once a frame. A Mac takes that as

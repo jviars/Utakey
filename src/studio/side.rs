@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use macroquad::prelude::*;
 
+use crate::i18n::say;
 use crate::app::studio::{bar_and_beat, GRIDS};
 use crate::app::App;
 use crate::chords::{Chord, KINDS};
@@ -22,7 +23,9 @@ use crate::studio::{Picked, Sung, Work};
 use crate::ui::{draw_icon, Face, Icon, Scroll, Ui};
 
 const METRES: [(&str, Metre); 5] = [("2/4", (2, 2)), ("3/4", (3, 2)), ("4/4", (4, 2)), ("5/4", (5, 2)), ("6/8", (6, 3))];
-pub const NAMES: [&str; 8] = ["Intro", "Verse", "Pre-chorus", "Chorus", "Bridge", "Solo", "Break", "Outro"];
+pub fn part_names() -> [&'static str; 8] {
+    [say("Intro"), say("Verse"), say("Pre-chorus"), say("Chorus"), say("Bridge"), say("Solo"), say("Break"), say("Outro")]
+}
 const LINE: f32 = 36.0;
 /// chords that go well one after the other, by their step in the key
 const IN_MAJOR: &[&[usize]] = &[&[0, 4, 5, 3], &[5, 3, 0, 4], &[0, 5, 3, 4], &[3, 4, 2, 5], &[1, 4, 0, 0], &[0, 4, 5, 2, 3, 0, 3, 4]];
@@ -248,7 +251,7 @@ impl Side {
         }
         // which of the two, above what scrolls
         let (x, w) = (panel.x + 6.0, panel.w - 20.0);
-        let names: Vec<&str> = ["Edit", "Patterns"].into_iter().chain(theirs.iter().map(|p| p.title.as_str())).collect();
+        let names: Vec<&str> = [say("Edit"), say("Patterns")].into_iter().chain(theirs.iter().map(|p| p.title.as_str())).collect();
         if let Some(i) = ui.segments(Rect::new(x, panel.y, w, 36.0), &names, tab) {
             self.tab = i;
             self.shelf.leave(app);
@@ -278,30 +281,30 @@ impl Side {
         let (bpm, metre, key, end, empty) = (song.bpm_at(now), song.metre_at(now), song.key, song.end, song.notes.is_empty());
         let (bars, bar) = (work.seen().bars.len(), song.bar_at(end - 1).length);
         let about = match song.from.as_deref().and_then(|id| app.library.piece(id)) {
-            Some(piece) => format!("A copy of “{}”. The piece itself stays as it is.", piece.title),
-            None if empty => "Double-click in the notes to write one, or press the red button and play.".into(),
+            Some(piece) => crate::say!("A copy of “{title}”. The piece itself stays as it is.", title = piece.display_title()),
+            None if empty => say("Double-click in the notes to write one, or press the red button and play.").into(),
             None => String::new(),
         };
-        page.title(ui, "Song", &about);
+        page.title(ui, say("Song"), &about);
         if empty && song_has_no_chords(app) {
             self.begin(app, ui, page, (0, end));
             page.y += 10.0;
         }
 
         let to_bpm = |at: f32| (40.0 * 6f32.powf(at)).round();
-        let moved = page.slider(ui, "studio-tempo", "Tempo", &format!("{bpm:.0} beats a minute"), (bpm / 40.0).ln() / 6f32.ln());
+        let moved = page.slider(ui, "studio-tempo", say("Tempo"), &crate::say!("{bpm} beats a minute", bpm = crate::i18n::fixed(bpm, 0)), (bpm / 40.0).ln() / 6f32.ln());
         let Some(work) = app.work_mut() else { return };
         live(ui, work, "studio-tempo", "Tempo", moved, |song, at| song.set_bpm(now, to_bpm(at)));
         if !empty {
-            page.said(ui, "Bars don’t fit the playing?", "");
+            page.said(ui, say("Bars don’t fit the playing?"), "");
             page.y -= 2.0;
-            if let Some(i) = page.pair(ui, ["Half as many", "Twice as many"]) {
+            if let Some(i) = page.pair(ui, [say("Half as many"), say("Twice as many")]) {
                 let bpm = if i == 0 { bpm / 2.0 } else { bpm * 2.0 };
                 work.change("Other bars", |song| song.count_anew(bpm, 0.0));
             }
         }
 
-        page.head(ui, "Beats in a bar");
+        page.head(ui, say("Beats in a bar"));
         let current = METRES.iter().position(|m| m.1 == metre).unwrap_or(usize::MAX);
         if let Some(i) = ui.segments(Rect::new(page.x, page.y, page.w, 36.0), &METRES.map(|m| m.0), current) {
             work.change("Beats in a bar", |song| {
@@ -313,23 +316,23 @@ impl Side {
             });
         }
         page.y += 44.0;
-        let more = page.stepper(ui, "Length", &if bars == 1 { "1 bar".into() } else { format!("{bars} bars") });
+        let more = page.stepper(ui, crate::say_ctx!("song length", "Length"), &crate::say!("{n} bars", n = bars));
         if more != 0 {
             work.change(if more > 0 { "Add a bar" } else { "Take a bar off" }, |song| {
                 song.end = (song.end + more as Tick * bar).max(bar);
             });
         }
 
-        page.head(ui, "Key");
+        page.head(ui, say("Key"));
         if let Some(tonic) = page.octave(ui, key.names(), Some(key.tonic)) {
             work.change("Key", |song| song.key.tonic = tonic);
         }
-        if let Some(i) = ui.segments(Rect::new(page.x, page.y, page.w, 36.0), &["Major", "Minor"], key.minor as usize) {
+        if let Some(i) = ui.segments(Rect::new(page.x, page.y, page.w, 36.0), &[say("Major"), say("Minor")], key.minor as usize) {
             work.change("Key", |song| song.key.minor = i == 1);
         }
         page.y += 46.0;
         if !empty {
-            let up = page.stepper(ui, "Up or down a half step", "");
+            let up = page.stepper(ui, say("Up or down a half step"), "");
             if up != 0 {
                 work.change(if up > 0 { "Everything up" } else { "Everything down" }, |song| song.transpose(up));
             }
@@ -338,8 +341,8 @@ impl Side {
         if !app.work().is_some_and(|w| w.song().parts.is_empty()) {
             return;
         }
-        page.head(ui, "Parts");
-        let words = "Drag along the numbers above the notes to choose some bars. They can be an intro, a verse or a chorus, and go wherever you want them.";
+        page.head(ui, say("Parts"));
+        let words = say("Drag along the numbers above the notes to choose some bars. They can be an intro, a verse or a chorus, and go wherever you want them.");
         page.y = ui.paragraph(words, page.x, page.y - 6.0, page.w, 13.0, SOFT);
     }
 
@@ -349,25 +352,25 @@ impl Side {
         let (_, grid) = GRIDS[lanes.grid.min(GRIDS.len() - 1)];
         let name = GRIDS[lanes.grid.min(GRIDS.len() - 1)].0;
         let Some(work) = app.work_mut() else { return };
-        page.head(ui, "Feel");
+        page.head(ui, say("Feel"));
         let loud = average(work.song(), ids);
-        let moved = page.slider(ui, "studio-loud", "Loudness", &format!("{:.0}", loud), loud / 127.0);
+        let moved = page.slider(ui, "studio-loud", say("Loudness"), &crate::i18n::fixed(loud, 0), loud / 127.0);
         live(ui, work, "studio-loud", "Loudness", moved, |song, at| {
             let by = at * 127.0 - average(song, ids);
             song.louder(ids, by.round() as i32);
         });
-        if let Some(to) = page.slider(ui, "studio-strength", "Onto the beat", &format!("{:.0}%", self.strength * 100.0), self.strength) {
+        if let Some(to) = page.slider(ui, "studio-strength", say("Onto the beat"), &crate::i18n::percent(self.strength * 100.0), self.strength) {
             self.strength = (to * 20.0).round() / 20.0;
         }
-        if let Some(to) = page.slider(ui, "studio-swing", "Swing", &format!("{:.0}%", self.swing * 100.0), self.swing) {
+        if let Some(to) = page.slider(ui, "studio-swing", say("Swing"), &crate::i18n::percent(self.swing * 100.0), self.swing) {
             self.swing = (to * 20.0).round() / 20.0;
         }
-        match page.pair(ui, ["Straighten", "Loosen"]) {
+        match page.pair(ui, [say("Straighten"), say("Loosen")]) {
             Some(0) => _ = work.change("Straighten", |song| song.straighten(ids, grid, self.strength, self.swing)),
             Some(_) => _ = work.change("Loosen", |song| song.loosen(ids, QUARTER / 24)),
             None => {}
         }
-        let words = format!("Straighten, also called quantize, goes by Snap: {name} now. Loosen puts back what no person gets exactly right.");
+        let words = crate::say!("Straighten, also called quantize, goes by Snap: {name} now. Loosen puts back what no person gets exactly right.", name = name);
         page.y = ui.paragraph(&words, page.x, page.y, page.w, 12.5, SOFT);
     }
 
@@ -380,26 +383,26 @@ impl Side {
         let Some(first) = chosen.first().copied() else { return };
         let (bar, beat) = bar_and_beat(work, first.at);
         let name = |pitch: u8| format!("{}{}", song.key.names()[pitch as usize % 12], pitch as i32 / 12 - 1);
-        let title = if chosen.len() == 1 { name(first.pitch) } else { format!("{} notes", chosen.len()) };
-        page.title(ui, &title, &format!("From bar {bar}, beat {beat}"));
+        let title = if chosen.len() == 1 { name(first.pitch) } else { crate::say!("{n} notes", n = chosen.len()) };
+        page.title(ui, &title, &crate::say!("From bar {bar}, beat {beat}", bar = bar, beat = beat));
 
         let hands: BTreeSet<bool> = chosen.iter().map(|n| n.hand == Hand::R).collect();
         let hand = if hands.len() == 1 { hands.contains(&true) as usize } else { usize::MAX };
         let same = chosen.iter().all(|n| n.length == first.length);
         let Some(work) = app.work_mut() else { return };
-        page.head(ui, "Hand");
-        if let Some(i) = ui.segments(Rect::new(page.x, page.y, page.w, 36.0), &["Left", "Right"], hand) {
+        page.head(ui, say("Hand"));
+        if let Some(i) = ui.segments(Rect::new(page.x, page.y, page.w, 36.0), &[say("Left"), say("Right")], hand) {
             work.change("Other hand", |song| song.give_to(ids, if i == 1 { Hand::R } else { Hand::L }));
         }
         page.y += 42.0;
-        page.head(ui, "Length");
+        page.head(ui, crate::say_ctx!("note length", "Length"));
         const LENGTHS: [(&str, Tick); 5] = [("1/16", QUARTER / 4), ("1/8", QUARTER / 2), ("1/4", QUARTER), ("1/2", QUARTER * 2), ("1/1", QUARTER * 4)];
         let at = LENGTHS.iter().position(|l| same && l.1 == first.length).unwrap_or(usize::MAX);
         if let Some(i) = ui.segments(Rect::new(page.x, page.y, page.w, 36.0), &LENGTHS.map(|l| l.0), at) {
             work.change("Length", |song| song.notes.iter_mut().filter(|n| ids.contains(&n.id)).for_each(|n| n.length = LENGTHS[i].1));
         }
         page.y += 46.0;
-        let up = page.stepper(ui, "Move by an octave", "");
+        let up = page.stepper(ui, say("Move by an octave"), "");
         if up != 0 {
             work.change("Move notes", |song| song.shift(ids, 0, up * 12));
         }
@@ -412,12 +415,12 @@ impl Side {
     fn lines(&self, app: &mut App, ui: &mut Ui, page: &mut Page, commands: &[Command]) {
         for command in commands {
             let (icon, words, keys) = match command {
-                Command::Copy => (Icon::Copy, "Copy", "⌘C"),
-                Command::Paste => (Icon::Fetch, "Paste where the line is", "⌘V"),
-                Command::Duplicate => (Icon::Plus, "Duplicate", "⌘D"),
-                _ => (Icon::Bin, "Delete", "⌫"),
+                Command::Copy => (Icon::Copy, say("Copy"), "⌘C"),
+                Command::Paste => (Icon::Fetch, say("Paste where the line is"), "⌘V"),
+                Command::Duplicate => (Icon::Plus, say("Duplicate"), "⌘D"),
+                _ => (Icon::Bin, say("Delete"), "⌫"),
             };
-            let keys = if cfg!(target_os = "macos") { keys.to_string() } else { keys.replace('⌘', "Ctrl ").replace('⌫', "Del") };
+            let keys = if cfg!(target_os = "macos") { keys.to_string() } else { keys.replace('⌘', "Ctrl ").replace('⌫', say("Del")) };
             if page.line(ui, icon, words, &keys) {
                 app.edit_song(command);
             }
@@ -432,7 +435,7 @@ impl Side {
         let Some(work) = app.work() else { return };
         let key = work.sung_at(from).map_or(work.song().key, |s| s.key);
         let chords = key.chords();
-        page.head(ui, "Begin with chords");
+        page.head(ui, say("Begin with chords"));
         for steps in if key.minor { IN_MINOR } else { IN_MAJOR } {
             let words = steps.iter().map(|i| chords[*i].short(key.names())).collect::<Vec<_>>().join("   ");
             let row = Rect::new(page.x - 8.0, page.y, page.w + 16.0, 34.0);
@@ -468,32 +471,32 @@ impl Side {
         let ((bar, beat), (last, end)) = (bar_and_beat(work, from), bar_and_beat(work, (to - 1).max(from)));
         let whole = beat == 1 && work.song().bar_at(to - 1).end() == to;
         let title = match (whole, bar == last) {
-            (true, true) => format!("Bar {bar}"),
-            (true, false) => format!("Bars {bar} to {last}"),
-            _ => format!("{bar}.{beat} to {last}.{end}"),
+            (true, true) => crate::say!("Bar {bar}", bar = bar),
+            (true, false) => crate::say!("Bars {bar} to {last}", bar = bar, last = last),
+            _ => crate::say!("{bar}.{beat} to {last}.{end}", bar = bar, beat = beat, last = last, end = end),
         };
         let ids = work.chosen();
         let looped = work.looped == Some((from, to));
         let pastes = app.studio.clip.is_some();
         page.title(ui, &title, &match ids.len() {
-            0 => "Nothing sounds here yet".into(),
-            1 => "1 note".into(),
-            n => format!("{n} notes"),
+            0 => say("Nothing sounds here yet").into(),
+            1 => say("1 note").into(),
+            n => crate::say!("{n} notes", n = n),
         });
         if ids.is_empty() {
             self.begin(app, ui, page, (from, to));
             page.y += 4.0;
         }
-        page.head(ui, "Make it a part");
-        if let Some(i) = page.chips(ui, NAMES, None) {
+        page.head(ui, say("Make it a part"));
+        if let Some(i) = page.chips(ui, part_names(), None) {
             if let Some(work) = app.work_mut() {
-                work.change("Make a part", |song| song.make_part(from, to, NAMES[i]));
+                work.change("Make a part", |song| song.make_part(from, to, part_names()[i]));
                 let made = work.song().parts.iter().position(|p| p.at == from);
                 work.picked = made.map_or(Picked::Nothing, Picked::Part);
             }
             return;
         }
-        if page.line(ui, Icon::Loop, if looped { "Stop looping" } else { "Loop" }, "") {
+        if page.line(ui, Icon::Loop, if looped { say("Stop looping") } else { say("Loop") }, "") {
             app.loop_song((!looped).then_some((from, to)));
         }
         let mut lines = vec![Command::Copy, Command::Duplicate];
@@ -504,18 +507,18 @@ impl Side {
             lines.push(Command::Delete);
         }
         self.lines(app, ui, page, &lines);
-        if !ids.is_empty() && page.line(ui, Icon::Pattern, "Save as a pattern", "") {
+        if !ids.is_empty() && page.line(ui, Icon::Pattern, say("Save as a pattern"), "") {
             app.save_bars();
         }
         let Some(work) = app.work_mut() else { return };
-        if page.line(ui, Icon::Forth, "Insert empty bars before", "") {
+        if page.line(ui, Icon::Forth, say("Insert empty bars before"), "") {
             let empty = Song::new("", 120.0, work.song().metre_at(from), 1);
             let mut clip = empty.copy(0, to - from);
             clip.goes_like(work.song(), from);
             work.change("Make room", |song| song.insert(from, &clip));
             work.picked = Picked::Stretch(from, to);
         }
-        if page.line(ui, Icon::Close, "Remove these bars", "") {
+        if page.line(ui, Icon::Close, say("Remove these bars"), "") {
             work.change("Take bars out", |song| song.cut(from, to));
             work.picked = Picked::Nothing;
         }
@@ -531,14 +534,14 @@ impl Side {
         let Some(sung) = work.sung_at(at).copied() else { return };
         let (key, names) = (sung.key, sung.key.names());
         let (bar, beat) = bar_and_beat(work, sung.at);
-        let from = format!("From bar {bar}, beat {beat}");
+        let from = crate::say!("From bar {bar}, beat {beat}", bar = bar, beat = beat);
         let mut to = None;
         match sung.chord {
             Some(chord) => {
                 page.title(ui, &chord.short(names), "");
                 page.y -= 8.0;
-                ui.text(&ui.fonts.fit(&chord.whole(names), 13.0, Weight::Regular, page.w), page.x, page.y + 8.0, 13.0, Weight::Regular, SOFT);
-                ui.text(&format!("{from}. {}", if sung.yours { "Written by you" } else { "Heard in the notes" }), page.x, page.y + 26.0, 13.0, Weight::Regular, SOFT);
+                ui.text(&ui.fonts.fit(&chord.display_whole(names), 13.0, Weight::Regular, page.w), page.x, page.y + 8.0, 13.0, Weight::Regular, SOFT);
+                ui.text(&crate::say!("{from}. {source}", from = from, source = if sung.yours { say("Written by you") } else { say("Heard in the notes") }), page.x, page.y + 26.0, 13.0, Weight::Regular, SOFT);
                 // hear it by itself
                 let play = Rect::new(page.x + page.w - 34.0, page.y - 24.0, 34.0, 34.0);
                 let hover = ui.hover(play);
@@ -549,16 +552,16 @@ impl Side {
                 }
                 page.y += 34.0;
             }
-            None => page.title(ui, "No chord", &format!("{from}. Choose one and it stands here, for a pattern to play.")),
+            None => page.title(ui, say("No chord"), &crate::say!("{from}. Choose one and it stands here, for a pattern to play.", from = from)),
         }
 
-        page.head(ui, &format!("Chords in {}", key.name()));
+        page.head(ui, &crate::say!("Chords in {key}", key = key.display_name()));
         let chords = key.chords();
         if let Some(i) = chord_chips(ui, page, &chords.map(|c| (c.short(names), key.numeral(&c))), sung.chord.and_then(|now| chords.iter().position(|c| *c == Chord { bass: None, ..now }))) {
             to = Some(chords[i]);
         }
 
-        page.head(ui, "Any chord");
+        page.head(ui, say("Any chord"));
         let now = sung.chord.unwrap_or(Chord::new(key.tonic, key.minor as u8));
         if let Some(root) = page.octave(ui, names, sung.chord.map(|c| c.root)) {
             to = Some(Chord { root, bass: None, ..now });
@@ -569,7 +572,7 @@ impl Side {
         }
         if let Some(chord) = sung.chord {
             page.y -= 4.0;
-            page.said(ui, "At the bottom", "");
+            page.said(ui, say("At the bottom"), "");
             let notes: Vec<u8> = chord.kind().steps.iter().map(|s| (chord.root + s) % 12).collect();
             let bass = chord.bass.unwrap_or(chord.root);
             let current = notes.iter().position(|n| *n == bass);
@@ -577,11 +580,11 @@ impl Side {
                 to = Some(Chord { bass: Some(notes[i]).filter(|b| *b != chord.root), ..chord });
             }
         }
-        if ui.switch(Rect::new(page.x, page.y, page.w, 34.0), "The notes go along", self.along) {
+        if ui.switch(Rect::new(page.x, page.y, page.w, 34.0), say("The notes go along"), self.along) {
             self.along ^= true;
         }
         page.y += 42.0;
-        if sung.yours && page.line(ui, Icon::Undo, "What is heard in the notes", "") {
+        if sung.yours && page.line(ui, Icon::Undo, say("What is heard in the notes"), "") {
             if let Some(work) = app.work_mut() {
                 work.change("Forget a chord", |song| song.forget_chords(sung.at, sung.until));
             }
@@ -600,34 +603,34 @@ impl Side {
         let ((bar, _), (last, _)) = (bar_and_beat(work, from), bar_and_beat(work, to - 1));
         let looped = work.looped == Some((from, to));
         let name = song.parts[i].name.clone();
-        page.title(ui, &name, &if bar == last { format!("Bar {bar}") } else { format!("Bars {bar} to {last}") });
+        page.title(ui, &name, &if bar == last { crate::say!("Bar {bar}", bar = bar) } else { crate::say!("Bars {bar} to {last}", bar = bar, last = last) });
         let field = "studio-part";
         let mut value = self.name.take().filter(|n| n.0 == i).map_or(name.clone(), |n| n.1);
-        ui.text_field(field, Rect::new(page.x, page.y, page.w, 38.0), &mut value, "Its name", None);
+        ui.text_field(field, Rect::new(page.x, page.y, page.w, 38.0), &mut value, say("Its name"), None);
         page.y += 48.0;
-        if let Some(n) = page.chips(ui, NAMES, NAMES.iter().position(|n| *n == name)) {
-            value = NAMES[n].into();
+        if let Some(n) = page.chips(ui, part_names(), part_names().iter().position(|n| *n == name)) {
+            value = part_names()[n].into();
             ui.stop_typing();
         }
         if value != name {
             self.name = Some((i, value));
         }
         let mut goes = None;
-        if page.line(ui, Icon::Play, "Play it", "") {
+        if page.line(ui, Icon::Play, say("Play it"), "") {
             app.go_to_tick(from);
             app.play();
         }
-        if page.line(ui, Icon::Loop, if looped { "Stop looping" } else { "Loop" }, "") {
+        if page.line(ui, Icon::Loop, if looped { say("Stop looping") } else { say("Loop") }, "") {
             app.loop_song((!looped).then_some((from, to)));
         }
         self.lines(app, ui, page, &[Command::Copy, Command::Duplicate]);
-        if page.line(ui, Icon::Pattern, "Save as a pattern", "") {
+        if page.line(ui, Icon::Pattern, say("Save as a pattern"), "") {
             app.save_bars();
         }
-        if i > 0 && page.line(ui, Icon::Back, "Move it earlier", "") {
+        if i > 0 && page.line(ui, Icon::Back, say("Move it earlier"), "") {
             goes = Some(i - 1);
         }
-        if i + 1 < count && page.line(ui, Icon::Forth, "Move it later", "") {
+        if i + 1 < count && page.line(ui, Icon::Forth, say("Move it later"), "") {
             goes = Some(i + 1);
         }
         let Some(work) = app.work_mut() else { return };
@@ -635,10 +638,10 @@ impl Side {
             work.change("Move a part", |song| song.move_part(i, to));
             work.picked = Picked::Part(to);
         }
-        if page.line(ui, Icon::Close, "Only take the name off", "") {
+        if page.line(ui, Icon::Close, say("Only take the name off"), "") {
             work.change("Take a name off", |song| _ = song.parts.remove(i));
             work.picked = Picked::Nothing;
-        } else if count > 1 && page.line(ui, Icon::Bin, "Remove it from the song", if cfg!(target_os = "macos") { "⌫" } else { "Del" }) {
+        } else if count > 1 && page.line(ui, Icon::Bin, say("Remove it from the song"), if cfg!(target_os = "macos") { "⌫" } else { say("Del") }) {
             app.edit_song(&Command::Delete);
         }
     }

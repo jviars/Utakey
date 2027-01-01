@@ -4,6 +4,7 @@
 
 use macroquad::prelude::KeyCode;
 
+use crate::i18n::say;
 use crate::app::{App, Place, Place as Room, Screen};
 use crate::cards::{self, Card};
 use crate::keys;
@@ -11,10 +12,10 @@ use crate::labels::LabelKind;
 use crate::menu::choose_music;
 use crate::pane::{add_extension, loop_here, show_folder, Pane, Tab};
 use crate::practice::{HandChoice, PracticeMode};
-use crate::registry::YOUR_THEME;
 use crate::settings::NoteShape;
 use crate::studio::Picked;
 use crate::extension::config_dir;
+use crate::registry::YOUR_THEME;
 use crate::ui::Ui;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -235,9 +236,11 @@ pub enum System {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Entry {
-    Item { name: String, does: Command, key: Option<Key>, ticked: bool, on: bool },
-    /// a menu in the menu
-    More { name: String, lines: Vec<Entry> },
+    /// `name` is what people read; `machine` is the stable English name an
+    /// extension or assistant can ask for, even when the first is translated
+    Item { name: String, machine: String, does: Command, key: Option<Key>, ticked: bool, on: bool },
+    /// a menu in the menu, with the same separation
+    More { name: String, machine: String, lines: Vec<Entry> },
     Line,
     System(System),
 }
@@ -267,16 +270,38 @@ impl Entry {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Menu {
+    /// stable machine identity: the system looks for Window and Help by it
+    pub id: String,
+    /// what people read, translated
     pub name: String,
     pub lines: Vec<Entry>,
 }
 
+fn item_with(name: impl Into<String>, machine: impl Into<String>, does: Command) -> Entry {
+    Entry::Item { name: name.into(), machine: machine.into(), does, key: None, ticked: false, on: true }
+}
+
+/// one whose interface words are a translation of this stable English source
+fn item_key(key: &'static str, does: Command) -> Entry {
+    item_with(say(key), key, does)
+}
+
+/// one whose name is already what it is: your content, or an extension's
 fn item(name: impl Into<String>, does: Command) -> Entry {
-    Entry::Item { name: name.into(), does, key: None, ticked: false, on: true }
+    let name = name.into();
+    item_with(name.clone(), name, does)
+}
+
+fn more_with(name: impl Into<String>, machine: impl Into<String>, lines: Vec<Entry>) -> Entry {
+    Entry::More { name: name.into(), machine: machine.into(), lines }
+}
+
+fn more_key(key: &'static str, lines: Vec<Entry>) -> Entry {
+    more_with(say(key), key, lines)
 }
 
 fn more(name: &str, lines: Vec<Entry>) -> Entry {
-    Entry::More { name: name.into(), lines }
+    more_with(name, name, lines)
 }
 
 /// how many pieces the Go menu lists
@@ -285,7 +310,7 @@ const PIECES: usize = 12;
 /// the whole bar, as it should be right now
 pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     use Command::*;
-    let menu = |name: &str, lines| Menu { name: name.into(), lines };
+    let menu = |id: &str, name: &str, lines| Menu { id: id.into(), name: name.into(), lines };
     let playing = app.screen == Screen::Player;
     let set = &app.settings;
     let typing = ui.typing();
@@ -294,7 +319,7 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     let ours = vec![
         Entry::System(System::About),
         Entry::Line,
-        item("Settings…", Settings).key(Key::of(',')),
+        item_key("Settings…", Settings).key(Key::of(',')),
         Entry::Line,
         Entry::System(System::Hide),
         Entry::System(System::HideOthers),
@@ -303,40 +328,64 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
         Entry::System(System::Quit),
     ];
     let mut file = vec![
-        item("New Song…", NewSong).key(Key::of('n')),
-        item("New Studio Song", StudioSong),
-        item("Scales and Exercises…", Exercises),
-        item("Open…", Open).key(Key::of('o')),
+        item_key("New Song…", NewSong).key(Key::of('n')),
+        item_key("New Studio Song", StudioSong),
+        item_key("Scales and Exercises…", Exercises),
+        item_key("Open…", Open).key(Key::of('o')),
         Entry::Line,
-        item("Progress", Progress).when(studio.is_none()),
-        item("Rename…", Rename),
+        item_key("Progress", Progress).when(studio.is_none()),
+        item_key("Rename…", Rename),
         Entry::Line,
     ];
     file.extend(match studio {
-        Some(_) => vec![item("Export as MIDI…", ExportMidi), item("Export as Sound…", ExportSound), item("Add to Your Pieces", ToPieces)],
-        None => vec![item("Open in Studio", ToStudio).when(!here(app).is_empty())],
+        Some(_) => vec![item_key("Export as MIDI…", ExportMidi), item_key("Export as Sound…", ExportSound), item_key("Add to Your Pieces", ToPieces)],
+        None => vec![item_key("Open in Studio", ToStudio).when(!here(app).is_empty())],
     });
-    file.extend([item("Keep What I Just Played", KeepPlaying).when(app.memory.has_music()), Entry::Line, Entry::System(System::Close)]);
+    file.extend([item_key("Keep What I Just Played", KeepPlaying).when(app.memory.has_music()), Entry::Line, Entry::System(System::Close)]);
     // what was just removed comes first, then the last step in the Studio
     let undo = app.notice().and_then(|told| told.reply.undoes());
+    let undo = undo.map(|name| {
+        let shown = match name {
+            "Undo Remove" => say("Undo Remove"),
+            "Undo Reset" => say("Undo Reset"),
+            other => other,
+        };
+        (name.to_string(), shown.to_string())
+    });
     let step = |name: Option<&str>| name.filter(|_| !typing).map(str::to_string);
     let (back, forth) = (step(studio.and_then(|w| w.undoes())), step(studio.and_then(|w| w.redoes())));
-    let named = |word: &str, step: &Option<String>| step.as_ref().map_or(word.into(), |step| format!("{word} {}", title_case(step)));
+    let named = |undoing: bool, step: &Option<String>| {
+        let word = if undoing { "Undo" } else { "Redo" };
+        let machine = step.as_ref().map_or(word.into(), |step| format!("{word} {}", title_case(step)));
+        let shown = if let Some(step) = step {
+            let step = crate::studio::undo_step(step);
+            let step = if matches!(crate::i18n::current(), crate::i18n::Language::English | crate::i18n::Language::Pseudo) { title_case(step) } else { step.to_string() };
+            if undoing { crate::say!("Undo {step}", step = step) } else { crate::say!("Redo {step}", step = step) }
+        } else if undoing {
+            say("Undo").into()
+        } else {
+            say("Redo").into()
+        };
+        (machine, shown)
+    };
     let picked = studio.is_some_and(|w| w.picked != Picked::Nothing) && !typing;
+    let can_undo = undo.is_some() || back.is_some();
+    let (undo_machine, undo_shown) = undo.unwrap_or_else(|| named(true, &back));
+    let (redo_machine, redo_shown) = named(false, &forth);
     let mut edit = vec![
-        item(undo.map_or_else(|| named("Undo", &back), str::to_string), Undo).key(Key::of('z')).when(undo.is_some() || back.is_some()),
-        item(named("Redo", &forth), Redo).when(forth.is_some()),
+        item_with(undo_shown, undo_machine, Undo).key(Key::of('z')).when(can_undo),
+        item_with(redo_shown, redo_machine, Redo).when(forth.is_some()),
         Entry::Line,
-        item("Cut", Cut).key(Key::of('x')).when(typing || picked),
-        item("Copy", Copy).key(Key::of('c')).when(typing || picked),
-        item("Paste", Paste).key(Key::of('v')).when(typing || studio.is_some() && app.studio.clip.is_some()),
-        item("Delete", Delete).when(picked),
+        item_key("Cut", Cut).key(Key::of('x')).when(typing || picked),
+        item_key("Copy", Copy).key(Key::of('c')).when(typing || picked),
+        item_key("Paste", Paste).key(Key::of('v')).when(typing || studio.is_some() && app.studio.clip.is_some()),
+        item_key("Delete", Delete).when(picked),
         Entry::Line,
-        item("Select All Notes", SelectAll).when(studio.is_some() && !typing),
-        item("Duplicate", Duplicate).when(picked),
-        item("Save Bars as a Pattern", SavePattern).when(picked),
+        item_key("Select All Notes", SelectAll).when(studio.is_some() && !typing),
+        item_key("Duplicate", Duplicate).when(picked),
+        item_key("Save Bars as a Pattern", SavePattern).when(picked),
         Entry::Line,
-        item("Find a Piece", Find).key(Key::of('f')),
+        item_key("Find a Piece", Find).key(Key::of('f')),
     ];
     // elsewhere these keys are something else, or an extension's
     if studio.is_some() {
@@ -351,61 +400,71 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
         }
     }
 
-    let names = LabelKind::note_choices().map(|kind| item(kind.name(), NoteNames(kind)).ticked(kind == set.note_labels));
+    let names: Vec<_> = LabelKind::note_choices().into_iter().map(|kind| item_with(kind.name(), kind.machine_name(), NoteNames(kind)).ticked(kind == set.note_labels)).collect();
     let themes = app.themes().into_iter().filter(|t| !t.looks.is_empty());
-    let themes = themes.map(|t| item(if t.id == YOUR_THEME { "Your Own".into() } else { t.name }, Theme(t.id.clone())).ticked(t.id == app.theme_id()));
-    let papers = app.registry.wallpapers.iter().map(|w| item(&w.name, Wallpaper(w.id.clone())).ticked(w.id == set.wallpaper_id));
+    let themes = themes.map(|t| {
+        let machine = if t.id == YOUR_THEME { "Your Own" } else { t.machine.as_str() };
+        item_with(t.name, machine, Theme(t.id.clone())).ticked(t.id == app.theme_id())
+    });
+    let papers = app.registry.wallpapers.iter().map(|w| item_with(w.display_name(), &w.name, Wallpaper(w.id.clone())).ticked(w.id == set.wallpaper_id));
     let view = vec![
-        item("Sheet Music", SheetMusic).key(Key::of('1')).ticked(set.sheet_music),
-        item("Straight Notes", Straight).key(Key::of('2')).ticked(set.note_shape == NoteShape::Straight),
-        item("Lines Between Bars", BarLines).ticked(set.bar_lines),
-        item("Lines Between Octaves", OctaveLines).ticked(set.octave_lines),
-        item("Paler When Quiet", Paler).ticked(set.show_loudness),
-        more("Written on the Notes", names.into()),
-        more("Theme", themes.collect()),
-        more("Wallpaper", papers.collect()),
+        item_key("Sheet Music", SheetMusic).key(Key::of('1')).ticked(set.sheet_music),
+        item_key("Straight Notes", Straight).key(Key::of('2')).ticked(set.note_shape == NoteShape::Straight),
+        item_key("Lines Between Bars", BarLines).ticked(set.bar_lines),
+        item_key("Lines Between Octaves", OctaveLines).ticked(set.octave_lines),
+        item_key("Paler When Quiet", Paler).ticked(set.show_loudness),
+        more_key("Written on the Notes", names),
+        more_key("Theme", themes.collect()),
+        more_key("Wallpaper", papers.collect()),
         Entry::Line,
-        item("Sidebar", Sidebar).ticked(set.sidebar).when(!playing),
-        item("Hide Top Bar While Playing", HideBar).ticked(set.focus),
+        item_key("Sidebar", Sidebar).ticked(set.sidebar).when(!playing),
+        item_key("Hide Top Bar While Playing", HideBar).ticked(set.focus),
         Entry::Line,
         Entry::System(System::FullScreen(app.full_screen)),
     ];
 
     let mut go = vec![
-        item("Home", Home).key(Key::of('0')).when(playing || app.is_away()),
-        item("Piano", Command::Place(Room::Piano)).ticked(app.place == Some(Room::Piano)),
-        item("Studio", Command::Place(Room::Studio)).ticked(app.place == Some(Room::Studio)),
+        item_key("Home", Home).key(Key::of('0')).when(playing || app.is_away()),
+        item_key("Piano", Command::Place(Room::Piano)).ticked(app.place == Some(Room::Piano)),
+        item_key("Studio", Command::Place(Room::Studio)).ticked(app.place == Some(Room::Studio)),
     ];
     if !app.library.pieces.is_empty() {
         go.push(Entry::Line);
-        go.extend(app.library.recent().into_iter().take(PIECES).map(|p| item(&p.title, Piece(p.id.clone())).ticked(playing && p.id == app.song.piece_id)));
+        go.extend(app.library.recent().into_iter().take(PIECES).map(|p| item_with(p.display_title(), &p.title, Piece(p.id.clone())).ticked(playing && p.id == app.song.piece_id)));
     }
 
-    let modes = [(PracticeMode::Watch, "Watch"), (PracticeMode::Melody, "Melody"), (PracticeMode::Rhythm, "Rhythm"), (PracticeMode::Recital, "Recital")];
-    let hands = [(HandChoice::Both, "Both Hands"), (HandChoice::Left, "Left Hand"), (HandChoice::Right, "Right Hand")];
     let mut practice = vec![
-        item(if app.is_playing() { "Pause" } else { "Play" }, Play).key(Key::of('p')),
-        item("Back to the Beginning", Beginning).key(Key::of(LEFT)).when(playing || studio.is_some()),
-        item("Faster", Faster).key(Key::of(UP)).when(set.tempo < 1.5 && studio.is_none()),
-        item("Slower", Slower).key(Key::of(DOWN)).when(set.tempo > 0.25 && studio.is_none()),
+        (if app.is_playing() { item_key("Pause", Play) } else { item_key("Play", Play) }).key(Key::of('p')),
+        item_key("Back to the Beginning", Beginning).key(Key::of(LEFT)).when(playing || studio.is_some()),
+        item_key("Faster", Faster).key(Key::of(UP)).when(set.tempo < 1.5 && studio.is_none()),
+        item_key("Slower", Slower).key(Key::of(DOWN)).when(set.tempo > 0.25 && studio.is_none()),
         Entry::Line,
     ];
-    practice.extend(modes.map(|(mode, name)| item(name, Mode(mode)).ticked(mode == set.practice_mode)));
+    practice.extend([
+        item_key("Watch", Mode(PracticeMode::Watch)).ticked(set.practice_mode == PracticeMode::Watch),
+        item_key("Melody", Mode(PracticeMode::Melody)).ticked(set.practice_mode == PracticeMode::Melody),
+        item_key("Rhythm", Mode(PracticeMode::Rhythm)).ticked(set.practice_mode == PracticeMode::Rhythm),
+        item_key("Recital", Mode(PracticeMode::Recital)).ticked(set.practice_mode == PracticeMode::Recital),
+    ]);
     practice.push(Entry::Line);
-    practice.extend(hands.map(|(hand, name)| item(name, Hands(hand)).ticked(hand == set.hand_choice)));
+    practice.extend([
+        item_key("Both Hands", Hands(HandChoice::Both)).ticked(set.hand_choice == HandChoice::Both),
+        item_key("Left Hand", Hands(HandChoice::Left)).ticked(set.hand_choice == HandChoice::Left),
+        item_key("Right Hand", Hands(HandChoice::Right)).ticked(set.hand_choice == HandChoice::Right),
+    ]);
     practice.extend([
         Entry::Line,
-        item("Loop from Here", LoopFrom).key(Key::of('[')).when(playing),
-        item("Loop to Here", LoopTo).key(Key::of(']')).when(playing),
-        item("End the Loop", EndLoop).when(playing && app.loop_region().is_some()),
-        if studio.is_none() { item("Mark This Moment", Bookmark).key(Key::of('d')).when(playing) } else { item("Mark This Moment", Bookmark).when(false) },
+        item_key("Loop from Here", LoopFrom).key(Key::of('[')).when(playing),
+        item_key("Loop to Here", LoopTo).key(Key::of(']')).when(playing),
+        item_key("End the Loop", EndLoop).when(playing && app.loop_region().is_some()),
+        if studio.is_none() { item_key("Mark This Moment", Bookmark).key(Key::of('d')).when(playing) } else { item_key("Mark This Moment", Bookmark).when(false) },
         Entry::Line,
-        item(if app.is_recording() || app.studio.recording.is_some() { "Stop Recording" } else { "Record Yourself" }, Record).key(Key::of('r')).when(playing || studio.is_some()),
-        item("Your Recordings", Recordings).when(!here(app).is_empty()),
+        (if app.is_recording() || app.studio.recording.is_some() { item_key("Stop Recording", Record) } else { item_key("Record Yourself", Record) }).key(Key::of('r')).when(playing || studio.is_some()),
+        item_key("Your Recordings", Recordings).when(!here(app).is_empty()),
         Entry::Line,
-        item("Metronome", Metronome).ticked(set.metronome),
-        item("Count a Bar In", CountIn).ticked(set.count_in),
-        item("Cover Mode", CoverMode).ticked(set.cover),
+        item_key("Metronome", Metronome).ticked(set.metronome),
+        item_key("Count a Bar In", CountIn).ticked(set.count_in),
+        item_key("Cover Mode", CoverMode).ticked(set.cover),
     ]);
 
     let mut extensions = Vec::new();
@@ -426,25 +485,25 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     }
     let switches = app.extensions.iter().filter(|e| e.program.is_some());
     extensions.extend([
-        more("Turned On", switches.map(|e| item(&e.name, Switch(e.id.clone())).ticked(app.host.is_running(&e.id))).collect()),
+        more_key("Turned On", switches.map(|e| item(&e.name, Switch(e.id.clone())).ticked(app.host.is_running(&e.id))).collect()),
         Entry::Line,
-        item("All Extensions", Extensions),
-        item("Add an Extension…", AddExtension),
-        item("Make an Extension", MakeExtension),
+        item_key("All Extensions", Extensions),
+        item_key("Add an Extension…", AddExtension),
+        item_key("Make an Extension", MakeExtension),
     ]);
 
     let window = vec![Entry::System(System::Minimize), Entry::System(System::Zoom), Entry::Line, Entry::System(System::Front)];
-    let help = vec![item("Keyboard Shortcuts", SettingsAt(Tab::Shortcuts)), item("Playing on This Keyboard", SettingsAt(Tab::Keyboard)), item("Making Extensions", MakeExtension), item("Show Your Files", Files)];
+    let help = vec![item_key("Keyboard Shortcuts", SettingsAt(Tab::Shortcuts)), item_key("Playing on This Keyboard", SettingsAt(Tab::Keyboard)), item_key("Making Extensions", MakeExtension), item_key("Show Your Files", Files)];
     let mut all = vec![
-        menu("Utakey", ours),
-        menu("File", file),
-        menu("Edit", edit),
-        menu("View", view),
-        menu("Go", go),
-        menu("Practice", practice),
-        menu("Extensions", extensions),
-        menu("Window", window),
-        menu("Help", help),
+        menu("utakey", "Utakey", ours),
+        menu("file", say("File"), file),
+        menu("edit", say("Edit"), edit),
+        menu("view", say("View"), view),
+        menu("go", say("Go"), go),
+        menu("practice", say("Practice"), practice),
+        menu("extensions", say("Extensions"), extensions),
+        menu("window", say("Window"), window),
+        menu("help", say("Help"), help),
     ];
     // a card in front of everything wants its answer first
     if cards::showing(app) {
@@ -453,7 +512,9 @@ pub fn menus(app: &App, ui: &Ui) -> Vec<Menu> {
     all
 }
 
-/// a line of the menus, and the names of the menus it is in
+/// a line of the menus, and the names of the menus it is in. These are the
+/// stable English names extensions and assistants ask for, not the translated
+/// names drawn in the menu itself.
 pub struct Listed {
     pub place: String,
     pub name: String,
@@ -462,22 +523,38 @@ pub struct Listed {
     pub on: bool,
 }
 
+/// the stable English name of a menu in the bar
+fn menu_machine(menu: &Menu) -> &str {
+    match menu.id.as_str() {
+        "utakey" => "Utakey",
+        "file" => "File",
+        "edit" => "Edit",
+        "view" => "View",
+        "go" => "Go",
+        "practice" => "Practice",
+        "extensions" => "Extensions",
+        "window" => "Window",
+        "help" => "Help",
+        _ => &menu.name,
+    }
+}
+
 /// everything there is to choose in the menus, and what only has a key or a
 /// button elsewhere
 pub fn listed(menus: &[Menu], app: &App) -> Vec<Listed> {
     fn gather(lines: &[Entry], place: &str, into: &mut Vec<Listed>) {
         for line in lines {
             match line {
-                Entry::Item { name, does, ticked, on, .. } => into.push(Listed { place: place.into(), name: name.clone(), does: does.clone(), ticked: *ticked, on: *on }),
-                Entry::More { name, lines } => gather(lines, &format!("{place} > {name}"), into),
+                Entry::Item { machine, does, ticked, on, .. } => into.push(Listed { place: place.into(), name: machine.clone(), does: does.clone(), ticked: *ticked, on: *on }),
+                Entry::More { machine, lines, .. } => gather(lines, &format!("{place} > {machine}"), into),
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    menus.iter().for_each(|menu| gather(&menu.lines, &menu.name, &mut out));
+    menus.iter().for_each(|menu| gather(&menu.lines, menu_machine(menu), &mut out));
     out.push(Listed { place: "View".into(), name: "Full Screen".into(), does: Command::FullScreen, ticked: app.full_screen, on: true });
-    out.extend(Tab::ALL.map(|tab| Listed { place: "Settings".into(), name: tab.name().into(), does: Command::SettingsAt(tab), ticked: false, on: !cards::showing(app) }));
+    out.extend(Tab::ALL.map(|tab| Listed { place: "Settings".into(), name: tab.machine_name().into(), does: Command::SettingsAt(tab), ticked: false, on: !cards::showing(app) }));
     // the menus name a page of Settings or two themselves
     let mut seen = std::collections::HashSet::new();
     out.retain(|line| seen.insert(line.does.id()));
@@ -517,11 +594,11 @@ pub fn shortcuts(menus: &[Menu]) -> Vec<(String, Vec<WithKeys>)> {
                 // these only have keys where there is a menu bar
                 Entry::System(what) if cfg!(target_os = "macos") => {
                     let (name, key) = match what {
-                        System::Hide => ("Hide Utakey", Key::of('h')),
-                        System::Quit => ("Quit", Key::of('q')),
-                        System::Close => ("Close the window", Key::of('w')),
-                        System::Minimize => ("Put the window in the Dock", Key::of('m')),
-                        System::FullScreen(_) => ("Fill the screen", Key { control: true, ..Key::of('f') }),
+                        System::Hide => (say("Hide Utakey"), Key::of('h')),
+                        System::Quit => (say("Quit"), Key::of('q')),
+                        System::Close => (say("Close the window"), Key::of('w')),
+                        System::Minimize => (say("Put the window in the Dock"), Key::of('m')),
+                        System::FullScreen(_) => (say("Fill the screen"), Key { control: true, ..Key::of('f') }),
                         _ => continue,
                     };
                     into.push((name.into(), key.caps()));
@@ -541,11 +618,11 @@ pub fn shortcuts(menus: &[Menu]) -> Vec<(String, Vec<WithKeys>)> {
 /// What a line does whatever is going on: its name may be about right now.
 fn always(name: &str, does: &Command) -> String {
     match does {
-        Command::Undo => "Undo".into(),
-        Command::Redo => "Redo".into(),
-        Command::Play => "Play and pause".into(),
-        Command::Record => "Record yourself, and stop".into(),
-        Command::Find => "Find a piece, or a setting in Settings".into(),
+        Command::Undo => say("Undo").into(),
+        Command::Redo => say("Redo").into(),
+        Command::Play => say("Play and pause").into(),
+        Command::Record => say("Record yourself, and stop").into(),
+        Command::Find => say("Find a piece, or a setting in Settings").into(),
         _ => name.trim_end_matches('…').into(),
     }
 }
@@ -604,9 +681,9 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
         }
         Command::ExportMidi | Command::ExportSound => {
             let Some(title) = app.work().map(|w| w.song().title.clone()) else { return };
-            let (end, kind) = if command == Command::ExportMidi { ("mid", "MIDI") } else { ("wav", "WAV") };
+            let (end, kind) = if command == Command::ExportMidi { ("mid", say("MIDI")) } else { ("wav", say("WAV")) };
             let ask = rfd::FileDialog::new().add_filter(kind, &[end]).set_file_name(format!("{}.{end}", title.replace(['/', ':', '\\'], "-")));
-            let Some(to) = ask.set_title("Where should it go?").save_file() else { return };
+            let Some(to) = ask.set_title(say("Where should it go?")).save_file() else { return };
             app.or_say(|app| if end == "mid" { app.song_to_midi(&to) } else { app.song_to_sound(&to) });
         }
         Command::ToPieces => app.or_say(|app| app.song_to_piece().map(|_| ())),
@@ -649,7 +726,7 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
             app.settings.tempo = app.settings.tempo.clamp(0.25, 1.5);
             app.speed_changed();
             app.unsaved = true;
-            app.say(format!("Speed {:.0}%", app.settings.tempo * 100.0));
+            app.say(crate::say!("Speed {percent}%", percent = crate::i18n::fixed(app.settings.tempo * 100.0, 0)));
         }
         Command::Mode(mode) => {
             app.settings.practice_mode = mode;
@@ -670,10 +747,10 @@ pub fn perform(command: Command, app: &mut App, pane: &mut Pane, ui: &mut Ui) {
         Command::Bookmark => {
             app.library.add_bookmark(&here, app.position());
             app.library.save();
-            app.say("This moment is marked");
+            app.say(say("This moment is marked"));
         }
         Command::Record => app.toggle_recording(),
-        Command::Recordings => app.card = Some(Card::takes(app, &here)),
+        Command::Recordings => app.card = Some(Card::takes(&here)),
         Command::Act(extension, action) => {
             let found = app.extensions.iter().find(|e| e.id == extension);
             let found = found.and_then(|e| e.actions.iter().find(|a| a.id == action).map(|a| (e.clone(), a.clone())));
@@ -753,7 +830,7 @@ mod tests {
     fn a_key_is_written_as_it_is_pressed() {
         let lines = vec![item("Undo Move Notes", Command::Undo).key(Key::of('z')), item("Home", Command::Home), more("More", vec![item("Again…", Command::Redo).key(Key::shift('z')), item("Open…", Command::Open).key(Key::of(UP))])];
         let command = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
-        let all = shortcuts(&[Menu { name: "Edit".into(), lines }, Menu { name: "None".into(), lines: vec![] }]);
+        let all = shortcuts(&[Menu { id: "edit".into(), name: "Edit".into(), lines }, Menu { id: "none".into(), name: "None".into(), lines: vec![] }]);
         assert_eq!(all.len(), 1);
         let written: Vec<String> = all[0].1.iter().map(|(name, caps)| format!("{name}: {}", caps.join(" "))).collect();
         assert_eq!(written, [format!("Undo: {command} Z"), format!("Redo: Shift {command} Z"), format!("Open: {command} Up")]);

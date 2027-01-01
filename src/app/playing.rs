@@ -130,9 +130,9 @@ impl App {
         if told {
             // the same piano most likely, and that said more
         } else if let Some(name) = came.first() {
-            self.say(format!("“{name}” is connected"));
+            self.say(crate::say!("“{name}” is connected", name = name));
         } else if let Some(name) = went.first() {
-            self.say(format!("“{name}” is gone"));
+            self.say(crate::say!("“{name}” is gone", name = name));
         }
         if !came.is_empty() || !went.is_empty() {
             self.look_for_devices();
@@ -215,15 +215,15 @@ impl App {
         let there = self.outlets.names().contains(&wanted);
         match &self.outside {
             Some(name) if !there => {
-                self.say(format!("“{name}” is gone, so the music plays on this computer"));
+                self.say(crate::say!("“{name}” is gone, so the music plays on this computer", name = name));
                 self.unplug();
             }
             None if there && !self.outside_mute => {
                 if self.plug_in(&wanted) {
-                    self.say(format!("The music plays on “{wanted}”"));
+                    self.say(crate::say!("The music plays on “{wanted}”", wanted = wanted));
                 } else {
                     self.outside_mute = true;
-                    self.say(format!("“{wanted}” didn't answer, so the music plays on this computer"));
+                    self.say(crate::say!("“{wanted}” didn't answer, so the music plays on this computer", wanted = wanted));
                 }
             }
             _ => {
