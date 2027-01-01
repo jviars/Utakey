@@ -7,7 +7,7 @@
 **Learn the piano with falling notes and real sheet music.**<br>
 It listens while you play, waits for the right notes and shows you what to practise next.
 
-[Download](#download) · [What it does](docs/features.md) · [Extensions](examples/README.md) · [Contribute](CONTRIBUTING.md)
+[Website](https://utakey.com) · [Download](#download) · [What it does](docs/features.md) · [Extensions](examples/README.md) · [Contribute](CONTRIBUTING.md)
 
 <img src="docs/pictures/motion.webp" alt="Notes falling towards the keys in front of misty hills, with the sheet music following along above">
 
