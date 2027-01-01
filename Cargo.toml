@@ -1,6 +1,6 @@
 [package]
 name = "utakey"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "A piano app: practise with falling notes and sheet music, play, and write your own songs"

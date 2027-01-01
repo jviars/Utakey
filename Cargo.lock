@@ -2203,7 +2203,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "utakey"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "block2",
  "cpal",
